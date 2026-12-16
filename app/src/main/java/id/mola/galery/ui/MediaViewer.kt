@@ -109,6 +109,7 @@ import id.mola.galery.data.restoreFromMolaTrash
 import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedInsights
 import id.mola.galery.data.readMediaLocation
+import id.mola.galery.data.thumbUri
 import android.provider.Settings
 import id.mola.galery.model.MediaItem
 import id.mola.galery.ui.glass.LocalGlassBackdrop
@@ -317,6 +318,21 @@ fun MediaViewer(
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+        ) {
+            val settledItem = items[pagerState.settledPage]
+            AsyncImage(
+                model = remember(settledItem.uri) {
+                    coil3.request.ImageRequest.Builder(context).data(thumbUri(settledItem)).size(720)
+                        .crossfade(150).build()
+                },
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
@@ -365,7 +381,8 @@ fun MediaViewer(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .liquidGlass(CircleShape)
+                            .liquidGlass(CircleShape, tintAlpha = 0.28f)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onBack() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -376,7 +393,8 @@ fun MediaViewer(
                         modifier = Modifier
                             .width(158.dp)
                             .height(49.dp)
-                            .liquidGlass(RoundedCornerShape(50)),
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50)),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -398,7 +416,8 @@ fun MediaViewer(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .liquidGlass(CircleShape)
+                            .liquidGlass(CircleShape, tintAlpha = 0.28f)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 chromeVisible = true
                                 ellipsisMenuOpen = !ellipsisMenuOpen
@@ -445,7 +464,7 @@ fun MediaViewer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)
-                            .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                            .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                             .background(Color.Black.copy(alpha = 0.18f), RoundedCornerShape(28.dp))
 
@@ -518,7 +537,7 @@ fun MediaViewer(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
-                                        .liquidGlass(RoundedCornerShape(14.dp), useLens = false),
+                                        .liquidGlass(RoundedCornerShape(14.dp), useLens = false, tintAlpha = 0.45f),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     BasicTextField(
@@ -811,7 +830,8 @@ fun MediaViewer(
                     Box(
                         modifier = Modifier
                             .size(53.dp)
-                            .liquidGlass(CircleShape)
+                            .liquidGlass(CircleShape, tintAlpha = 0.28f)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = if (currentItem.video) "video/*" else "image/*"
@@ -828,7 +848,8 @@ fun MediaViewer(
                     Row(
                         modifier = Modifier
                             .height(54.dp)
-                            .liquidGlass(RoundedCornerShape(50))
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -883,7 +904,8 @@ fun MediaViewer(
                     Box(
                         modifier = Modifier
                             .size(53.dp)
-                            .liquidGlass(CircleShape)
+                            .liquidGlass(CircleShape, tintAlpha = 0.28f)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, ) {
                                 val targetUri = currentItem.uri
                                 pendingConfirm = if (inTrash) {
@@ -968,7 +990,7 @@ fun MediaViewer(
                 Column(
                     modifier = Modifier
                         .width(300.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
                         .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(14.dp)
                 ) {
