@@ -1,0 +1,3593 @@
+package id.mola.galery.ui
+
+import android.Manifest
+import coil3.request.crossfade
+import coil3.request.ImageRequest
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.delay
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Lifecycle
+import androidx.compose.runtime.DisposableEffect
+import android.os.Looper
+import android.os.Handler
+import android.database.ContentObserver
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.input.pointer.PointerEventPass as PointerPass
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import coil3.compose.AsyncImage
+import id.mola.galery.data.deleteMediaDirectly
+import id.mola.galery.data.loadMedia
+import id.mola.galery.data.gridThumbSize
+import id.mola.galery.data.loadMediaFirst
+import id.mola.galery.data.thumbUri
+import id.mola.galery.data.ThumbnailWorker
+import id.mola.galery.data.prefetchThumbnails
+import id.mola.galery.data.loadTrash
+import id.mola.galery.data.canManageMedia
+import id.mola.galery.data.moveToMolaTrash
+import id.mola.galery.data.restoreFromMolaTrash
+import id.mola.galery.data.hideMedia
+import id.mola.galery.data.unhideMedia
+import id.mola.galery.data.isMolaHideName
+import id.mola.galery.data.displayMolaName
+import id.mola.galery.data.loadCachedInsights
+import id.mola.galery.data.scanMediaInsights
+import id.mola.galery.data.IndexingWorker
+import id.mola.galery.data.MediaInsightsState
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import android.util.Log
+import android.provider.Settings
+import java.util.Calendar
+import id.mola.galery.model.MediaItem
+import id.mola.galery.ui.glass.LocalGlassBackdrop
+import id.mola.galery.ui.glass.LiquidSwitch
+import id.mola.galery.ui.glass.rememberGlassBackdrop
+import id.mola.galery.ui.glass.liquidGlass
+import id.mola.galery.ui.glass.glassSource
+import id.mola.galery.ui.glass.LiquidBottomTab
+import id.mola.galery.ui.glass.LiquidBottomTabs
+import id.mola.galery.ui.glass.backdrop.backdrops.rememberCombinedBackdrop
+import id.mola.galery.util.formatDuration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val CardColor: Color get() = AppTheme.card
+private val GrayColor: Color get() = AppTheme.secondary
+private val BlueColor = Color(0xFF409CFF)
+private val CyanColor = Color(0xFF4CC3FF)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MolaScreen() {
+    val context = LocalContext.current
+    val requiredPermissions = remember {
+        when {
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                Manifest.permission.ACCESS_MEDIA_LOCATION
+            )
+            Build.VERSION.SDK_INT >= 33 -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.ACCESS_MEDIA_LOCATION
+            )
+            else -> arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.ACCESS_MEDIA_LOCATION
+            )
+        }
+    }
+    fun mediaPermissionGranted(): Boolean = listOf(
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    ).any {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+    var hasPermission by remember { mutableStateOf(mediaPermissionGranted()) }
+    var locationPermissionGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(
+                context, Manifest.permission.ACCESS_MEDIA_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        locationPermissionGranted = granted
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasPermission = mediaPermissionGranted()
+        locationPermissionGranted = Build.VERSION.SDK_INT < 29 ||
+            result[Manifest.permission.ACCESS_MEDIA_LOCATION] == true ||
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.ACCESS_MEDIA_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+    var allItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var fullMediaLoaded by remember { mutableStateOf(false) }
+    var reloadToken by remember { mutableIntStateOf(0) }
+    var openedIndex by remember { mutableStateOf<Int?>(null) }
+    var contextItem by remember { mutableStateOf<MediaItem?>(null) }
+    var inCollections by remember { mutableStateOf(false) }
+    var collectionsDetail by remember { mutableStateOf(false) }
+    var selectedAlbum by remember { mutableStateOf<String?>(null) }
+    var selectMode by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
+    var searchMode by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchSegment by remember { mutableIntStateOf(0) }
+    var mediaTypeFilter by remember { mutableIntStateOf(0) }
+    var filterMenuOpen by remember { mutableStateOf(false) }
+    var selectMenuOpen by remember { mutableStateOf(false) }
+    val preferences = remember { context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE) }
+    var collectionsCardSize by remember { mutableIntStateOf(preferences.getInt("collections_size", 1)) }
+    var fullHdr by remember { mutableStateOf(preferences.getBoolean("full_hdr", false)) }
+    var zoomToFill by remember { mutableStateOf(preferences.getBoolean("zoom_to_fill", true)) }
+    var featuredContent by remember { mutableStateOf(preferences.getBoolean("featured_content", true)) }
+    var autoplayMotion by remember { mutableStateOf(preferences.getBoolean("autoplay_motion", true)) }
+    var loopVideo by remember { mutableStateOf(preferences.getBoolean("loop_video", true)) }
+    remember { AppTheme.mode = preferences.getInt("theme_mode", 0); true }
+    AppTheme.systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    var favorites by remember {
+        mutableStateOf(preferences.getStringSet("favorites", emptySet())!!.map { Uri.parse(it) }.toSet())
+    }
+    var hiddenUris by remember {
+        val stored = preferences.getStringSet("hidden", emptySet())!!.map { canonicalMediaUri(it) }.toSet()
+        preferences.edit().putStringSet("hidden", stored.map { it.toString() }.toSet()).apply()
+        mutableStateOf(stored)
+    }
+    var showHidden by remember { mutableStateOf(false) }
+    var showDuplicates by remember { mutableStateOf(false) }
+    var showTrash by remember { mutableStateOf(false) }
+    var trashItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var insights by remember { mutableStateOf(id.mola.galery.data.MediaInsights()) }
+    var collectionsOpened by remember { mutableStateOf(false) }
+    LaunchedEffect(collectionsOpened) {
+        if (!collectionsOpened) return@LaunchedEffect
+        val cached = withContext(Dispatchers.IO) { loadCachedInsights(context) }
+        if (insights.peopleUris.isEmpty() && insights.petUris.isEmpty() &&
+            insights.locations.isEmpty() && !insights.scanning
+        ) {
+            insights = cached
+        }
+    }
+    val sharedInsights by MediaInsightsState.state.collectAsState()
+    LaunchedEffect(sharedInsights) {
+        sharedInsights?.let { insights = it }
+    }
+    var workerIndexingPercent by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(collectionsOpened) {
+        if (!collectionsOpened) return@LaunchedEffect
+        WorkManager.getInstance(context)
+            .getWorkInfosForUniqueWorkFlow("mola-indexing")
+            .collect { infos ->
+                val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+                val scanning = running?.progress?.getBoolean("scanning", false) == true
+                workerIndexingPercent = if (scanning) {
+                    running.progress.getInt("progress", 0).coerceIn(0, 100)
+                } else {
+                    null
+                }
+                Log.d(
+                    "MolaInsights",
+                    "workinfo states=" + infos.map { it.state } +
+                        " scanning=" + scanning + " percent=" + workerIndexingPercent
+                )
+            }
+    }
+    var specialFilter by remember { mutableStateOf<String?>(null) }
+    var filter by remember { mutableIntStateOf(0) }
+    var dateFilter by remember { mutableIntStateOf(0) }
+    var dateCardOpen by remember { mutableStateOf(false) }
+    var sortByAdded by remember { mutableStateOf(true) }
+    var gridColumns by remember { mutableIntStateOf(preferences.getInt("grid_columns", 3).coerceIn(3, 8)) }
+    val gridThumbPx = remember(gridColumns) {
+        gridThumbSize(context.resources.displayMetrics.widthPixels, gridColumns)
+    }
+    var submenuMenu by remember { mutableIntStateOf(0) }
+    var submenuIndex by remember { mutableIntStateOf(0) }
+    var openSections by remember {
+        mutableStateOf(
+            mapOf(
+                "memories" to true, "pinned" to true, "album" to true, "people" to true,
+                "featured" to true, "shared" to true, "recent_days" to true,
+                "trips" to true, "utilities" to true, "wallpaper" to false
+            )
+        )
+    }
+    var collectionsMenuOpen by remember { mutableStateOf(false) }
+    var settingsSheetOpen by remember { mutableStateOf(false) }
+    var showCreateAlbum by remember { mutableStateOf(false) }
+    var newAlbumName by remember { mutableStateOf("") }
+    var backdropGeneration by remember { mutableIntStateOf(0) }
+    var pendingConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
+    var showAbout by remember { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+    val collectionsListState = rememberLazyListState()
+    var collectionsComposed by remember { mutableStateOf(false) }
+    LaunchedEffect(inCollections) {
+        if (inCollections) {
+            collectionsComposed = true
+            collectionsOpened = true
+        }
+    }
+    var wasViewerOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(openedIndex) {
+        if (openedIndex != null) wasViewerOpen = true
+        else if (wasViewerOpen) { wasViewerOpen = false; backdropGeneration++ }
+    }
+    val glassBackdrop = rememberGlassBackdrop(backdropGeneration)
+    val refreshScope = rememberCoroutineScope()
+    var refreshJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun scheduleRefresh() {
+        refreshJob?.cancel()
+        refreshJob = refreshScope.launch {
+            delay(500)
+            reloadToken++
+        }
+    }
+    fun saveHiddenPrefs() {
+        preferences.edit().putStringSet("hidden", hiddenUris.map { it.toString() }.toSet()).apply()
+    }
+    fun toggleHide(item: MediaItem) {
+        val currentlyHidden = item.uri in hiddenUris || isMolaHideName(item.name)
+        refreshScope.launch {
+            if (currentlyHidden) {
+                val renamed = withContext(Dispatchers.IO) { unhideMedia(context, item) }
+                if (renamed) {
+                    hiddenUris = hiddenUris - item.uri
+                    saveHiddenPrefs()
+                    reloadToken++
+                }
+            } else {
+                val renamed = withContext(Dispatchers.IO) { hideMedia(context, item) }
+                if (renamed) {
+                    reloadToken++
+                } else {
+                    hiddenUris = hiddenUris + item.uri
+                    saveHiddenPrefs()
+                }
+            }
+        }
+    }
+    fun maybeOfferManageMedia(systemAction: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= 31 && !canManageMedia(context) &&
+            !preferences.getBoolean("manage_media_offered", false)
+        ) {
+            preferences.edit().putBoolean("manage_media_offered", true).apply()
+            pendingConfirm = GlassConfirm(
+                title = "Delete Without Asking Each Time?",
+                message = "Allow Mola to manage media so deleting photos and videos no longer shows a system dialog for every file. You can change this anytime in Settings.",
+                confirmLabel = "Open Settings",
+                destructive = false,
+                cancelLabel = "Continue",
+                onCancel = systemAction
+            ) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:" + context.packageName))
+                    )
+                }.onFailure { systemAction() }
+            }
+        } else {
+            systemAction()
+        }
+    }
+    DisposableEffect(hasPermission) {
+        if (!hasPermission) return@DisposableEffect onDispose { }
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) { scheduleRefresh() }
+        }
+        context.contentResolver.registerContentObserver(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer
+        )
+        context.contentResolver.registerContentObserver(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer
+        )
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, hasPermission) {
+        var firstResume = true
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (firstResume) firstResume = false
+                else if (hasPermission) scheduleRefresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val deleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            selectMode = false
+            selectedUris = emptySet()
+            reloadToken++
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasPermission) permissionLauncher.launch(requiredPermissions)
+    }
+
+    LaunchedEffect(hasPermission, reloadToken) {
+        if (hasPermission) {
+            if (allItems.isEmpty()) {
+                isLoading = true
+                val first = withContext(Dispatchers.IO) { loadMediaFirst(context) }
+                if (!first.isNullOrEmpty() && allItems.isEmpty()) {
+                    allItems = first
+                    isLoading = false
+                    Log.d("MolaStartup", "first screen count=" + first.size)
+                }
+            }
+            val previousCount = allItems.size
+            var attempt = 0
+            var accepted: List<MediaItem>? = null
+            var lastSuspectCount = -1
+            while (attempt < 4 && accepted == null) {
+                val loaded = withContext(Dispatchers.IO) { loadMedia(context) }
+                val suspect = loaded == null ||
+                    (previousCount >= 20 && loaded.size < previousCount / 2)
+                if (!suspect) {
+                    accepted = loaded
+                } else if (loaded != null && loaded.size == lastSuspectCount && attempt >= 2) {
+                    accepted = loaded
+                } else {
+                    if (loaded != null) lastSuspectCount = loaded.size
+                    attempt++
+                    if (attempt < 4) delay(700)
+                }
+            }
+            if (accepted != null) {
+                Log.d("MolaStartup", "media loaded count=" + accepted.size)
+                var waited = 0
+                while (gridState.isScrollInProgress && waited < 3000) {
+                    delay(120)
+                    waited += 120
+                }
+                if (accepted != allItems) allItems = accepted
+                if (!fullMediaLoaded) {
+                    fullMediaLoaded = true
+                    ThumbnailWorker.schedule(context)
+                }
+            }
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(gridColumns) { preferences.edit().putInt("grid_columns", gridColumns).apply() }
+    LaunchedEffect(collectionsCardSize) { preferences.edit().putInt("collections_size", collectionsCardSize).apply() }
+    LaunchedEffect(fullHdr) { preferences.edit().putBoolean("full_hdr", fullHdr).apply() }
+    LaunchedEffect(zoomToFill) { preferences.edit().putBoolean("zoom_to_fill", zoomToFill).apply() }
+    LaunchedEffect(featuredContent) { preferences.edit().putBoolean("featured_content", featuredContent).apply() }
+    LaunchedEffect(autoplayMotion) { preferences.edit().putBoolean("autoplay_motion", autoplayMotion).apply() }
+    LaunchedEffect(loopVideo) { preferences.edit().putBoolean("loop_video", loopVideo).apply() }
+    LaunchedEffect(favorites) {
+        preferences.edit().putStringSet("favorites", favorites.map { it.toString() }.toSet()).apply()
+    }
+    LaunchedEffect(showTrash, reloadToken) {
+        if (showTrash) {
+            val loaded = withContext(Dispatchers.IO) { loadTrash(context) }
+            if (loaded != null && loaded != trashItems) trashItems = loaded
+        }
+    }
+
+    val hiddenKeys = remember(hiddenUris, allItems) {
+        hiddenUris.map { it.toString() }.toSet() +
+            allItems.filter { isMolaHideName(it.name) }.map { it.uriString }.toSet()
+    }
+    var hideMigrationAttempted by remember { mutableStateOf<Set<Uri>>(emptySet()) }
+    LaunchedEffect(allItems, hiddenUris) {
+        val legacy = allItems.filter {
+            it.uri in hiddenUris && !isMolaHideName(it.name) && it.uri !in hideMigrationAttempted
+        }
+        if (legacy.isNotEmpty()) {
+            hideMigrationAttempted = hideMigrationAttempted + legacy.map { it.uri }
+            val migrated = withContext(Dispatchers.IO) {
+                legacy.filter { hideMedia(context, it) }.map { it.uri }
+            }
+            if (migrated.isNotEmpty()) {
+                hiddenUris = hiddenUris - migrated.toSet()
+                saveHiddenPrefs()
+                reloadToken++
+            }
+        }
+    }
+    val nonHiddenItems = remember(allItems, hiddenKeys) {
+        allItems.filter { it.uriString !in hiddenKeys }
+    }
+    val insightsSignature = remember(nonHiddenItems) {
+        var hash = nonHiddenItems.size.toLong()
+        for (item in nonHiddenItems) {
+            if (!item.video) hash = hash * 31 + item.timestampSeconds + item.sizeBytes
+        }
+        hash
+    }
+    LaunchedEffect(insightsSignature, hasPermission, locationPermissionGranted, collectionsOpened, fullMediaLoaded) {
+        if (hasPermission && fullMediaLoaded && nonHiddenItems.isNotEmpty()) {
+            if (collectionsOpened) {
+                IndexingWorker.schedule(context)
+                delay(300)
+            } else {
+                delay(8000)
+                while (gridState.isScrollInProgress) delay(300)
+                IndexingWorker.schedule(context)
+            }
+            withContext(Dispatchers.IO) {
+                scanMediaInsights(
+                    context,
+                    nonHiddenItems,
+                    shouldPause = { gridState.isScrollInProgress || collectionsListState.isScrollInProgress }
+                ) { updated ->
+                    refreshScope.launch { insights = updated }
+                }
+            }
+        }
+    }
+    LaunchedEffect(hasPermission, allItems.isNotEmpty()) {
+        if (hasPermission && allItems.isNotEmpty() && Build.VERSION.SDK_INT >= 29 &&
+            !locationPermissionGranted &&
+            !preferences.getBoolean("media_location_offered", false)
+        ) {
+            delay(5000)
+            if (pendingConfirm == null) {
+                preferences.edit().putBoolean("media_location_offered", true).apply()
+                pendingConfirm = GlassConfirm(
+                    title = "Show Trips and Map?",
+                    message = "Allow Mola to read photo locations so Trips and Map can group photos taken in real places. Locations stay on this device.",
+                    confirmLabel = "Allow",
+                    destructive = false,
+                    cancelLabel = "Not Now"
+                ) {
+                    locationPermissionLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                }
+            }
+        }
+    }
+    val collectionsDataNeeded = collectionsOpened || specialFilter != null
+    val peopleItems = remember(nonHiddenItems, insights, collectionsDataNeeded) {
+        if (!collectionsDataNeeded) emptyList()
+        else nonHiddenItems.filter { it.uriString in insights.peopleUris }
+    }
+    val petItems = remember(nonHiddenItems, insights, collectionsDataNeeded) {
+        if (!collectionsDataNeeded) emptyList()
+        else nonHiddenItems.filter { it.uriString in insights.petUris }
+    }
+    val tripItems = remember(nonHiddenItems, insights, collectionsDataNeeded) {
+        if (!collectionsDataNeeded) emptyList()
+        else nonHiddenItems.filter {
+            it.uriString in insights.locations ||
+                (it.lat != 0.0 || it.lng != 0.0) ||
+                it.album.contains("Travel", true) || it.album.contains("Trips", true) ||
+                it.album.contains("Trip", true)
+        }
+    }
+    val memorySelection = remember(nonHiddenItems, favorites, insights, collectionsDataNeeded) {
+        if (!collectionsDataNeeded) "Memories" to emptyList()
+        else selectMemories(nonHiddenItems, favorites, insights.locations.keys)
+    }
+    val memoryItems = memorySelection.second
+    val memoryUris = remember(memoryItems) { memoryItems.map { it.uri }.toSet() }
+    val visibleItems = remember(
+        allItems, selectedAlbum, searchQuery, mediaTypeFilter, searchMode,
+        favorites, filter, sortByAdded, hiddenUris, showHidden, showDuplicates,
+        showTrash, trashItems, specialFilter, dateFilter, nonHiddenItems, hiddenKeys,
+        insights, memoryUris
+    ) {
+        val duplicateNames = if (showDuplicates) {
+            nonHiddenItems.groupBy { it.name }.filterValues { it.size > 1 }.keys
+        } else {
+            emptySet()
+        }
+        if (showHidden && !showTrash) {
+            return@remember allItems.filter { it.uriString in hiddenKeys }
+        }
+        val sourceItems = if (showTrash) trashItems else allItems
+        val todayCalendar = Calendar.getInstance()
+        val filtered = sourceItems.filter { item ->
+            (showTrash || if (showHidden) item.uriString in hiddenKeys else item.uriString !in hiddenKeys) &&
+                when (specialFilter) {
+                    "memories" -> item.uri in memoryUris
+                    "people" -> item.uriString in insights.peopleUris
+                    "pets" -> item.uriString in insights.petUris
+                    "featured" -> !item.video && (item.uri in favorites || item.widthPx.toLong() * item.heightPx >= 8000000L)
+                    "recent_days" -> item.timestampSeconds >= System.currentTimeMillis() / 1000 - 7L * 24 * 3600
+                    "wallpaper" -> !item.video && item.heightPx > item.widthPx && item.widthPx > 0
+                    "trips", "map" -> item.uriString in insights.locations ||
+                        (item.lat != 0.0 || item.lng != 0.0) ||
+                        item.album.contains("Travel", true) || item.album.contains("Trips", true) ||
+                        item.album.contains("Trip", true)
+                    else -> true
+                } &&
+                (!showDuplicates || item.name in duplicateNames) &&
+                (dateFilter == 0 || run {
+                    val days = when (dateFilter) { 1 -> 7L; 2 -> 30L; else -> 365L }
+                    val itemMillis = if (item.dateTakenMillis > 0) item.dateTakenMillis else item.timestampSeconds * 1000
+                    itemMillis >= System.currentTimeMillis() - days * 24 * 3600 * 1000
+                }) &&
+            (selectedAlbum == null || item.album == selectedAlbum) &&
+                (mediaTypeFilter == 0 || (mediaTypeFilter == 1 && !item.video) ||
+                    (mediaTypeFilter == 2 && item.video) ||
+                    (mediaTypeFilter == 3 && item.album.contains("Screenshot", true))) &&
+                when (filter) {
+                    1 -> item.uri in favorites
+                    2 -> item.ownerPackage == context.packageName || item.album == "Mola Galery" ||
+                        item.name.startsWith("Edit_", true)
+                    3 -> item.dateTakenMillis > 0 && (item.album.contains("Camera", true) ||
+                        item.album.contains("DCIM", true))
+                    4 -> item.album.isBlank()
+                    else -> true
+                } &&
+                (!searchMode || searchQuery.isBlank() ||
+                    item.name.contains(searchQuery, ignoreCase = true) ||
+                    item.album.contains(searchQuery, ignoreCase = true))
+        }
+        if (sortByAdded) filtered else filtered.sortedByDescending { it.timestampSeconds }
+    }
+
+    LaunchedEffect(showHidden, showTrash, showDuplicates, specialFilter, selectedAlbum, searchMode, filter, mediaTypeFilter, dateFilter) {
+        gridState.scrollToItem(0)
+    }
+    val emptyHeader = !isLoading && visibleItems.isEmpty() && !searchMode &&
+        filter == 0 && mediaTypeFilter == 0 && dateFilter == 0
+    LaunchedEffect(emptyHeader) {
+        if (emptyHeader) {
+            selectMode = false
+            selectedUris = emptySet()
+            filterMenuOpen = false
+            selectMenuOpen = false
+            submenuIndex = 0
+        }
+    }
+
+    val prefetchedThumbs = remember { mutableSetOf<String>() }
+    val gridHiddenBehindCollections = inCollections && !collectionsDetail &&
+        selectedAlbum == null && !searchMode
+    LaunchedEffect(visibleItems, gridColumns, gridThumbPx, gridHiddenBehindCollections, searchSegment) {
+        if (visibleItems.isEmpty() || gridHiddenBehindCollections ||
+            (searchMode && searchSegment == 1)
+        ) {
+            return@LaunchedEffect
+        }
+        var previousFirst = 0
+        var previousTime = 0L
+        snapshotFlow {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) 0 to -1
+            else visible.first().index to visible.last().index
+        }.distinctUntilChanged().collectLatest { (first, last) ->
+            val now = System.currentTimeMillis()
+            val deltaItems = kotlin.math.abs(first - previousFirst)
+            val deltaMs = now - previousTime
+            if (previousTime > 0 && deltaMs in 1..250 && deltaItems > gridColumns * 4 &&
+                gridState.isScrollInProgress
+            ) {
+                while (gridState.isScrollInProgress) delay(120)
+            }
+            previousTime = System.currentTimeMillis()
+            val scrollingDown = first >= previousFirst
+            previousFirst = first
+            val aheadRows = 5
+            val behindRows = 2
+            val start = if (last < 0) {
+                0
+            } else {
+                (first - (if (scrollingDown) behindRows else aheadRows) * gridColumns)
+                    .coerceAtLeast(0)
+            }
+            var endExclusive = if (last < 0) {
+                minOf(60, visibleItems.size)
+            } else {
+                minOf(
+                    visibleItems.size,
+                    last + 1 + (if (scrollingDown) aheadRows else behindRows) * gridColumns
+                )
+            }
+            if (first == 0) {
+                endExclusive = maxOf(endExclusive, minOf(60, visibleItems.size))
+            }
+            if (endExclusive > start) {
+                prefetchThumbnails(
+                    context,
+                    visibleItems.subList(start, endExclusive),
+                    gridThumbPx,
+                    prefetchedThumbs
+                )
+            }
+        }
+    }
+
+    val openedItemIndex = openedIndex
+    if (openedItemIndex != null && visibleItems.isNotEmpty()) {
+        BackHandler { openedIndex = null }
+        MediaViewer(
+            items = visibleItems,
+            initialIndex = openedItemIndex.coerceIn(0, visibleItems.lastIndex),
+            favorites = favorites,
+            fullHdr = fullHdr,
+            zoomToFill = zoomToFill,
+            autoplayMotion = autoplayMotion,
+            loopVideo = loopVideo,
+            onFavoritesChange = { favorites = it },
+            hiddenUris = hiddenKeys.map { Uri.parse(it) }.toSet(),
+            onToggleHidden = { item -> toggleHide(item) },
+            inTrash = showTrash,
+            onBack = {
+                openedIndex = null
+                reloadToken++
+            }
+        )
+        return
+    }
+
+    if (pendingConfirm != null || selectMenuOpen || selectedAlbum != null || searchMode || selectMode || filterMenuOpen || showHidden || showDuplicates || showTrash || specialFilter != null || dateCardOpen || dateFilter != 0 || collectionsDetail) {
+        BackHandler {
+            when {
+                pendingConfirm != null -> pendingConfirm = null
+                selectMenuOpen -> selectMenuOpen = false
+                dateCardOpen -> dateCardOpen = false
+                filterMenuOpen -> filterMenuOpen = false
+                selectMode -> {
+                    selectMode = false
+                    selectedUris = emptySet()
+                }
+                collectionsDetail -> {
+                    collectionsDetail = false
+                    selectedAlbum = null
+                    showHidden = false
+                    showDuplicates = false
+                    showTrash = false
+                    specialFilter = null
+                    filter = 0
+                    mediaTypeFilter = 0
+                }
+                showHidden -> showHidden = false
+                showDuplicates -> showDuplicates = false
+                showTrash -> showTrash = false
+                specialFilter != null -> specialFilter = null
+                dateFilter != 0 -> dateFilter = 0
+                searchMode -> {
+                    searchMode = false
+                    searchQuery = ""
+                }
+                else -> selectedAlbum = null
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppTheme.bg)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .glassSource(glassBackdrop)
+                .background(AppTheme.bg)
+        ) {
+            when {
+                !hasPermission -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(34.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = "No Photos or Videos",
+                            color = AppTheme.text,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Allow access to photos and videos so the gallery can be shown.",
+                            color = GrayColor,
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Button(
+                            onClick = {
+                                pendingConfirm = GlassConfirm(
+                                    title = "Allow Photo Access?",
+                                    message = "Mola needs access to your photos and videos to show your library. Nothing leaves this device.",
+                                    confirmLabel = "Continue",
+                                    destructive = false
+                                ) { permissionLauncher.launch(requiredPermissions) }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BlueColor)
+                        ) {
+                            Text(text = "Allow access")
+                        }
+                    }
+                }
+                isLoading && allItems.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = BlueColor)
+                    }
+                }
+                else -> {
+                    val showCollections = inCollections && !collectionsDetail && selectedAlbum == null && !searchMode
+                    val selectModeState by rememberUpdatedState(selectMode)
+                    val visibleItemsState by rememberUpdatedState(visibleItems)
+                    val albumSegmentState by rememberUpdatedState(searchMode && searchSegment == 1)
+                    val dragHaptic = LocalHapticFeedback.current
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(if (showCollections) 0f else 1f)
+                                .drawWithContent { if (!showCollections) drawContent() }
+                                .then(
+                                    if (showCollections) Modifier.pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                awaitPointerEvent(PointerPass.Initial).changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    } else Modifier
+                                )
+                        ) {
+                                LazyVerticalGrid(
+                                    state = gridState,
+                                    columns = GridCells.Fixed(gridColumns),
+                                    modifier = Modifier.pointerInput(gridColumns) {
+                                        awaitPointerEventScope {
+                                            var initialDistance = 0f
+                                            var zoomAccumulator = 1f
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val pressedChanges = event.changes.filter { it.pressed }
+                                                if (pressedChanges.size == 2) {
+                                                    val distance = (pressedChanges[0].position - pressedChanges[1].position).getDistance()
+                                                    if (initialDistance > 0f && distance > 0f) {
+                                                        zoomAccumulator *= distance / initialDistance
+                                                        if (zoomAccumulator > 1.25f && gridColumns > 3) {
+                                                            gridColumns -= 1
+                                                            zoomAccumulator = 1f
+                                                        } else if (zoomAccumulator < 0.8f && gridColumns < 8) {
+                                                            gridColumns += 1
+                                                            zoomAccumulator = 1f
+                                                        }
+                                                    }
+                                                    initialDistance = distance
+                                                    pressedChanges.forEach { it.consume() }
+                                                } else {
+                                                    initialDistance = 0f
+                                                    zoomAccumulator = 1f
+                                                }
+                                            }
+                                        }
+                                    }.pointerInput(Unit) {
+                                        fun itemIndexAt(position: androidx.compose.ui.geometry.Offset): Int? {
+                                            val y = position.y - gridState.layoutInfo.beforeContentPadding
+                                            return gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                                position.x >= info.offset.x &&
+                                                    position.x < info.offset.x + info.size.width &&
+                                                    y >= info.offset.y &&
+                                                    y < info.offset.y + info.size.height
+                                            }?.index?.takeIf { it in visibleItemsState.indices }
+                                        }
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val downEvent = awaitPointerEvent(PointerPass.Initial)
+                                                val down = downEvent.changes.singleOrNull { it.pressed && !it.previousPressed }
+                                                if (down == null || !selectModeState || albumSegmentState) {
+                                                    continue
+                                                }
+                                                val startPosition = down.position
+                                                var dragPosition = startPosition
+                                                var dragging = false
+                                                var selectTarget: Boolean? = null
+                                                val visited = mutableSetOf<Int>()
+                                                fun applyAt(position: androidx.compose.ui.geometry.Offset) {
+                                                    val index = itemIndexAt(position) ?: return
+                                                    if (!visited.add(index)) return
+                                                    val uri = visibleItemsState[index].uri
+                                                    val target = selectTarget
+                                                        ?: (uri !in selectedUris).also { selectTarget = it }
+                                                    selectedUris = if (target) selectedUris + uri else selectedUris - uri
+                                                }
+                                                var autoScrollJob: kotlinx.coroutines.Job? = null
+                                                var waitRelease = false
+                                                while (true) {
+                                                    val event = awaitPointerEvent(PointerPass.Initial)
+                                                    val pressed = event.changes.filter { it.pressed }
+                                                    if (pressed.size != 1) { waitRelease = pressed.isNotEmpty(); break }
+                                                    val change = pressed.single()
+                                                    dragPosition = change.position
+                                                    if (!dragging) {
+                                                        if ((dragPosition - startPosition).getDistance() <= viewConfiguration.touchSlop) {
+                                                            continue
+                                                        }
+                                                        if (itemIndexAt(startPosition) == null) { waitRelease = true; break }
+                                                        dragging = true
+                                                        dragHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        applyAt(startPosition)
+                                                        autoScrollJob = refreshScope.launch {
+                                                            while (dragging) {
+                                                                val topEdge = 192.dp.toPx()
+                                                                val bottomEdge = size.height - 96.dp.toPx()
+                                                                val delta = when {
+                                                                    dragPosition.y < topEdge -> -18f
+                                                                    dragPosition.y > bottomEdge -> 18f
+                                                                    else -> 0f
+                                                                }
+                                                                if (delta != 0f) {
+                                                                    gridState.scrollBy(delta)
+                                                                    applyAt(dragPosition)
+                                                                }
+                                                                delay(16)
+                                                            }
+                                                        }
+                                                    }
+                                                    event.changes.forEach { it.consume() }
+                                                    applyAt(dragPosition)
+                                                }
+                                                dragging = false
+                                                autoScrollJob?.cancel()
+                                                while (waitRelease) {
+                                                    val event = awaitPointerEvent(PointerPass.Initial)
+                                                    if (event.changes.none { it.pressed }) break
+                                                }
+                                            }
+                                        }
+                                    }.fillMaxSize(),
+                                    contentPadding = PaddingValues(top = if (searchMode) 178.dp else 120.dp, bottom = 128.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (searchMode && searchSegment == 1) {
+                                        val matchingAlbums = nonHiddenItems.groupBy { it.album }
+                                            .filter { searchQuery.isBlank() || it.key.contains(searchQuery, true) }
+                                            .entries.toList()
+                                        items(matchingAlbums, key = { it.key }, contentType = { "album" }) { albumEntry ->
+                                            val albumName = albumEntry.key
+                                            val albumItems = albumEntry.value
+                                            val albumContext = LocalContext.current
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(1.dp)
+                                                    .aspectRatio(1f)
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .background(CardColor)
+                                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                                        selectedAlbum = albumName
+                                                        collectionsDetail = false
+                                                        inCollections = false
+                                                        searchMode = false
+                                                        searchQuery = ""
+                                                    }
+                                            ) {
+                                                AsyncImage(
+                                                    model = remember(albumItems.first().uri) {
+                                                        ImageRequest.Builder(albumContext).data(thumbUri(albumItems.first())).size(384).crossfade(false).build()
+                                                    },
+                                                    contentDescription = albumName,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .fillMaxWidth()
+                                                        .height(56.dp)
+                                                        .background(
+                                                            Brush.verticalGradient(
+                                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.38f), Color.Black.copy(alpha = 0.74f))
+                                                            )
+                                                        )
+                                                )
+                                                Text(
+                                                    text = albumName,
+                                                    color = Color.White,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .padding(start = 12.dp, bottom = 10.dp, end = 12.dp)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        itemsIndexed(visibleItems, key = { _, item -> item.uri.toString() }, contentType = { _, item -> if (item.video) "video" else "photo" }) { index, item ->
+                                            MediaCell(
+                                                item = item,
+                                                thumbSize = gridThumbPx,
+                                                selected = item.uri in selectedUris,
+                                                selectMode = selectMode,
+                                                onLongClick = {
+                                                    if (!selectMode) contextItem = item
+                                                }
+                                            ) {
+                                                if (selectMode) {
+                                                    selectedUris = if (item.uri in selectedUris) {
+                                                        selectedUris - item.uri
+                                                    } else {
+                                                        selectedUris + item.uri
+                                                    }
+                                                } else {
+                                                    openedIndex = index
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                        }
+                        if (!showCollections && !isLoading && visibleItems.isEmpty() && !(searchMode && searchSegment == 1)) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(34.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "No Items",
+                                    color = AppTheme.text,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = when {
+                                        showHidden -> "Photos and videos you hide will appear here."
+                                        showTrash -> "Deleted photos and videos will appear here."
+                                        searchMode -> "No photos or videos match your search."
+                                        selectedAlbum != null -> "This album has no photos or videos."
+                                        filter != 0 || mediaTypeFilter != 0 || dateFilter != 0 -> "No photos or videos match this filter."
+                                        else -> "Photos and videos on this device will appear here."
+                                    },
+                                    color = GrayColor,
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                        if (collectionsComposed) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(if (showCollections) 1f else 0f)
+                                    .drawWithContent { if (showCollections) drawContent() }
+                                    .then(
+                                        if (!showCollections) Modifier.pointerInput(Unit) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    awaitPointerEvent(PointerPass.Initial).changes.forEach { it.consume() }
+                                                }
+                                            }
+                                        } else Modifier
+                                    )
+                            ) {
+                                CollectionsScreen(
+                                        listState = collectionsListState,
+                                        allItems = nonHiddenItems,
+                                        favorites = favorites,
+                                        memoryItems = memoryItems,
+                                        memoryLabel = memorySelection.first,
+                                        peopleItems = peopleItems,
+                                        petItems = petItems,
+                                        tripItems = tripItems,
+                                        insightsScanning = insights.scanning,
+                                        indexingPercent = if (insights.scanning) {
+                                            (insights.progress * 100).toInt().coerceIn(0, 100)
+                                        } else {
+                                            workerIndexingPercent
+                                        },
+                                        onSpecialClick = { khusus ->
+                                            specialFilter = khusus
+                                            filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false
+                                            searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet()
+                                            selectedAlbum = null
+                                            showHidden = false
+                                            showDuplicates = false
+                                            showTrash = false
+                                            collectionsDetail = true
+                                        },
+                                        onShareClick = {
+                                            collectionsDetail = false
+                                            inCollections = false
+                                            selectMode = true
+                                        },
+                                        openSections = openSections,
+                                        collectionsCardSize = collectionsCardSize,
+                                        featuredContent = featuredContent,
+                                        onUtilityClick = { utilityName ->
+                                            when (utilityName) {
+                                                "Hidden" -> { showHidden = true; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
+                                                "Duplicates" -> { showDuplicates = true; showHidden = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
+                                                "Recently Deleted" -> { showTrash = true; showHidden = false; showDuplicates = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
+                                                "Map" -> { specialFilter = "map"; showHidden = false; showDuplicates = false; showTrash = false; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
+                                            }
+                                        },
+                                        onOpenSectionsChange = { openSections = it },
+                                        onAlbumClick = {
+                                            selectedAlbum = it
+                                            showHidden = false; showDuplicates = false; showTrash = false; specialFilter = null
+                                            collectionsDetail = true
+                                        },
+                                        onMediaTypeClick = {
+                                            mediaTypeFilter = it
+                                            showHidden = false; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null
+                                            collectionsDetail = true
+                                        },
+                                        onFavoritesClick = {
+                                            filter = 1
+                                            showHidden = false; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null
+                                            collectionsDetail = true
+                                        },
+                                        onRecentClick = {
+                                            filter = 0
+                                            showHidden = false; showDuplicates = false; showTrash = false; specialFilter = "recent_saved"; selectedAlbum = null
+                                            collectionsDetail = true
+                                        },
+                                        onCreateAlbumClick = { showCreateAlbum = true }
+                                    )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
+            if (hasPermission && inCollections && !collectionsDetail && selectedAlbum == null && !searchMode) {
+                CollectionsOverlay(
+                    openSections = openSections,
+                    collectionsCardSize = collectionsCardSize,
+                    onCollectionsCardSizeChange = { collectionsCardSize = it },
+                    fullHdr = fullHdr,
+                    onFullHdrChange = { fullHdr = it; preferences.edit().putBoolean("hdr", it).apply() },
+                    zoomToFill = zoomToFill,
+                    onZoomToFillChange = { zoomToFill = it; preferences.edit().putBoolean("zoom_to_fill", it).apply() },
+                    featuredContent = featuredContent,
+                    onFeaturedContentChange = { featuredContent = it; preferences.edit().putBoolean("featured", it).apply() },
+                    autoplayMotion = autoplayMotion,
+                    onAutoplayMotionChange = { autoplayMotion = it },
+                    loopVideo = loopVideo,
+                    onLoopVideoChange = { loopVideo = it },
+                    onOpenSectionsChange = { openSections = it },
+                    collectionsMenuOpen = collectionsMenuOpen,
+                    onCollectionsMenuChange = { collectionsMenuOpen = it },
+                    settingsSheetOpen = settingsSheetOpen,
+                    onSettingsSheetChange = { settingsSheetOpen = it },
+                    onAboutClick = { showAbout = true }
+                )
+            }
+            if (hasPermission && !(inCollections && !collectionsDetail && selectedAlbum == null && !searchMode)) {
+                ScreenHeader(
+                    title = when {
+                        searchMode -> "Search"
+                        showTrash -> "Recently Deleted"
+                        showHidden -> "Hidden"
+                        showDuplicates -> "Duplicates"
+                        specialFilter == "memories" -> "Memories"
+                        specialFilter == "featured" -> "Featured Photos"
+                        specialFilter == "recent_days" -> "Recent Days"
+                        specialFilter == "wallpaper" -> "Wallpaper Suggestions"
+                        specialFilter == "people" -> "People"
+                        specialFilter == "pets" -> "Pets"
+                        specialFilter == "trips" -> "Trips"
+                        specialFilter == "map" -> "Map"
+                        specialFilter == "recent_saved" -> "Recently Saved"
+                        selectedAlbum != null -> selectedAlbum.orEmpty()
+                        collectionsDetail && filter == 1 -> "Favorites"
+                        collectionsDetail && mediaTypeFilter == 1 -> "Photos"
+                        collectionsDetail && mediaTypeFilter == 2 -> "Videos"
+                        collectionsDetail && mediaTypeFilter == 3 -> "Screenshots"
+                        else -> "Library"
+                    },
+                    subtitle = when {
+                        emptyHeader -> null
+                        searchMode -> "Some Results May Not Appear"
+                        visibleItems.isEmpty() -> "No Items"
+                        else -> "${visibleItems.size} Item${if (visibleItems.size == 1) "" else "s"}"
+                    },
+                    graySubtitle = searchMode,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .liquidGlass(RoundedCornerShape(0.dp), useLens = false)
+                ) {
+                    if (!emptyHeader) {
+                        Row(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .liquidGlass(RoundedCornerShape(50))
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        selectMenuOpen = false
+                                        filterMenuOpen = !filterMenuOpen
+                                        submenuMenu = 0
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (searchMode) {
+                                    EllipsisIcon(AppTheme.text, Modifier.size(21.dp))
+                                } else {
+                                    FilterIcon(AppTheme.text, Modifier.size(21.dp))
+                                }
+                            }
+                            if (selectMode && !searchMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                            filterMenuOpen = false
+                                            selectMenuOpen = !selectMenuOpen
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    EllipsisIcon(AppTheme.text, Modifier.size(21.dp))
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .liquidGlass(RoundedCornerShape(50))
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    if (selectMode) {
+                                            selectMode = false
+                                            selectMenuOpen = false
+                                            selectedUris = emptySet()
+                                        } else {
+                                            selectMode = true
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (selectMode) "Done" else "Select",
+                                    color = AppTheme.text,
+                                    fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (hasPermission && searchMode) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 120.dp)
+                        .liquidGlass(RoundedCornerShape(50))
+                        .padding(3.dp)
+                ) {
+                    SegmentOption("Photos", searchSegment == 0, Modifier.weight(1f)) {
+                        searchSegment = 0
+                    }
+                    SegmentOption(
+                        "Collections",
+                        searchSegment == 1,
+                        Modifier.weight(1f)
+                    ) {
+                        searchSegment = 1
+                    }
+                }
+            }
+
+            if (hasPermission && openedIndex == null && !(inCollections && !collectionsDetail && selectedAlbum == null && !searchMode)) {
+                GridGlassScrollbar(
+                    gridState = gridState,
+                    columns = gridColumns,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(top = if (searchMode) 190.dp else 132.dp, bottom = 140.dp, end = 3.dp)
+                )
+            }
+            if (selectMenuOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { selectMenuOpen = false }
+                )
+            }
+            AnimatedVisibility(
+                visible = selectMenuOpen,
+                enter = scaleIn(animationSpec = tween(200), initialScale = 0.92f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(160)),
+                exit = scaleOut(animationSpec = tween(150), targetScale = 0.95f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(130)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, end = 96.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(220.dp)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .padding(10.dp)
+                ) {
+                    MenuRow("Select All", false, icon = {
+                        CheckIcon(AppTheme.text, Modifier.size(17.dp))
+                    }) {
+                        selectedUris = visibleItems.map { it.uri }.toSet()
+                        selectMenuOpen = false
+                    }
+                    if (showTrash) {
+                        MenuRow("Restore Selected", false, icon = {
+                            CheckIcon(AppTheme.text, Modifier.size(17.dp))
+                        }) {
+                            selectMenuOpen = false
+                            val restoreUris = selectedUris.toList()
+                            if (restoreUris.isNotEmpty()) {
+                                pendingConfirm = GlassConfirm(
+                                    title = "Restore ${restoreUris.size} Item${if (restoreUris.size == 1) "" else "s"}?",
+                                    message = "Restored items will return to your library.",
+                                    confirmLabel = "Restore",
+                                    destructive = false
+                                ) {
+                                    val restoreItems = visibleItems.filter { it.uri in restoreUris }
+                                    refreshScope.launch {
+                                        val remaining = withContext(Dispatchers.IO) {
+                                            restoreFromMolaTrash(context, restoreItems)
+                                        }
+                                        if (remaining.isEmpty()) {
+                                            selectMode = false
+                                            selectedUris = emptySet()
+                                            reloadToken++
+                                        } else if (Build.VERSION.SDK_INT >= 30) {
+                                            val request = MediaStore.createTrashRequest(
+                                                context.contentResolver, remaining, false
+                                            )
+                                            maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MenuRow("Deselect All", false, icon = {
+                        CloseIcon(AppTheme.text, Modifier.size(15.dp))
+                    }) {
+                        selectedUris = emptySet()
+                        selectMenuOpen = false
+                    }
+                }
+            }
+            if (filterMenuOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { filterMenuOpen = false
+                            submenuIndex = 0 }
+                )
+            }
+            AnimatedVisibility(
+                visible = filterMenuOpen,
+                enter = scaleIn(animationSpec = tween(200), initialScale = 0.92f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(160)),
+                exit = scaleOut(animationSpec = tween(150), targetScale = 0.95f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(130)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, end = 96.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(262.dp)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .padding(10.dp)
+                ) {
+                    when (submenuMenu) {
+                        1 -> {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Media Types",
+                                    color = AppTheme.text,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { submenuMenu = 0 },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    ChevronIcon(GrayColor, Modifier.size(15.dp), down = true)
+                                }
+                            }
+                            listOf("All Types", "Photos", "Videos", "Screenshots")
+                                .forEachIndexed { index, name ->
+                                    MenuRow(name, mediaTypeFilter == index) {
+                                        mediaTypeFilter = index
+                                    }
+                                }
+                        }
+                        2 -> {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "View Options",
+                                    color = AppTheme.text,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { submenuMenu = 0 },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    ChevronIcon(GrayColor, Modifier.size(15.dp), down = true)
+                                }
+                            }
+                            listOf(3, 4, 5, 6, 7, 8).forEach { columns ->
+                                MenuRow("$columns Columns", gridColumns == columns) {
+                                    gridColumns = columns
+                                }
+                            }
+                        }
+                        else -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(AppTheme.overlay.copy(alpha = 0.12f))
+                                    .padding(3.dp)
+                            ) {
+                                MenuSegmentOption("Added", sortByAdded, Modifier.weight(1f)) {
+                                    sortByAdded = true
+                                }
+                                MenuSegmentOption("Taken", !sortByAdded, Modifier.weight(1f)) {
+                                    sortByAdded = false
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Filter:",
+                                color = GrayColor,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            listOf(
+                                "All Items", "Favorites", "Edited",
+                                "Taken by Me", "Not in an Album"
+                            ).forEachIndexed { index, name ->
+                                MenuRow(name, filter == index, icon = {
+                                    when (index) {
+                                        0 -> GridIcon(AppTheme.text, Modifier.size(19.dp))
+                                        1 -> HeartIcon(AppTheme.text, Modifier.size(19.dp))
+                                        2 -> SlidersIcon(AppTheme.text, Modifier.size(19.dp))
+                                        3 -> TakenByMeIcon(AppTheme.text, Modifier.size(19.dp))
+                                        else -> NotInAlbumIcon(AppTheme.text, Modifier.size(19.dp))
+                                    }
+                                }) {
+                                    filter = index
+                                }
+                            }
+                            MenuRow("Media Types", false, panah = true, icon = {
+                                VideoCameraIcon(AppTheme.text, Modifier.size(19.dp))
+                            }) {
+                                submenuIndex = 1
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .padding(horizontal = 12.dp)
+                                    .background(AppTheme.overlay.copy(alpha = 0.18f))
+                            )
+                            MenuRow("View Options", false, panah = true, icon = {
+                                LibraryIcon(AppTheme.text, Modifier.size(19.dp))
+                            }) {
+                                submenuIndex = 2
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (submenuIndex != 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { submenuIndex = 0 }
+                )
+            }
+            var lastSubmenuIndex by remember { mutableIntStateOf(1) }
+            if (submenuIndex != 0) lastSubmenuIndex = submenuIndex
+            AnimatedVisibility(
+                visible = submenuIndex != 0,
+                enter = scaleIn(animationSpec = tween(200), initialScale = 0.92f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(160)),
+                exit = scaleOut(animationSpec = tween(150), targetScale = 0.95f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(130)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = if (lastSubmenuIndex == 1) 327.dp else 375.dp, end = 96.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(262.dp)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .padding(10.dp)
+                ) {
+                    if (lastSubmenuIndex == 1) {
+                        listOf("All Types", "Photos", "Videos", "Screenshots")
+                            .forEachIndexed { index, name ->
+                                MenuRow(name, mediaTypeFilter == index) {
+                                    mediaTypeFilter = index
+                                }
+                            }
+                    } else {
+                        listOf(3, 4, 5, 6, 7, 8).forEach { columns ->
+                            MenuRow("$columns Columns", gridColumns == columns) {
+                                gridColumns = columns
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (dateCardOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dateCardOpen = false }
+                )
+            }
+            AnimatedVisibility(
+                visible = dateCardOpen,
+                enter = scaleIn(animationSpec = tween(200), initialScale = 0.92f, transformOrigin = TransformOrigin(0.5f, 1f)) + fadeIn(tween(160)),
+                exit = scaleOut(animationSpec = tween(150), targetScale = 0.95f, transformOrigin = TransformOrigin(0.5f, 1f)) + fadeOut(tween(130)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 92.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .liquidGlass(RoundedCornerShape(50), useLens = false)
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(50))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("All" to 0, "Week" to 1, "Month" to 2, "Year" to 3).forEach { (label, value) ->
+                            val selected = dateFilter == value
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (selected) BlueColor else AppTheme.overlay.copy(alpha = 0.12f))
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        dateFilter = value
+                                        if (value == 0) dateCardOpen = false
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = label, color = if (selected) Color.White else AppTheme.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!settingsSheetOpen && !showCreateAlbum) Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when {
+                    selectMode -> {
+                        val count = selectedUris.size
+                        Box(
+                            modifier = Modifier
+                                .size(53.dp)
+                                .alpha(if (count > 0) 1f else 0.55f)
+                                .liquidGlass(CircleShape)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = count > 0) {
+                                    val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                        type = "*/*"
+                                        putParcelableArrayListExtra(
+                                            Intent.EXTRA_STREAM,
+                                            ArrayList(selectedUris)
+                                        )
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "Share"))
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ShareIcon(AppTheme.text, Modifier.size(22.dp))
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .height(49.dp)
+                                .liquidGlass(RoundedCornerShape(50))
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = count == 1) {
+                                    val uri = selectedUris.first()
+                                    val index = visibleItems.indexOfFirst { it.uri == uri }
+                                    selectMode = false
+                                    selectedUris = emptySet()
+                                    if (index >= 0) openedIndex = index
+                                }
+                                .padding(horizontal = 22.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (count > 0) "Show Selected ($count)" else "Select Items",
+                                color = AppTheme.text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .size(53.dp)
+                                .alpha(if (count > 0) 1f else 0.55f)
+                                .liquidGlass(CircleShape)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = count > 0) {
+                                    val deleteUris = selectedUris.toList()
+                                    pendingConfirm = GlassConfirm(
+                                        title = if (showTrash) "Delete Permanently?" else "Delete ${deleteUris.size} Item${if (deleteUris.size == 1) "" else "s"}?",
+                                        message = if (showTrash) {
+                                            "These items will be permanently deleted. This cannot be undone."
+                                        } else {
+                                            "These items will be moved to Recently Deleted."
+                                        },
+                                        confirmLabel = if (showTrash) "Delete Permanently" else "Delete"
+                                    ) {
+                                        val deleteItems = visibleItems.filter { it.uri in deleteUris }
+                                        val permanent = showTrash
+                                        refreshScope.launch {
+                                            val remaining = withContext(Dispatchers.IO) {
+                                                if (permanent) deleteMediaDirectly(context, deleteItems)
+                                                else moveToMolaTrash(context, deleteItems)
+                                            }
+                                            if (remaining.isEmpty()) {
+                                                selectMode = false
+                                                selectedUris = emptySet()
+                                                reloadToken++
+                                            } else if (Build.VERSION.SDK_INT >= 30) {
+                                                val request = if (permanent) {
+                                                    MediaStore.createDeleteRequest(
+                                                        context.contentResolver,
+                                                        remaining
+                                                    )
+                                                } else {
+                                                    MediaStore.createTrashRequest(
+                                                        context.contentResolver,
+                                                        remaining,
+                                                        true
+                                                    )
+                                                }
+                                                maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
+                                            }
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TrashIcon(AppTheme.text, Modifier.size(22.dp))
+                        }
+                    }
+                    searchMode -> {
+                        Box(
+                            modifier = Modifier
+                                .size(53.dp)
+                                .liquidGlass(CircleShape, tintAlpha = 0.14f)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    searchMode = false
+                                    searchQuery = ""
+                                    collectionsDetail = false
+                                    inCollections = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CollectionsIcon(AppTheme.text, Modifier.size(22.dp))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(53.dp)
+                                .padding(horizontal = 12.dp)
+                                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.14f)
+                                .padding(horizontal = 17.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SearchIcon(GrayColor, Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(text = "Search", color = GrayColor, fontSize = 17.sp)
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = AppTheme.text, fontSize = 17.sp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(21.dp)
+                                        .clip(CircleShape)
+                                        .background(AppTheme.card2)
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { searchQuery = "" },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CloseIcon(AppTheme.secondary, Modifier.size(11.dp))
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(53.dp)
+                                .liquidGlass(CircleShape, tintAlpha = 0.14f)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    searchMode = false
+                                    searchQuery = ""
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CloseIcon(AppTheme.text, Modifier.size(20.dp))
+                        }
+                    }
+                    else -> {
+                        NavPill(inCollections) { collections ->
+                            inCollections = collections
+                            collectionsDetail = false
+                            selectedAlbum = null
+                            showTrash = false
+                            showHidden = false
+                            showDuplicates = false
+                            specialFilter = null
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .size(57.dp)
+                                .liquidGlass(CircleShape, tintAlpha = 0.14f)
+                                .combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {
+                                        if (dateCardOpen || dateFilter != 0) {
+                                            dateCardOpen = false
+                                            dateFilter = 0
+                                        } else {
+                                            showHidden = false; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null; collectionsDetail = false
+                                            searchMode = true
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (!inCollections && !selectMode) dateCardOpen = true
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SearchIcon(if (dateFilter != 0) CyanColor else AppTheme.text, Modifier.size(23.dp))
+                        }
+                    }
+                }
+            }
+
+            val menuItem = contextItem
+            if (menuItem != null) {
+                BackHandler { contextItem = null }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            contextItem = null
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 28.dp)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        val previewRatio = if (menuItem.widthPx > 0 && menuItem.heightPx > 0) {
+                            (menuItem.widthPx.toFloat() / menuItem.heightPx.toFloat()).coerceIn(0.62f, 1.5f)
+                        } else {
+                            0.85f
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(320.dp)
+                                .aspectRatio(previewRatio)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(AppTheme.card2)
+                        ) {
+                            AsyncImage(
+                                model = remember(menuItem.uri) {
+                                    ImageRequest.Builder(context).data(thumbUri(menuItem)).size(720).crossfade(false).build()
+                                },
+                                contentDescription = menuItem.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (menuItem.video) {
+                                Text(
+                                    text = "▶ ${formatDuration(menuItem.durationMs)}",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(12.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Start)
+                                .width(270.dp)
+                                .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
+                                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                        ) {
+                            ContextMenuRow("Copy", false, { CopyIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(
+                                    ClipData.newUri(context.contentResolver, displayMolaName(menuItem.name), menuItem.uri)
+                                )
+                                contextItem = null
+                            }
+                            ContextMenuDivider()
+                            ContextMenuRow("Share", false, { ShareIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = if (menuItem.video) "video/*" else "image/*"
+                                    putExtra(Intent.EXTRA_STREAM, menuItem.uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                contextItem = null
+                                context.startActivity(Intent.createChooser(intent, "Share"))
+                            }
+                            ContextMenuDivider()
+                            val isFavorite = menuItem.uri in favorites
+                            ContextMenuRow(
+                                if (isFavorite) "Unfavorite" else "Favorite",
+                                false,
+                                { HeartIcon(AppTheme.text, Modifier.size(20.dp), filled = isFavorite) }
+                            ) {
+                                favorites = if (isFavorite) favorites - menuItem.uri else favorites + menuItem.uri
+                                contextItem = null
+                            }
+                            ContextMenuDivider()
+                            ContextMenuRow("Show in All Photos", false, { LibraryIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                if (menuItem.uri.toString() in hiddenKeys) {
+                                    toggleHide(menuItem)
+                                }
+                                selectedAlbum = null
+                                searchMode = false
+                                searchQuery = ""
+                                filter = 0
+                                mediaTypeFilter = 0
+                                specialFilter = null
+                                showHidden = false
+                                showDuplicates = false
+                                showTrash = false
+                                selectMode = false
+                                selectedUris = emptySet()
+                                collectionsDetail = false
+                                inCollections = false
+                                contextItem = null
+                            }
+                            ContextMenuDivider()
+                            val isHidden = menuItem.uri.toString() in hiddenKeys
+                            ContextMenuRow(
+                                if (isHidden) "Unhide" else "Hide",
+                                false,
+                                { EyeOffIcon(AppTheme.text, Modifier.size(20.dp)) }
+                            ) {
+                                toggleHide(menuItem)
+                                contextItem = null
+                            }
+                            ContextMenuDivider()
+                            ContextMenuRow("Remove", true, { TrashIcon(Color(0xFFFF6B61), Modifier.size(20.dp)) }) {
+                                contextItem = null
+                                pendingConfirm = GlassConfirm(
+                                    title = "Delete This ${if (menuItem.video) "Video" else "Photo"}?",
+                                    message = "\"" + displayMolaName(menuItem.name) + "\" will be moved to Recently Deleted.",
+                                    confirmLabel = "Delete"
+                                ) {
+                                    refreshScope.launch {
+                                        val remaining = withContext(Dispatchers.IO) {
+                                            moveToMolaTrash(context, listOf(menuItem))
+                                        }
+                                        if (remaining.isEmpty()) {
+                                            reloadToken++
+                                        } else if (Build.VERSION.SDK_INT >= 30) {
+                                            val request = MediaStore.createTrashRequest(
+                                                context.contentResolver,
+                                                remaining,
+                                                true
+                                            )
+                                            maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (showCreateAlbum) {
+                BackHandler { showCreateAlbum = false }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showCreateAlbum = false }
+                        .padding(horizontal = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 360.dp)
+                            .fillMaxWidth()
+                            .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                            .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                            .padding(22.dp)
+                    ) {
+                        Text(text = "New Album", color = AppTheme.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(AppTheme.overlay.copy(alpha = 0.10f))
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (newAlbumName.isEmpty()) {
+                                Text(text = "Album name", color = GrayColor, fontSize = 16.sp)
+                            }
+                            BasicTextField(
+                                value = newAlbumName,
+                                onValueChange = { newAlbumName = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = AppTheme.text, fontSize = 16.sp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            GlassPopupButton("Cancel", null, Modifier.weight(1f)) { showCreateAlbum = false }
+                            GlassPopupButton("Create", Color(0xFF0055D4), Modifier.weight(1f)) {
+                                val cleanName = newAlbumName.trim()
+                                if (cleanName.isNotEmpty()) {
+                                    val existing = preferences.getStringSet("created_albums", emptySet())!!.toSet()
+                                    preferences.edit().putStringSet("created_albums", existing + cleanName).apply()
+                                    newAlbumName = ""
+                                    showCreateAlbum = false
+                                    selectedAlbum = cleanName
+                                    collectionsDetail = true
+                                    inCollections = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            GlassConfirmPopup(pendingConfirm) { pendingConfirm = null }
+            AboutMolaPopup(showAbout) { showAbout = false }
+        }
+    }
+}
+
+@Composable
+fun ScreenHeader(
+    title: String,
+    subtitle: String?,
+    graySubtitle: Boolean = false,
+    centerTitleWithActions: Boolean = false,
+    modifier: Modifier = Modifier,
+    tumindak: @Composable () -> Unit
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = if (centerTitleWithActions) 3.dp else 0.dp)
+        ) {
+            if (centerTitleWithActions) {
+                Box(
+                    modifier = Modifier.height(44.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = title,
+                        color = AppTheme.text,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Text(
+                    text = title,
+                    color = AppTheme.text,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    color = if (graySubtitle) GrayColor else AppTheme.text,
+                    fontSize = if (graySubtitle) 12.sp else 15.sp,
+                    fontWeight = if (graySubtitle) FontWeight.Normal else FontWeight.SemiBold
+                )
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(top = 3.dp)
+        ) {
+            tumindak()
+        }
+    }
+}
+
+@Composable
+fun SegmentOption(name: String, checked: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (checked) (if (AppTheme.dark) Color.Black else Color.White) else Color.Transparent)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = name,
+            color = if (checked) AppTheme.text else AppTheme.secondary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+fun MenuRow(
+    name: String,
+    selected: Boolean,
+    panah: Boolean = false,
+    icon: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(47.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(modifier = Modifier.width(24.dp)) {
+            if (selected) CheckIcon(AppTheme.text, Modifier.size(14.dp))
+        }
+        if (icon != null) {
+            Box(modifier = Modifier.width(34.dp), contentAlignment = Alignment.CenterStart) {
+                icon()
+            }
+        }
+        Text(text = name, color = AppTheme.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        if (panah) ChevronIcon(GrayColor, Modifier.size(14.dp))
+    }
+}
+
+@Composable
+fun MenuSegmentOption(name: String, checked: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(17.dp))
+            .background(if (checked) AppTheme.overlay.copy(alpha = 0.30f) else Color.Transparent)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = name,
+            color = if (checked) AppTheme.text else AppTheme.overlay.copy(alpha = 0.85f),
+            fontSize = 12.sp
+        )
+    }
+}
+
+@Composable
+fun CollectionSection(
+    title: String,
+    kebukak: Boolean,
+    onOpenChange: () -> Unit,
+    extra: @Composable (() -> Unit)? = null,
+    item: @Composable () -> Unit
+) {
+    if (!kebukak) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenChange() }
+                .padding(horizontal = 20.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = AppTheme.text,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(CardColor),
+                contentAlignment = Alignment.Center
+            ) {
+                ChevronIcon(BlueColor, Modifier.size(14.dp))
+            }
+        }
+        return
+    }
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(
+            modifier = Modifier.padding(start = 4.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = AppTheme.text,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            if (extra != null) {
+                extra()
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(CardColor)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenChange() },
+                contentAlignment = Alignment.Center
+            ) {
+                ChevronIcon(BlueColor, Modifier.size(14.dp), down = true)
+            }
+        }
+        item()
+    }
+}
+
+@Composable
+fun LargeCard(
+    title: String,
+    text: String,
+    icon: @Composable () -> Unit,
+    corner: @Composable (() -> Unit)? = null,
+    onClick: () -> Unit = {}
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(CardColor)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(16.dp)
+    ) {
+        Column {
+            icon()
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = title,
+                color = AppTheme.text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(text = text, color = GrayColor, fontSize = 14.sp)
+        }
+        if (corner != null) {
+            Box(modifier = Modifier.align(Alignment.TopEnd)) { corner() }
+        }
+    }
+}
+
+@Composable
+fun SpecialCard(title: String, item: List<MediaItem>, cardSize: Int = 1, onClick: () -> Unit) {
+    val cardContext = LocalContext.current
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(end = 4.dp)
+    ) {
+        itemsIndexed(item.take(12), key = { _, media -> media.uri.toString() }, contentType = { _, media -> if (media.video) "video" else "photo" }) { index, media ->
+            Box(
+                modifier = Modifier
+                    .size(listOf(110.dp, 150.dp, 220.dp)[cardSize])
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(CardColor)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            ) {
+                AsyncImage(
+                    model = remember(media.uri, cardSize) {
+                        ImageRequest.Builder(cardContext).data(thumbUri(media))
+                            .size(listOf(330, 450, 660)[cardSize]).crossfade(false).build()
+                    },
+                    contentDescription = media.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (index == 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.38f), Color.Black.copy(alpha = 0.74f))
+                                )
+                            )
+                    )
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 12.dp, bottom = 10.dp, end = 12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SmallPill(name: String, onClick: () -> Unit = {}) {
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(50))
+            .background(CardColor)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(horizontal = 15.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text = name, color = BlueColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private fun selectMemories(
+    items: List<MediaItem>,
+    favorites: Set<Uri>,
+    locationUris: Set<String>
+): Pair<String, List<MediaItem>> {
+    if (items.isEmpty()) return "Memories" to emptyList()
+    val today = Calendar.getInstance()
+    fun millisOf(item: MediaItem): Long =
+        if (item.dateTakenMillis > 0) item.dateTakenMillis else item.timestampSeconds * 1000
+    val sameDay = mutableListOf<MediaItem>()
+    val sameMonth = mutableListOf<MediaItem>()
+    val calendar = Calendar.getInstance()
+    for (item in items) {
+        calendar.timeInMillis = millisOf(item)
+        if (calendar.get(Calendar.YEAR) < today.get(Calendar.YEAR) &&
+            calendar.get(Calendar.MONTH) == today.get(Calendar.MONTH)
+        ) {
+            sameMonth += item
+            if (calendar.get(Calendar.DAY_OF_MONTH) == today.get(Calendar.DAY_OF_MONTH)) {
+                sameDay += item
+            }
+        }
+    }
+    if (sameDay.isNotEmpty()) return "Today's Memories" to sameDay
+    if (sameMonth.isNotEmpty()) return "This Month in Previous Years" to sameMonth
+    val olderThanMonth = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
+    val favoriteMemories = items.filter { it.uri in favorites && millisOf(it) < olderThanMonth }
+    if (favoriteMemories.isNotEmpty()) return "Favorite Memories" to favoriteMemories
+    val placeMemories = items.filter {
+        it.uri.toString() in locationUris && millisOf(it) < olderThanMonth
+    }
+    if (placeMemories.isNotEmpty()) return "Places You've Been" to placeMemories
+    val highlights = items.filter { !it.video }
+        .sortedByDescending { it.widthPx.toLong() * it.heightPx }
+        .take(24)
+    if (highlights.isNotEmpty()) return "Highlights from Your Library" to highlights
+    return "Memories" to items.take(24)
+}
+
+@Composable
+fun IndexingCard(percent: Int) {
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        modifier = Modifier
+            .padding(start = 16.dp, end = 16.dp, top = 11.dp, bottom = 8.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(CardColor.copy(alpha = if (AppTheme.dark) 0.72f else 0.88f))
+            .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.14f), shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Indexing",
+                color = AppTheme.text,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            var showInfo by remember { mutableStateOf(false) }
+            Box {
+                Box(
+                    modifier = Modifier
+                        .offset(y = 0.dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .border(0.5.dp, GrayColor.copy(alpha = 0.6f), CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { showInfo = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "?",
+                        color = GrayColor,
+                        fontSize = 10.sp,
+                        lineHeight = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (showInfo) {
+                    val popupOffsetY = with(androidx.compose.ui.platform.LocalDensity.current) {
+                        24.dp.roundToPx()
+                    }
+                    Popup(
+                        alignment = Alignment.TopStart,
+                        offset = IntOffset(0, popupOffsetY),
+                        onDismissRequest = { showInfo = false },
+                        properties = PopupProperties(
+                            focusable = true,
+                            dismissOnBackPress = true,
+                            dismissOnClickOutside = true
+                        )
+                    ) {
+                        val popupShape = RoundedCornerShape(20.dp)
+                        Column(
+                            modifier = Modifier
+                                .width(264.dp)
+                                .shadow(12.dp, popupShape)
+                                .clip(popupShape)
+                                .background(
+                                    CardColor.copy(alpha = if (AppTheme.dark) 0.92f else 0.94f)
+                                )
+                                .border(
+                                    0.5.dp,
+                                    AppTheme.overlay.copy(alpha = 0.14f),
+                                    popupShape
+                                )
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = "Why indexing?",
+                                color = AppTheme.text,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Indexing detects your photos. It may feel heavy while it runs, but the process runs in the background.",
+                                color = GrayColor,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "$percent%",
+                color = AppTheme.text,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(50))
+                .background(AppTheme.text.copy(alpha = 0.18f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth((percent / 100f).coerceIn(0f, 1f))
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(BlueColor)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = buildAnnotatedString {
+                append("Indexing runs in the background. If it stops, ")
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "battery",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = BlueColor, fontWeight = FontWeight.SemiBold)
+                        )
+                    ) {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    android.net.Uri.parse("package:" + context.packageName)
+                                )
+                            )
+                        }.onFailure {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            }
+                        }
+                    }
+                ) {
+                    append("disable battery restriction")
+                }
+                append(" for Mola.")
+            },
+            color = GrayColor,
+            fontSize = 13.sp
+        )
+    }
+}
+
+@Composable
+fun CollectionsScreen(
+    listState: LazyListState,
+    allItems: List<MediaItem>,
+    favorites: Set<Uri>,
+    memoryItems: List<MediaItem>,
+    memoryLabel: String,
+    peopleItems: List<MediaItem>,
+    petItems: List<MediaItem>,
+    tripItems: List<MediaItem>,
+    insightsScanning: Boolean,
+    indexingPercent: Int?,
+    onSpecialClick: (String) -> Unit,
+    onShareClick: () -> Unit,
+    openSections: Map<String, Boolean>,
+    collectionsCardSize: Int,
+    featuredContent: Boolean,
+    onUtilityClick: (String) -> Unit,
+    onOpenSectionsChange: (Map<String, Boolean>) -> Unit,
+    onAlbumClick: (String) -> Unit,
+    onMediaTypeClick: (Int) -> Unit,
+    onFavoritesClick: () -> Unit,
+    onRecentClick: () -> Unit,
+    onCreateAlbumClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val preferences = remember { context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE) }
+    val albumList = remember(allItems) {
+        allItems.groupBy { it.album }.entries.sortedByDescending { it.value.size }
+    }
+    var visiblePinned by remember {
+        mutableStateOf(preferences.getStringSet("pinned_visible", setOf("Favorites", "Recently Saved", "Map"))!!.toSet())
+    }
+    var editPinnedMode by remember { mutableStateOf(false) }
+    var createdAlbums by remember {
+        mutableStateOf(preferences.getStringSet("created_albums", emptySet())!!.toSet())
+    }
+    val defaultOrder = listOf("memories", "pinned", "album", "people", "featured", "shared", "recent_days", "trips", "utilities", "wallpaper")
+    var sectionOrder by remember {
+        val saved = preferences.getString("section_order", null)?.split(",")?.filter { it in defaultOrder }.orEmpty()
+        mutableStateOf(if (saved.size == defaultOrder.size) saved else defaultOrder)
+    }
+    var reorderMode by remember { mutableStateOf(false) }
+    val sectionName = mapOf(
+        "memories" to "Memories", "pinned" to "Pinned", "album" to "Albums",
+        "people" to "People & Pets", "featured" to "Featured Photos",
+        "shared" to "Shared Albums", "recent_days" to "Recent Days",
+        "trips" to "Trips", "utilities" to "Utilities", "wallpaper" to "Wallpaper Suggestions"
+    )
+    val featuredItems = remember(allItems, favorites) {
+        val fromFavorites = allItems.filter { it.uri in favorites && !it.video }
+        if (fromFavorites.isNotEmpty()) fromFavorites
+        else allItems.filter { !it.video && it.widthPx.toLong() * it.heightPx >= 8000000L }
+            .sortedByDescending { it.widthPx.toLong() * it.heightPx }
+    }
+    val recentDayItems = remember(allItems) {
+        allItems.filter { it.timestampSeconds >= System.currentTimeMillis() / 1000 - 7L * 24 * 3600 }
+    }
+    val wallpaperItems = remember(allItems) {
+        allItems.filter { !it.video && it.heightPx > it.widthPx && it.widthPx > 0 }
+            .sortedByDescending { it.widthPx.toLong() * it.heightPx }
+    }
+    val pinnedCovers = remember(allItems, favorites, tripItems) {
+        mapOf(
+            "Favorites" to allItems.filter { it.uri in favorites }.maxByOrNull { it.timestampSeconds },
+            "Recently Saved" to allItems.maxByOrNull { it.timestampSeconds },
+            "Map" to tripItems.maxByOrNull { it.timestampSeconds }
+        )
+    }
+    fun toggleSection(id: String) {
+        onOpenSectionsChange(openSections + (id to !(openSections[id] ?: true)))
+    }
+    fun onPinnedChange(name: String) {
+        visiblePinned = if (name in visiblePinned) visiblePinned - name else visiblePinned + name
+        preferences.edit().putStringSet("pinned_visible", visiblePinned).apply()
+    }
+    fun moveSection(id: String, arah: Int) {
+        val index = sectionOrder.indexOf(id)
+        val target = index + arah
+        if (index < 0 || target !in sectionOrder.indices) return
+        sectionOrder = sectionOrder.toMutableList().apply {
+            val draggedSection = removeAt(index)
+            add(target, draggedSection)
+        }
+        preferences.edit().putString("section_order", sectionOrder.joinToString(",")).apply()
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (reorderMode) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 124.dp, start = 16.dp, end = 16.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Reorder",
+                            color = AppTheme.text, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SmallPill("Done") { reorderMode = false }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+                items(sectionOrder, key = { it }, contentType = { it }) { id ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CardColor)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = sectionName[id].orEmpty(),
+                            color = AppTheme.text, fontSize = 16.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { moveSection(id, -1) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ChevronIcon(BlueColor, Modifier.size(20.dp), up = true)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { moveSection(id, 1) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ChevronIcon(BlueColor, Modifier.size(20.dp), down = true)
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 124.dp, bottom = 128.dp)
+            ) {
+                if (indexingPercent != null) {
+                    item(key = "indexing", contentType = "indexing") {
+                        IndexingCard(indexingPercent)
+                    }
+                }
+                items(sectionOrder, key = { it }) { id ->
+                    when (id) {
+                        "memories" -> CollectionSection("Memories", openSections["memories"] == true, { toggleSection("memories") }) {
+                            if (memoryItems.isEmpty()) {
+                                LargeCard(
+                                    "No Memories",
+                                    "Memories from your library will appear here.",
+                                    { ClockIcon(AppTheme.secondary, Modifier.size(27.dp)) }
+                                )
+                            } else {
+                                SpecialCard(memoryLabel, memoryItems, collectionsCardSize) { onSpecialClick("memories") }
+                            }
+                        }
+                        "pinned" -> CollectionSection(
+                            "Pinned", openSections["pinned"] == true, { toggleSection("pinned") },
+                            extra = {
+                                SmallPill(if (editPinnedMode) "Done" else "Edit") {
+                                    editPinnedMode = !editPinnedMode
+                                }
+                            }
+                        ) {
+                            val pinnedList = listOf("Favorites", "Recently Saved", "Map")
+                                .filter { editPinnedMode || it in visiblePinned }
+                            if (pinnedList.isEmpty()) {
+                                Text(
+                                    text = "Nothing is pinned. Tap Edit to choose.",
+                                    color = GrayColor, fontSize = 14.sp,
+                                    modifier = Modifier.padding(vertical = 12.dp)
+                                )
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    pinnedList.forEach { pinnedName ->
+                                        PinnedCard(
+                                            pinnedName,
+                                            pinnedName == "Favorites",
+                                            pinnedCovers[pinnedName]?.uri,
+                                            pinnedName == "Map",
+                                            Modifier.weight(1f).alpha(
+                                                if (editPinnedMode && pinnedName !in visiblePinned) 0.35f else 1f
+                                            )
+                                        ) {
+                                            if (editPinnedMode) {
+                                                onPinnedChange(pinnedName)
+                                            } else {
+                                                when (pinnedName) {
+                                                    "Favorites" -> onFavoritesClick()
+                                                    "Recently Saved" -> onRecentClick()
+                                                    else -> onUtilityClick("Map")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "album" -> CollectionSection(
+                            "Albums", openSections["album"] == true, { toggleSection("album") },
+                            extra = { SmallPill("Create") { onCreateAlbumClick() } }
+                        ) {
+                            if (albumList.isEmpty() && createdAlbums.isEmpty()) {
+                                LargeCard(
+                                    "No Albums Available",
+                                    "Albums will appear here when added to your library.",
+                                    { CollectionsIcon(AppTheme.secondary, Modifier.size(27.dp)) }
+                                )
+                            } else {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(end = 4.dp)
+                                ) {
+                                    items(albumList, key = { it.key }, contentType = { "album" }) { (albumName, albumItems) ->
+                                        Box(
+                                            modifier = Modifier
+                                                                                    .width(listOf(110.dp, 150.dp, 220.dp)[collectionsCardSize])
+                                                .height(listOf(110.dp, 150.dp, 220.dp)[collectionsCardSize])
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(CardColor)
+                                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onAlbumClick(albumName) }
+                                        ) {
+                                            AsyncImage(
+                                                model = remember(albumItems.first().uri, collectionsCardSize) {
+                                                    ImageRequest.Builder(context).data(thumbUri(albumItems.first()))
+                                                        .size(listOf(330, 450, 660)[collectionsCardSize]).crossfade(false).build()
+                                                },
+                                                contentDescription = albumName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .fillMaxWidth()
+                                                    .height(56.dp)
+                                                    .background(
+                                                        Brush.verticalGradient(
+                                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.38f), Color.Black.copy(alpha = 0.74f))
+                                                        )
+                                                    )
+                                            )
+                                            Text(
+                                                text = albumName,
+                                                color = AppTheme.text,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(start = 12.dp, bottom = 10.dp, end = 12.dp)
+                                            )
+                                        }
+                                    }
+                                    items(createdAlbums.filter { created -> albumList.none { it.key == created } }.sorted(), key = { "created-$it" }) { albumName ->
+                                        Box(
+                                            modifier = Modifier
+                                                                                    .width(listOf(110.dp, 150.dp, 220.dp)[collectionsCardSize])
+                                                .height(listOf(110.dp, 150.dp, 220.dp)[collectionsCardSize])
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(CardColor)
+                                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onAlbumClick(albumName) }
+                                                .padding(12.dp)
+                                        ) {
+                                            CollectionsIcon(AppTheme.secondary, Modifier.size(27.dp))
+                                            Text(
+                                                text = albumName,
+                                                color = AppTheme.text,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.align(Alignment.BottomStart)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "people" -> CollectionSection(
+                            "People & Pets", openSections["people"] == true, { toggleSection("people") }
+                        ) {
+                            if (peopleItems.isEmpty() && petItems.isEmpty() && insightsScanning) {
+                                LargeCard(
+                                    "Detecting People & Pets",
+                                    "Mola is scanning your photos on this device. Results will appear here.",
+                                    { PersonIcon(AppTheme.secondary, Modifier.size(27.dp)) }
+                                )
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    PinnedCard(
+                                        if (peopleItems.isEmpty()) "People" else "People \u00b7 ${peopleItems.size}",
+                                        false,
+                                        peopleItems.firstOrNull()?.uri,
+                                        false,
+                                        Modifier.weight(1f)
+                                    ) { onSpecialClick("people") }
+                                    PinnedCard(
+                                        if (petItems.isEmpty()) "Pets" else "Pets \u00b7 ${petItems.size}",
+                                        false,
+                                        petItems.firstOrNull()?.uri,
+                                        false,
+                                        Modifier.weight(1f)
+                                    ) { onSpecialClick("pets") }
+                                }
+                            }
+                        }
+                        "featured" -> if (featuredContent) {
+                            CollectionSection(
+                                "Featured Photos", openSections["featured"] == true, { toggleSection("featured") }
+                            ) {
+                                if (featuredItems.isEmpty()) {
+                                    LargeCard(
+                                        "No Featured Photos Available",
+                                        "Favorite and high-resolution photos will appear here.",
+                                        { LibraryIcon(AppTheme.secondary, Modifier.size(27.dp)) }
+                                    )
+                                } else {
+                                    SpecialCard("Featured Photos", featuredItems, collectionsCardSize) { onSpecialClick("featured") }
+                                }
+                            }
+                        }
+                        "shared" -> CollectionSection(
+                            "Shared Albums", openSections["shared"] == true, { toggleSection("shared") }
+                        ) {
+                            LargeCard(
+                                "Shared Albums",
+                                "Pick photos and videos in Library, then share them with people you choose.",
+                                { PersonIcon(AppTheme.secondary, Modifier.size(27.dp)) },
+                                corner = { SmallPill("Start Sharing") { onShareClick() } }
+                            ) { onShareClick() }
+                        }
+                        "recent_days" -> CollectionSection(
+                            "Recent Days", openSections["recent_days"] == true, { toggleSection("recent_days") }
+                        ) {
+                            if (recentDayItems.isEmpty()) {
+                                LargeCard(
+                                    "No Days Available",
+                                    "No photos or videos added in the last 7 days.",
+                                    { ClockIcon(AppTheme.secondary, Modifier.size(27.dp)) }
+                                )
+                            } else {
+                                SpecialCard("Last 7 Days", recentDayItems, collectionsCardSize) { onSpecialClick("recent_days") }
+                            }
+                        }
+                        "trips" -> CollectionSection(
+                            "Trips", openSections["trips"] == true, { toggleSection("trips") }
+                        ) {
+                            if (tripItems.isEmpty()) {
+                                LargeCard(
+                                    if (insightsScanning) "Reading Photo Locations" else "No Trips",
+                                    if (insightsScanning) {
+                                        "Mola is reading location data from your photos on this device."
+                                    } else {
+                                        "Photos with location data or in trip albums will appear here."
+                                    },
+                                    { MapIcon(AppTheme.secondary, Modifier.size(27.dp)) }
+                                )
+                            } else {
+                                SpecialCard("Trips", tripItems, collectionsCardSize) { onSpecialClick("trips") }
+                            }
+                        }
+                        "utilities" -> CollectionSection(
+                            "Utilities", openSections["utilities"] == true, { toggleSection("utilities") }
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    UtilityCard("Hidden", onClick = { onUtilityClick("Hidden") }, locked = true, modifier = Modifier.weight(1f)) {
+                                        EyeOffIcon(AppTheme.text, Modifier.size(20.dp))
+                                    }
+                                    UtilityCard("Map", onClick = { onUtilityClick("Map") }, locked = false, modifier = Modifier.weight(1f)) {
+                                        MapIcon(AppTheme.text, Modifier.size(20.dp))
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    UtilityCard("Recently Deleted", onClick = { onUtilityClick("Recently Deleted") }, locked = true, modifier = Modifier.weight(1f)) {
+                                        TrashIcon(AppTheme.text, Modifier.size(20.dp))
+                                    }
+                                    UtilityCard("Duplicates", onClick = { onUtilityClick("Duplicates") }, locked = false, modifier = Modifier.weight(1f)) {
+                                        CopyIcon(AppTheme.text, Modifier.size(20.dp))
+                                    }
+                                }
+                            }
+                        }
+                        "wallpaper" -> CollectionSection(
+                            "Wallpaper Suggestions", openSections["wallpaper"] == true,
+                            { toggleSection("wallpaper") }
+                        ) {
+                            if (wallpaperItems.isEmpty()) {
+                                LargeCard(
+                                    "No Wallpaper Suggestions",
+                                    "High-resolution portrait photos will be suggested as wallpaper here.",
+                                    { LibraryIcon(AppTheme.secondary, Modifier.size(27.dp)) }
+                                )
+                            } else {
+                                SpecialCard("Wallpaper Suggestions", wallpaperItems, collectionsCardSize) { onSpecialClick("wallpaper") }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Text(
+                        text = "Reorder",
+                        color = BlueColor,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { reorderMode = true }
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                    )
+                }
+            }
+        }
+
+    }
+}
+
+@Composable
+fun CollectionsOverlay(
+    openSections: Map<String, Boolean>,
+    collectionsCardSize: Int,
+    onCollectionsCardSizeChange: (Int) -> Unit,
+    fullHdr: Boolean,
+    onFullHdrChange: (Boolean) -> Unit,
+    zoomToFill: Boolean,
+    onZoomToFillChange: (Boolean) -> Unit,
+    featuredContent: Boolean,
+    onFeaturedContentChange: (Boolean) -> Unit,
+    autoplayMotion: Boolean,
+    onAutoplayMotionChange: (Boolean) -> Unit,
+    loopVideo: Boolean,
+    onLoopVideoChange: (Boolean) -> Unit,
+    onOpenSectionsChange: (Map<String, Boolean>) -> Unit,
+    collectionsMenuOpen: Boolean,
+    onCollectionsMenuChange: (Boolean) -> Unit,
+    settingsSheetOpen: Boolean,
+    onSettingsSheetChange: (Boolean) -> Unit,
+    onAboutClick: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    BackHandler(enabled = settingsSheetOpen || collectionsMenuOpen) {
+        if (settingsSheetOpen) onSettingsSheetChange(false) else onCollectionsMenuChange(false)
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+            ScreenHeader(
+            title = "Collections",
+            subtitle = null,
+            centerTitleWithActions = true,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .liquidGlass(RoundedCornerShape(0.dp), useLens = false)
+        ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onCollectionsMenuChange(!collectionsMenuOpen) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    EllipsisIcon(AppTheme.text, Modifier.size(21.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSettingsSheetChange(true) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    PersonIcon(AppTheme.text, Modifier.size(21.dp))
+                }
+            }
+
+    if (collectionsMenuOpen) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onCollectionsMenuChange(false) }
+        )
+    }
+    AnimatedVisibility(
+        visible = collectionsMenuOpen,
+        enter = scaleIn(animationSpec = tween(200), initialScale = 0.92f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(160)),
+        exit = scaleOut(animationSpec = tween(150), targetScale = 0.95f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(130)),
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .statusBarsPadding()
+            .padding(top = 8.dp, end = 68.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(240.dp)
+                .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                .padding(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                listOf(0, 1, 2).forEach { ukuran ->
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (collectionsCardSize == ukuran) AppTheme.overlay.copy(alpha = 0.30f) else Color.Transparent)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onCollectionsCardSizeChange(ukuran) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GridIcon(AppTheme.text, Modifier.size(listOf(14.dp, 18.dp, 22.dp)[ukuran]))
+                    }
+                }
+            }
+            MenuRow("Show All", openSections.values.all { it }) {
+                onOpenSectionsChange(openSections.mapValues { true })
+                onCollectionsMenuChange(false)
+            }
+            MenuRow("Collapse All", openSections.values.none { it }) {
+                onOpenSectionsChange(openSections.mapValues { false })
+                onCollectionsMenuChange(false)
+            }
+        }
+    }
+
+    if (settingsSheetOpen) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSettingsSheetChange(false) }
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.88f).dp)
+                .liquidGlass(
+                    RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp),
+                    useLens = false,
+                    tintAlpha = 0.58f,
+                    blurDp = 28f
+                )
+                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .clip(CircleShape)
+                            .background(AppTheme.text),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PersonIcon(AppTheme.bg, Modifier.size(56.dp))
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(text = "No Items", color = AppTheme.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(39.dp)
+                        .clip(CircleShape)
+                        .background(AppTheme.card2)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSettingsSheetChange(false) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    CloseIcon(AppTheme.text, Modifier.size(16.dp))
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(text = "Appearance", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                listOf("Light" to 0, "Dark" to 1, "System" to 2).forEach { (label, value) ->
+                    val selected = AppTheme.mode == value
+                    Column(
+                        modifier = Modifier.weight(1f)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                AppTheme.mode = value
+                                context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE).edit().putInt("theme_mode", value).apply()
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(86.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(if (selected) 2.5.dp else 0.5.dp, if (selected) BlueColor else AppTheme.overlay.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                        ) {
+                            when (value) {
+                                0 -> Box(Modifier.fillMaxSize().background(Color(0xFFF2F2F7)))
+                                1 -> Box(Modifier.fillMaxSize().background(Color.Black))
+                                else -> Row(Modifier.fillMaxSize()) {
+                                    Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFF2F2F7)))
+                                    Box(Modifier.weight(1f).fillMaxSize().background(Color.Black))
+                                }
+                            }
+                            Column(Modifier.fillMaxSize().padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Box(Modifier.fillMaxWidth(0.62f).height(7.dp).clip(RoundedCornerShape(50)).background(if (value == 0) Color(0xFF111114) else Color.White))
+                                Box(Modifier.fillMaxWidth(0.85f).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFF98989F)))
+                                Box(Modifier.fillMaxWidth().height(24.dp).clip(RoundedCornerShape(8.dp)).background(if (value == 0) Color.White else Color(0xFF2C2C2E)))
+                            }
+                            if (selected) {
+                                Box(
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(20.dp).clip(CircleShape).background(BlueColor),
+                                    contentAlignment = Alignment.Center
+                                ) { CheckIcon(Color.White, Modifier.size(11.dp)) }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(7.dp))
+                        Text(text = label, color = if (selected) BlueColor else AppTheme.text, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            SettingsRow("View Full HDR", fullHdr, onFullHdrChange)
+            Text(
+                text = "Automatically adjust the display to show the full dynamic range (HDR) of photos.",
+                color = GrayColor,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+            )
+            SettingsRow("Zoom to Fill Screen", zoomToFill, onZoomToFillChange)
+            Text(
+                text = "When viewing a photo, hide everything else and focus on the image.",
+                color = GrayColor,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+            )
+            SettingsRow("Show Featured Content", featuredContent, onFeaturedContentChange)
+            Spacer(modifier = Modifier.height(10.dp))
+            SettingsRow("Autoplay Motion", autoplayMotion, onAutoplayMotionChange)
+            Spacer(modifier = Modifier.height(10.dp))
+            SettingsRow("Loop Video", loopVideo, onLoopVideoChange)
+            Spacer(modifier = Modifier.height(18.dp))
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "About Mola",
+                    color = BlueColor,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onAboutClick() }
+                        .padding(horizontal = 22.dp, vertical = 12.dp)
+                )
+            }
+        }
+    }
+    }
+}
+
+@Composable
+fun PinnedCard(name: String, heart: Boolean, coverUri: Uri?, map: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val context = LocalContext.current
+    Box(
+        modifier = modifier
+            .height(112.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(CardColor)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+    ) {
+        if (coverUri != null) {
+            AsyncImage(
+                model = remember(coverUri) {
+                    ImageRequest.Builder(context).data(coverUri).size(384).crossfade(false).build()
+                },
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.38f), Color.Black.copy(alpha = 0.74f))
+                        )
+                    )
+            )
+        }
+        if (heart || map) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+            ) {
+                if (heart) {
+                    HeartIcon(if (coverUri != null) Color.White else AppTheme.text, Modifier.size(17.dp), filled = true)
+                } else {
+                    MapIcon(if (coverUri != null) Color.White else AppTheme.text, Modifier.size(17.dp))
+                }
+            }
+        }
+        Text(
+            text = name,
+            color = if (coverUri != null) Color.White else AppTheme.text,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 12.dp, bottom = 10.dp, end = 12.dp)
+        )
+    }
+}
+
+@Composable
+fun UtilityCard(
+    name: String,
+    locked: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit = {},
+    icon: @Composable () -> Unit
+) {
+    Row(
+        modifier = modifier
+            .height(47.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(CardColor)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        icon()
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(text = name, color = AppTheme.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        if (locked) LockIcon(AppTheme.secondary, Modifier.size(14.dp))
+    }
+}
+
+@Composable
+fun SettingsRow(name: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(57.dp)
+            .clip(RoundedCornerShape(27.dp))
+            .background(AppTheme.overlay.copy(alpha = 0.08f))
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = name, color = AppTheme.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        LiquidSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+fun MediaTypeCard(name: String, count: Int, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier = modifier
+            .height(47.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(CardColor)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = name, color = AppTheme.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        Text(text = "$count", color = GrayColor, fontSize = 14.sp)
+    }
+}
+
+@Composable
+fun NavPill(inCollections: Boolean, onSelect: (Boolean) -> Unit) {
+    LiquidBottomTabs(
+        selectedTabIndex = { if (inCollections) 1 else 0 },
+        onTabSelected = { onSelect(it == 1) },
+        tabsCount = 2,
+        modifier = Modifier.width(220.dp)
+    ) {
+        listOf(false, true).forEach { collections ->
+            val active = inCollections == collections
+            val color = if (active) CyanColor else AppTheme.text
+            LiquidBottomTab(onClick = { onSelect(collections) }) {
+                if (collections) {
+                    CollectionsIcon(color, Modifier.size(25.dp))
+                } else {
+                    LibraryIcon(color, Modifier.size(25.dp))
+                }
+                Text(
+                    text = if (collections) "Collections" else "Library",
+                    color = color,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ContextMenuRow(
+    name: String,
+    destructive: Boolean,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = name,
+            color = if (destructive) Color(0xFFFF6B61) else AppTheme.text,
+            fontSize = 16.sp,
+            modifier = Modifier.weight(1f)
+        )
+        icon()
+    }
+}
+
+@Composable
+fun ContextMenuDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp)
+            .height(0.5.dp)
+            .background(AppTheme.overlay.copy(alpha = 0.14f))
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MediaCell(
+    item: MediaItem,
+    thumbSize: Int = 384,
+    selected: Boolean,
+    selectMode: Boolean,
+    onLongClick: () -> Unit = {},
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .aspectRatio(1f)
+            .background(AppTheme.card2)
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    ) {
+        val cellContext = LocalContext.current
+        AsyncImage(
+            model = remember(item.uriString, thumbSize, item.modifiedSeconds, item.sizeBytes) {
+                ImageRequest.Builder(cellContext).data(thumbUri(item)).size(thumbSize).crossfade(false)
+                                .diskCachePolicy(coil3.request.CachePolicy.DISABLED).build()
+            },
+            contentDescription = item.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (selected) {
+                        Modifier
+                            .graphicsLayer {
+                                scaleX = 0.86f
+                                scaleY = 0.86f
+                            }
+                            .clip(RoundedCornerShape(8.dp))
+                    } else {
+                        Modifier
+                    }
+                )
+        )
+        if (item.video) {
+            Text(
+                text = "▶ ${formatDuration(item.durationMs)}",
+                color = Color.White,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        if (selectMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(7.dp)
+                    .size(25.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) BlueColor else Color.Black.copy(alpha = 0.45f))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    CheckIcon(AppTheme.text, Modifier.size(14.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifier = Modifier) {
+    var shown by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(gridState.isScrollInProgress, dragging) {
+        if (gridState.isScrollInProgress || dragging) {
+            shown = true
+        } else {
+            delay(900)
+            shown = false
+        }
+    }
+    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(280), label = "scrollbarAlpha")
+    val thumbWidth by animateDpAsState(if (dragging) 11.dp else 5.dp, tween(160), label = "scrollbarWidth")
+    val metrics by remember(gridState, columns) {
+        derivedStateOf {
+            val info = gridState.layoutInfo
+            val total = info.totalItemsCount
+            val visible = info.visibleItemsInfo
+            if (total <= 0 || visible.isEmpty() || columns <= 0) {
+                null
+            } else {
+                val totalRows = (total + columns - 1) / columns
+                val firstRow = visible.first().index / columns
+                val lastRow = visible.last().index / columns
+                val visibleRows = (lastRow - firstRow + 1).coerceAtLeast(1)
+                if (totalRows <= visibleRows) {
+                    null
+                } else {
+                    val rowHeight = visible.first().size.height.coerceAtLeast(1)
+                    val offsetFraction = (gridState.firstVisibleItemScrollOffset.toFloat() / rowHeight).coerceIn(0f, 1f)
+                    val progress = ((firstRow + offsetFraction) / (totalRows - visibleRows)).coerceIn(0f, 1f)
+                    val thumbFraction = (visibleRows.toFloat() / totalRows).coerceIn(0.08f, 1f)
+                    ScrollbarMetrics(progress, thumbFraction, totalRows, visibleRows, total)
+                }
+            }
+        }
+    }
+    val current = metrics ?: return
+    var trackHeightPx by remember { mutableIntStateOf(0) }
+    val metricsState by rememberUpdatedState(current)
+    BoxWithConstraints(
+        modifier = modifier
+            .width(28.dp)
+            .onSizeChanged { trackHeightPx = it.height }
+            .pointerInput(gridState, columns) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val downEvent = awaitPointerEvent(PointerPass.Initial)
+                        val down = downEvent.changes.singleOrNull { it.pressed && !it.previousPressed }
+                            ?: continue
+                        val startY = down.position.y
+                        var active = false
+                        var lastIndex = -1
+                        while (true) {
+                            val event = awaitPointerEvent(PointerPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (!active && kotlin.math.abs(change.position.y - startY) > viewConfiguration.touchSlop) {
+                                active = true
+                                dragging = true
+                            }
+                            if (active) {
+                                change.consume()
+                                val m = metricsState
+                                val track = trackHeightPx.toFloat()
+                                if (track > 0f) {
+                                    val thumbPx = (track * m.thumbFraction).coerceAtLeast(36.dp.toPx())
+                                    val travel = (track - thumbPx).coerceAtLeast(1f)
+                                    val progress = ((change.position.y - thumbPx / 2f) / travel).coerceIn(0f, 1f)
+                                    val targetRow = (progress * (m.totalRows - m.visibleRows)).roundToInt()
+                                    val targetIndex = (targetRow * columns).coerceIn(0, (m.totalItems - 1).coerceAtLeast(0))
+                                    if (targetIndex != lastIndex) {
+                                        lastIndex = targetIndex
+                                        scope.launch { gridState.scrollToItem(targetIndex) }
+                                    }
+                                }
+                            }
+                        }
+                        if (active) dragging = false
+                    }
+                }
+            }
+    ) {
+        if (alpha > 0.01f) {
+            val thumbHeight = (maxHeight * current.thumbFraction).coerceAtLeast(36.dp)
+            val travel = (maxHeight - thumbHeight).coerceAtLeast(0.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(y = travel * current.progress)
+                    .width(thumbWidth)
+                    .height(thumbHeight)
+                    .alpha(alpha)
+                    .liquidGlass(RoundedCornerShape(50), useLens = false, tintAlpha = if (dragging) 0.55f else 0.42f, blurDp = 6f)
+                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.35f), RoundedCornerShape(50))
+            )
+        }
+    }
+}
+
+private data class ScrollbarMetrics(
+    val progress: Float,
+    val thumbFraction: Float,
+    val totalRows: Int,
+    val visibleRows: Int,
+    val totalItems: Int
+)
+
+fun canonicalMediaUri(raw: String): Uri {
+    val parsed = Uri.parse(raw)
+    val segments = parsed.pathSegments
+    val id = segments.lastOrNull()?.toLongOrNull() ?: return parsed
+    val collection = when {
+        segments.contains("video") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        segments.contains("images") || segments.contains("image") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        else -> return parsed
+    }
+    return android.content.ContentUris.withAppendedId(collection, id)
+}

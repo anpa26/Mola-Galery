@@ -1,0 +1,437 @@
+package id.mola.galery.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import id.mola.galery.ui.glass.liquidGlass
+
+data class GlassConfirm(
+    val title: String,
+    val message: String,
+    val confirmLabel: String,
+    val destructive: Boolean = true,
+    val cancelLabel: String = "Cancel",
+    val onCancel: (() -> Unit)? = null,
+    val onConfirm: () -> Unit
+)
+
+@Composable
+fun GlassPopupButton(
+    label: String,
+    tintColor: Color?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .liquidGlass(
+                RoundedCornerShape(50),
+                useLens = true,
+                tintAlpha = if (tintColor != null) 0.72f else null,
+                brightness = if (tintColor != null) -0.16f else -0.06f,
+                tintColor = tintColor
+            )
+            .border(
+                0.5.dp,
+                (tintColor ?: AppTheme.overlay).copy(alpha = if (tintColor != null) 0.60f else 0.22f),
+                RoundedCornerShape(50)
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (tintColor != null) Color.White else AppTheme.text,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun GlassConfirmPopup(confirm: GlassConfirm?, onDismiss: () -> Unit) {
+    if (confirm != null) BackHandler { onDismiss() }
+    var lastConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
+    if (confirm != null) lastConfirm = confirm
+    AnimatedVisibility(
+        visible = confirm != null,
+        enter = fadeIn(tween(160)),
+        exit = fadeOut(tween(140))
+    ) {
+        val current = lastConfirm ?: return@AnimatedVisibility
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = confirm != null,
+                enter = scaleIn(
+                    animationSpec = tween(200),
+                    initialScale = 0.94f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeIn(tween(160)),
+                exit = scaleOut(
+                    animationSpec = tween(150),
+                    targetScale = 0.96f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeOut(tween(130))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 360.dp)
+                        .fillMaxWidth()
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .padding(horizontal = 22.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = current.title,
+                        color = AppTheme.text,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = current.message,
+                        color = AppTheme.secondary,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        GlassPopupButton(
+                            label = current.cancelLabel,
+                            tintColor = null,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            onDismiss()
+                            current.onCancel?.invoke()
+                        }
+                        GlassPopupButton(
+                            label = current.confirmLabel,
+                            tintColor = if (current.destructive) Color(0xFFD70015) else Color(0xFF0055D4),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            onDismiss()
+                            current.onConfirm()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
+    if (visible) BackHandler { onDismiss() }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(160)),
+        exit = fadeOut(tween(140))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = scaleIn(
+                    animationSpec = tween(200),
+                    initialScale = 0.94f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeIn(tween(160)),
+                exit = scaleOut(
+                    animationSpec = tween(150),
+                    targetScale = 0.96f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeOut(tween(130))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 360.dp)
+                        .fillMaxWidth()
+                        .liquidGlass(
+                            RoundedCornerShape(28.dp),
+                            useLens = false,
+                            tintAlpha = 0.68f,
+                            blurDp = 28f,
+                            brightness = -0.14f
+                        )
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .padding(horizontal = 24.dp, vertical = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id.mola.galery.R.drawable.ic_launcher_foreground),
+                            contentDescription = "Mola Galery",
+                            modifier = Modifier.size(84.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Mola Galery",
+                        color = AppTheme.text,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Version 1.3",
+                        color = AppTheme.secondary,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "A liquid glass photo gallery for Android. Browse, organize, edit, and relive your photos and videos, all on this device.",
+                        color = AppTheme.secondary,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
+                    val context = LocalContext.current
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Created by ",
+                            color = AppTheme.secondary,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "anpa26",
+                            color = Color(0xFF409CFF),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = TextDecoration.Underline,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/anpa26"))
+                                    )
+                                }
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Licensed under GPL-3.0",
+                        color = AppTheme.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(22.dp))
+                    GlassPopupButton(
+                        label = "Close",
+                        tintColor = Color(0xFF0055D4),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { onDismiss() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ExtractedTextPopup(
+    visible: Boolean,
+    extracting: Boolean,
+    text: String,
+    copied: Boolean,
+    onCopyAgain: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (visible) BackHandler { onDismiss() }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(160)),
+        exit = fadeOut(tween(140))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = scaleIn(
+                    animationSpec = tween(200),
+                    initialScale = 0.94f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeIn(tween(160)),
+                exit = scaleOut(
+                    animationSpec = tween(150),
+                    targetScale = 0.96f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeOut(tween(130))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 380.dp)
+                        .fillMaxWidth()
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .padding(horizontal = 22.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Extracted Text",
+                        color = AppTheme.text,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = when {
+                            extracting -> "Reading text from this photo..."
+                            text.isBlank() -> "No text found in this photo."
+                            copied -> "Copied to clipboard"
+                            else -> "Text found"
+                        },
+                        color = if (copied && text.isNotBlank()) Color(0xFF30D158) else AppTheme.secondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                    if (text.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AppTheme.overlay.copy(alpha = 0.08f))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = text,
+                                color = AppTheme.text,
+                                fontSize = 14.sp,
+                                modifier = Modifier.verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        GlassPopupButton(
+                            label = "Close",
+                            tintColor = null,
+                            modifier = Modifier.weight(1f)
+                        ) { onDismiss() }
+                        GlassPopupButton(
+                            label = "Copy Again",
+                            tintColor = Color(0xFF0055D4),
+                            modifier = Modifier.weight(1f)
+                        ) { onCopyAgain() }
+                    }
+                }
+            }
+        }
+    }
+}
