@@ -10,8 +10,11 @@ import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import android.widget.MediaController
-import android.widget.VideoView
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -193,7 +196,7 @@ fun MediaViewer(
         }
     }
     var editState by remember(currentItem.uri) { mutableStateOf(EditState()) }
-    var videoView by remember { mutableStateOf<VideoView?>(null) }
+    var videoView by remember { mutableStateOf<VideoController?>(null) }
     var chromeVisible by remember { mutableStateOf(false) }
     var videoChromeHidden by remember(currentItem.uri) { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -1213,20 +1216,135 @@ fun ZoomableImage(
     }
 }
 
+class VideoController(private val context: Context, private val uri: Uri) {
+    private var player: MediaPlayer? = null
+    private var surface: Surface? = null
+    private var textureView: TextureView? = null
+    private var prepared = false
+    private var pendingPlay = false
+    var onPrepared: ((MediaPlayer) -> Unit)? = null
+    var onRendering: (() -> Unit)? = null
+    val isPlaying: Boolean get() = runCatching { player?.isPlaying == true }.getOrDefault(false)
+    val currentPosition: Int get() = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
+    val duration: Int get() = runCatching { player?.duration ?: 0 }.getOrDefault(0)
+
+    fun attach(view: TextureView) {
+        if (textureView == view) return
+        textureView = view
+        view.isOpaque = false
+        view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                surface = Surface(texture)
+                createPlayer()
+            }
+            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+                applyTransform()
+            }
+            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                releasePlayer()
+                surface?.release()
+                surface = null
+                return true
+            }
+            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
+        }
+        if (view.isAvailable) {
+            surface = Surface(view.surfaceTexture)
+            createPlayer()
+        }
+    }
+
+    private fun createPlayer() {
+        if (player != null) return
+        val currentSurface = surface ?: return
+        prepared = false
+        player = MediaPlayer().apply {
+            setSurface(currentSurface)
+            setDataSource(context, uri)
+            setOnPreparedListener {
+                prepared = true
+                applyTransform()
+                onPrepared?.invoke(it)
+                if (pendingPlay) {
+                    pendingPlay = false
+                    it.start()
+                }
+            }
+            setOnInfoListener { _, what, _ ->
+                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) onRendering?.invoke()
+                false
+            }
+            setOnVideoSizeChangedListener { _, _, _ -> applyTransform() }
+            prepareAsync()
+        }
+    }
+
+    private fun applyTransform() {
+        val view = textureView ?: return
+        val current = player ?: return
+        val videoWidth = current.videoWidth
+        val videoHeight = current.videoHeight
+        if (view.width == 0 || view.height == 0 || videoWidth == 0 || videoHeight == 0) return
+        val viewAspect = view.width.toFloat() / view.height.toFloat()
+        val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
+        val matrix = Matrix()
+        if (videoAspect > viewAspect) {
+            matrix.setScale(1f, viewAspect / videoAspect, view.width / 2f, view.height / 2f)
+        } else {
+            matrix.setScale(videoAspect / viewAspect, 1f, view.width / 2f, view.height / 2f)
+        }
+        view.setTransform(matrix)
+    }
+
+    fun start() {
+        if (prepared) runCatching { player?.start() } else pendingPlay = true
+    }
+
+    fun pause() {
+        pendingPlay = false
+        if (prepared) runCatching { player?.pause() }
+    }
+
+    fun seekTo(positionMs: Int) {
+        if (prepared) runCatching { player?.seekTo(positionMs) }
+    }
+
+    private fun releasePlayer() {
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+        prepared = false
+        pendingPlay = false
+    }
+
+    fun release() {
+        releasePlayer()
+        surface?.release()
+        surface = null
+        textureView?.surfaceTextureListener = null
+        textureView = null
+    }
+}
+
 @Composable
-fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, scrolling: Boolean, onReady: (VideoView) -> Unit, onRelease: (VideoView) -> Unit) {
-    var mediaPlayer by remember(item.uri) { mutableStateOf<android.media.MediaPlayer?>(null) }
-    var view by remember(item.uri) { mutableStateOf<VideoView?>(null) }
+fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, scrolling: Boolean, onReady: (VideoController) -> Unit, onRelease: (VideoController) -> Unit) {
+    val context = LocalContext.current
+    var mediaPlayer by remember(item.uri) { mutableStateOf<MediaPlayer?>(null) }
+    val controller = remember(item.uri) { VideoController(context, item.uri) }
     var rendering by remember(item.uri) { mutableStateOf(false) }
     var resumeAfterScroll by remember(item.uri) { mutableStateOf(false) }
+    val autoplayState = androidx.compose.runtime.rememberUpdatedState(autoplayMotion)
+    val scrollingState = androidx.compose.runtime.rememberUpdatedState(scrolling)
+    val mutedState = androidx.compose.runtime.rememberUpdatedState(muted)
+    val loopState = androidx.compose.runtime.rememberUpdatedState(loopVideo)
     LaunchedEffect(muted, mediaPlayer) {
         mediaPlayer?.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
     }
     LaunchedEffect(loopVideo, mediaPlayer) {
         mediaPlayer?.isLooping = loopVideo
     }
-    LaunchedEffect(scrolling, view) {
-        val current = view ?: return@LaunchedEffect
+    LaunchedEffect(scrolling, controller) {
+        val current = controller
         if (scrolling) {
             if (current.isPlaying) {
                 resumeAfterScroll = true
@@ -1237,6 +1355,20 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
             current.start()
         }
     }
+    DisposableEffect(controller) {
+        controller.onRendering = { rendering = true }
+        controller.onPrepared = {
+            mediaPlayer = it
+            it.setVolume(if (mutedState.value) 0f else 1f, if (mutedState.value) 0f else 1f)
+            it.isLooping = loopState.value
+            if (autoplayState.value && !scrollingState.value) controller.start() else { controller.pause(); controller.seekTo(1) }
+        }
+        onReady(controller)
+        onDispose {
+            controller.release()
+            onRelease(controller)
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         AsyncImage(
             model = item.uri,
@@ -1245,26 +1377,10 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
             modifier = Modifier.fillMaxSize()
         )
         AndroidView(
-            factory = { context ->
-                VideoView(context).apply {
-                    view = this
-                    setVideoURI(item.uri)
-                    setOnInfoListener { _, what, _ ->
-                        if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) rendering = true
-                        false
-                    }
-                    setOnPreparedListener {
-                        mediaPlayer = it
-                        it.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
-                        it.isLooping = loopVideo
-                        if (autoplayMotion && !scrolling) start() else { pause(); seekTo(1) }
-                    }
-                    onReady(this)
+            factory = { viewContext ->
+                TextureView(viewContext).also { textureView ->
+                    controller.attach(textureView)
                 }
-            },
-            onRelease = {
-                it.stopPlayback()
-                onRelease(it)
             },
             modifier = Modifier.fillMaxSize()
         )
