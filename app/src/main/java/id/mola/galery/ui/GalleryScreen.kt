@@ -1610,7 +1610,7 @@ fun MolaScreen() {
             ) {
                 Column(
                     modifier = Modifier
-                        .liquidGlass(RoundedCornerShape(50), useLens = false)
+                        .liquidGlass(RoundedCornerShape(50))
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(50))
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -1744,7 +1744,7 @@ fun MolaScreen() {
                         Box(
                             modifier = Modifier
                                 .size(53.dp)
-                                .liquidGlass(CircleShape, tintAlpha = 0.14f)
+                                .liquidGlass(CircleShape, tintAlpha = 0.10f)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     searchMode = false
                                     searchQuery = ""
@@ -1760,7 +1760,7 @@ fun MolaScreen() {
                                 .weight(1f)
                                 .height(53.dp)
                                 .padding(horizontal = 12.dp)
-                                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.14f)
+                                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.10f)
                                 .padding(horizontal = 17.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1794,7 +1794,7 @@ fun MolaScreen() {
                         Box(
                             modifier = Modifier
                                 .size(53.dp)
-                                .liquidGlass(CircleShape, tintAlpha = 0.14f)
+                                .liquidGlass(CircleShape, tintAlpha = 0.10f)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     searchMode = false
                                     searchQuery = ""
@@ -1818,7 +1818,7 @@ fun MolaScreen() {
                         Box(
                             modifier = Modifier
                                 .size(57.dp)
-                                .liquidGlass(CircleShape, tintAlpha = 0.14f)
+                                .liquidGlass(CircleShape, tintAlpha = 0.10f)
                                 .combinedClickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
@@ -3473,7 +3473,7 @@ fun MediaCell(
         }
         if (item.video) {
             Text(
-                text = "▶ ${formatDuration(item.durationMs)}",
+                text = "${formatDuration(item.durationMs)}",
                 color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,

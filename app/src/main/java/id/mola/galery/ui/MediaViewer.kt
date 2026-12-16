@@ -330,7 +330,7 @@ fun MediaViewer(
             val item = items[page]
             key(item.uri) {
                 when {
-                    item.video && pagerState.currentPage == page -> VideoPlayer(item.uri, autoplayMotion, loopVideo, videoMuted) { videoView = it }
+                    item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress, { videoView = it }) { if (videoView == it) videoView = null }
                     item.video -> AsyncImage(
                         model = item.uri,
                         contentDescription = item.name,
@@ -668,7 +668,7 @@ fun MediaViewer(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                             .height(44.dp)
-                            .liquidGlass(RoundedCornerShape(50), useLens = false)
+                            .liquidGlass(RoundedCornerShape(50))
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .padding(start = 6.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1195,24 +1195,61 @@ fun ZoomableImage(
 }
 
 @Composable
-fun VideoPlayer(uri: Uri, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, onReady: (VideoView) -> Unit) {
-    var mediaPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, scrolling: Boolean, onReady: (VideoView) -> Unit, onRelease: (VideoView) -> Unit) {
+    var mediaPlayer by remember(item.uri) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var view by remember(item.uri) { mutableStateOf<VideoView?>(null) }
+    var rendering by remember(item.uri) { mutableStateOf(false) }
+    var resumeAfterScroll by remember(item.uri) { mutableStateOf(false) }
     LaunchedEffect(muted, mediaPlayer) {
         mediaPlayer?.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
     }
-    AndroidView(
-        factory = { context ->
-            VideoView(context).apply {
-                setVideoURI(uri)
-                setOnPreparedListener {
-                    mediaPlayer = it
-                    it.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
-                    it.isLooping = loopVideo
-                    if (autoplayMotion) start() else pause()
-                }
-                onReady(this)
+    LaunchedEffect(loopVideo, mediaPlayer) {
+        mediaPlayer?.isLooping = loopVideo
+    }
+    LaunchedEffect(scrolling, view) {
+        val current = view ?: return@LaunchedEffect
+        if (scrolling) {
+            if (current.isPlaying) {
+                resumeAfterScroll = true
+                current.pause()
             }
-        },
-        modifier = Modifier.fillMaxSize()
-    )
+        } else if (resumeAfterScroll) {
+            resumeAfterScroll = false
+            current.start()
+        }
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { context ->
+                VideoView(context).apply {
+                    view = this
+                    setVideoURI(item.uri)
+                    setOnInfoListener { _, what, _ ->
+                        if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) rendering = true
+                        false
+                    }
+                    setOnPreparedListener {
+                        mediaPlayer = it
+                        it.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
+                        it.isLooping = loopVideo
+                        if (autoplayMotion && !scrolling) start() else { pause(); seekTo(1) }
+                    }
+                    onReady(this)
+                }
+            },
+            onRelease = {
+                it.stopPlayback()
+                onRelease(it)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (!rendering) {
+            AsyncImage(
+                model = item.uri,
+                contentDescription = item.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
 }

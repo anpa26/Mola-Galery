@@ -65,11 +65,11 @@ fun Modifier.glassSource(backdrop: LayerBackdrop): Modifier {
 }
 
 private const val COLOR_VIBRANCY = 1f
-private const val BLUR_DP = 10f
-private const val LENS_HEIGHT = 0.75f
-private const val LENS_AMOUNT = 0.75f
+private const val BLUR_DP = 2f
+private const val LENS_HEIGHT = 0.375f
+private const val LENS_AMOUNT = 0.5f
 private const val LENS_MAX_DP = 48f
-private const val GLASS_TINT_ALPHA = 0.24f
+private const val GLASS_TINT_ALPHA = 0.12f
 
 @Composable
 fun Modifier.liquidGlass(
@@ -164,7 +164,7 @@ private fun Modifier.liquidGlassBase(
     val glassTint = if (tintColor != null) {
         tintColor.copy(alpha = tintAlpha ?: 0.55f)
     } else if (light) {
-        Color.White.copy(alpha = tintAlpha ?: if (useLens) 0.32f else 0.50f)
+        Color.White.copy(alpha = tintAlpha ?: if (useLens) 0.18f else 0.50f)
     } else {
         Color(0xFF1C1C1E).copy(alpha = tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.38f)
     }

@@ -120,8 +120,8 @@ fun LiquidBottomTabs(
     val isLightTheme = !AppTheme.dark
     val accentColor = Color(0xFF4CC3FF)
     val containerColor =
-        if (isLightTheme) Color(0xFFFAFAFA).copy(0.4f)
-        else Color(0xFF121212).copy(0.4f)
+        if (isLightTheme) Color(0xFFFAFAFA).copy(0.18f)
+        else Color(0xFF121212).copy(0.18f)
 
     val tabsBackdrop = rememberLayerBackdrop()
 
@@ -196,7 +196,7 @@ fun LiquidBottomTabs(
                     shape = { RoundedCornerShape(50) },
                     effects = {
                         vibrancy()
-                        blur(8f.dp.toPx())
+                        blur(2f.dp.toPx())
                         if (size.isSpecified) lens(24f.dp.toPx(), 24f.dp.toPx())
                     },
                     onDrawSurface = { drawRect(containerColor) }
@@ -225,7 +225,7 @@ fun LiquidBottomTabs(
                         effects = {
                             val progress = dampedDragAnimation.pressProgress
                             vibrancy()
-                            blur(8f.dp.toPx())
+                            blur(2f.dp.toPx())
                             if (size.isSpecified) lens(
                                 24f.dp.toPx() * progress,
                                 24f.dp.toPx() * progress
