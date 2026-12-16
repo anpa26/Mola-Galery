@@ -194,6 +194,7 @@ fun MediaViewer(
     var editState by remember(currentItem.uri) { mutableStateOf(EditState()) }
     var videoView by remember { mutableStateOf<VideoView?>(null) }
     var chromeVisible by remember { mutableStateOf(false) }
+    var videoChromeHidden by remember(currentItem.uri) { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var videoPositionMs by remember { mutableIntStateOf(0) }
     var videoDurationMs by remember { mutableIntStateOf(0) }
@@ -291,12 +292,18 @@ fun MediaViewer(
             }
         }
     }
-    val stripState = rememberLazyListState()
-
-    LaunchedEffect(pagerState.currentPage) {
-        stripState.animateScrollToItem(
-            (pagerState.currentPage - 3).coerceAtLeast(0)
-        )
+    val stripState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (initialIndex - 3).coerceAtLeast(0)
+    )
+    var stripFirstRun by remember { mutableStateOf(true) }
+    LaunchedEffect(pagerState.settledPage) {
+        if (stripFirstRun) {
+            stripFirstRun = false
+        } else {
+            stripState.animateScrollToItem(
+                (pagerState.settledPage - 3).coerceAtLeast(0)
+            )
+        }
     }
 
     val deleteLauncher = rememberLauncherForActivityResult(
@@ -324,7 +331,7 @@ fun MediaViewer(
                     translationY = -165.dp.toPx() * infoProgress
                 }
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    if (zoomToFill) chromeVisible = !chromeVisible
+                    if (currentItem.video) videoChromeHidden = !videoChromeHidden else if (zoomToFill) chromeVisible = !chromeVisible
                 }
         ) { page ->
             val item = items[page]
@@ -346,7 +353,7 @@ fun MediaViewer(
         }
 
         CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
-          if (!zoomToFill || chromeVisible || infoOpen || ellipsisMenuOpen) {
+          if (infoOpen || ellipsisMenuOpen || (currentItem.video && !videoChromeHidden) || (!currentItem.video && (!zoomToFill || chromeVisible))) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
@@ -668,8 +675,8 @@ fun MediaViewer(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                             .height(44.dp)
-                            .liquidGlass(RoundedCornerShape(50))
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f, lensScale = 0.8f)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
                             .padding(start = 6.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
