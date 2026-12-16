@@ -321,25 +321,14 @@ fun MediaViewer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .glassSource(glassBackdrop)
         ) {
-            val settledItem = items[pagerState.settledPage]
-            AsyncImage(
-                model = remember(settledItem.uri) {
-                    coil3.request.ImageRequest.Builder(context).data(thumbUri(settledItem)).size(720)
-                        .crossfade(150).build()
-                },
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = if (zoomToFill && !infoOpen) 0.dp else 86.dp, bottom = if (zoomToFill && !infoOpen) 0.dp else 110.dp)
-                .glassSource(glassBackdrop)
                 .graphicsLayer {
                     val scale = 1f + (infoScale - 1f) * infoProgress
                     scaleX = scale
@@ -366,6 +355,7 @@ fun MediaViewer(
                     )
                 }
             }
+        }
         }
 
         CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
@@ -1248,6 +1238,12 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
         }
     }
     Box(modifier = Modifier.fillMaxSize()) {
+        AsyncImage(
+            model = item.uri,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
+        )
         AndroidView(
             factory = { context ->
                 VideoView(context).apply {
