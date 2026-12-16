@@ -50,7 +50,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.heightIn
@@ -3494,17 +3493,27 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
                 null
             } else {
                 val totalRows = (total + columns - 1) / columns
-                val firstRow = visible.first().index / columns
-                val lastRow = visible.last().index / columns
-                val visibleRows = (lastRow - firstRow + 1).coerceAtLeast(1)
-                if (totalRows <= visibleRows) {
+                val first = visible.first()
+                val firstRow = first.index / columns
+                val rowHeight = first.size.height.coerceAtLeast(1)
+                val nextRowItem = visible.firstOrNull { it.index / columns > firstRow }
+                val spacing = if (nextRowItem != null) {
+                    (nextRowItem.offset.y - first.offset.y - rowHeight).coerceAtLeast(0)
+                } else {
+                    0
+                }
+                val rowStride = (rowHeight + spacing).coerceAtLeast(1)
+                val contentHeight = totalRows.toLong() * rowHeight + (totalRows - 1).coerceAtLeast(0).toLong() * spacing
+                val totalHeight = info.beforeContentPadding + contentHeight + info.afterContentPadding
+                val maxScroll = (totalHeight - info.viewportSize.height).toFloat()
+                if (maxScroll <= 0f) {
                     null
                 } else {
-                    val rowHeight = visible.first().size.height.coerceAtLeast(1)
-                    val offsetFraction = (gridState.firstVisibleItemScrollOffset.toFloat() / rowHeight).coerceIn(0f, 1f)
-                    val progress = ((firstRow + offsetFraction) / (totalRows - visibleRows)).coerceIn(0f, 1f)
-                    val thumbFraction = (visibleRows.toFloat() / totalRows).coerceIn(0.08f, 1f)
-                    ScrollbarMetrics(progress, thumbFraction, totalRows, visibleRows, total)
+                    val currentScroll = (firstRow.toFloat() * rowStride - first.offset.y)
+                        .coerceIn(0f, maxScroll)
+                    val progress = (currentScroll / maxScroll).coerceIn(0f, 1f)
+                    val thumbFraction = (info.viewportSize.height.toFloat() / totalHeight.toFloat()).coerceIn(0.08f, 1f)
+                    ScrollbarMetrics(progress, thumbFraction, maxScroll, rowStride.toFloat(), totalRows, total)
                 }
             }
         }
@@ -3524,7 +3533,22 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
                             ?: continue
                         val startY = down.position.y
                         var active = false
-                        var lastIndex = -1
+                        var lastTarget = -1L
+                        var scrollJob: kotlinx.coroutines.Job? = null
+                        val startMetrics = metricsState
+                        val startTrack = trackHeightPx.toFloat()
+                        val startThumbPx = if (startTrack > 0f) {
+                            (startTrack * startMetrics.thumbFraction).coerceAtLeast(36.dp.toPx())
+                        } else {
+                            0f
+                        }
+                        val startTravel = (startTrack - startThumbPx).coerceAtLeast(1f)
+                        val thumbTop = startTravel * startMetrics.progress
+                        val grabOffset = if (startY in thumbTop..(thumbTop + startThumbPx)) {
+                            startY - thumbTop
+                        } else {
+                            startThumbPx / 2f
+                        }
                         while (true) {
                             val event = awaitPointerEvent(PointerPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -3540,12 +3564,21 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
                                 if (track > 0f) {
                                     val thumbPx = (track * m.thumbFraction).coerceAtLeast(36.dp.toPx())
                                     val travel = (track - thumbPx).coerceAtLeast(1f)
-                                    val progress = ((change.position.y - thumbPx / 2f) / travel).coerceIn(0f, 1f)
-                                    val targetRow = (progress * (m.totalRows - m.visibleRows)).roundToInt()
-                                    val targetIndex = (targetRow * columns).coerceIn(0, (m.totalItems - 1).coerceAtLeast(0))
-                                    if (targetIndex != lastIndex) {
-                                        lastIndex = targetIndex
-                                        scope.launch { gridState.scrollToItem(targetIndex) }
+                                    val progress = ((change.position.y - grabOffset) / travel).coerceIn(0f, 1f)
+                                    val targetScroll = progress * m.maxScrollPx
+                                    val targetRow = (targetScroll / m.rowStridePx).toInt()
+                                        .coerceIn(0, (m.totalRows - 1).coerceAtLeast(0))
+                                    val targetIndex = (targetRow * columns)
+                                        .coerceIn(0, (m.totalItems - 1).coerceAtLeast(0))
+                                    val targetOffset = (targetScroll - targetRow * m.rowStridePx)
+                                        .toInt().coerceAtLeast(0)
+                                    val targetKey = targetIndex.toLong() * 100000L + targetOffset
+                                    if (targetKey != lastTarget) {
+                                        lastTarget = targetKey
+                                        scrollJob?.cancel()
+                                        scrollJob = scope.launch {
+                                            gridState.scrollToItem(targetIndex, targetOffset)
+                                        }
                                     }
                                 }
                             }
@@ -3575,8 +3608,9 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
 private data class ScrollbarMetrics(
     val progress: Float,
     val thumbFraction: Float,
+    val maxScrollPx: Float,
+    val rowStridePx: Float,
     val totalRows: Int,
-    val visibleRows: Int,
     val totalItems: Int
 )
 
