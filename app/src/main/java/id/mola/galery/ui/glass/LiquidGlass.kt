@@ -1,0 +1,201 @@
+/*
+ * Liquid glass built on Kyant0/AndroidLiquidGlass (backdrop), Apache-2.0.
+ * The engine under id.mola.galery.ui.glass.backdrop is vendored from
+ * https://github.com/Kyant0/AndroidLiquidGlass with package renamed and
+ * upstream attribution kept in each file. See THIRD_PARTY_NOTICES.md.
+ */
+package id.mola.galery.ui.glass
+
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import id.mola.galery.ui.glass.backdrop.internal.clipOutline
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import id.mola.galery.ui.AppTheme
+import id.mola.galery.ui.glass.backdrop.Backdrop
+import id.mola.galery.ui.glass.backdrop.backdrops.LayerBackdrop
+import id.mola.galery.ui.glass.backdrop.backdrops.layerBackdrop
+import id.mola.galery.ui.glass.backdrop.backdrops.rememberLayerBackdrop
+import id.mola.galery.ui.glass.backdrop.drawBackdrop
+import id.mola.galery.ui.glass.backdrop.effects.blur
+import id.mola.galery.ui.glass.backdrop.effects.colorControls
+import id.mola.galery.ui.glass.backdrop.effects.lens
+import id.mola.galery.ui.glass.backdrop.highlight.Highlight
+import id.mola.galery.ui.glass.backdrop.shadow.Shadow
+
+val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop> {
+    error("Glass backdrop not provided")
+}
+
+fun glassSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+@Composable
+fun rememberGlassBackdrop(generation: Int = 0): LayerBackdrop {
+    val drawContentBlock: ContentDrawScope.() -> Unit = remember {
+        {
+            drawRect(AppTheme.bg)
+            drawContent()
+        }
+    }
+    return androidx.compose.runtime.key(generation) { rememberLayerBackdrop(onDraw = drawContentBlock) }
+}
+
+fun Modifier.glassSource(backdrop: LayerBackdrop): Modifier {
+    return if (glassSupported()) layerBackdrop(backdrop) else this
+}
+
+private const val COLOR_VIBRANCY = 1f
+private const val BLUR_DP = 10f
+private const val LENS_HEIGHT = 0.75f
+private const val LENS_AMOUNT = 0.75f
+private const val LENS_MAX_DP = 48f
+private const val GLASS_TINT_ALPHA = 0.24f
+
+@Composable
+fun Modifier.liquidGlass(
+    shape: CornerBasedShape,
+    light: Boolean = false,
+    useLens: Boolean = true,
+    tintAlpha: Float? = null,
+    blurDp: Float? = null,
+    lensScale: Float = 1f,
+    brightness: Float = -0.06f,
+    saturationBoost: Float = 0.5f,
+    backdropOverride: Backdrop? = null,
+    tintColor: Color? = null
+): Modifier = composed {
+    var pressed by remember { mutableStateOf(false) }
+    var touchPosition by remember { mutableStateOf(Offset.Zero) }
+    val glow by animateFloatAsState(if (pressed) 1f else 0f, label = "glassGlow")
+    val base = liquidGlassBase(shape, light, useLens, tintAlpha, blurDp, lensScale, brightness, saturationBoost, backdropOverride, tintColor)
+    Modifier
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pressedChange = event.changes.firstOrNull { it.pressed }
+                    if (pressedChange != null) {
+                        touchPosition = pressedChange.position
+                        pressed = true
+                    } else {
+                        pressed = false
+                    }
+                }
+            }
+        }
+        .then(base)
+        .drawWithContent {
+            drawContent()
+            if (glow > 0f) {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                drawContext.canvas.save()
+                drawContext.canvas.clipOutline(outline, Path())
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.38f * glow),
+                            Color.White.copy(alpha = 0.14f * glow),
+                            Color.Transparent
+                        ),
+                        center = touchPosition,
+                        radius = 84.dp.toPx()
+                    ),
+                    size = size
+                )
+                drawContext.canvas.restore()
+            }
+        }
+}
+
+@Composable
+private fun Modifier.liquidGlassBase(
+    shape: CornerBasedShape,
+    light: Boolean = false,
+    useLens: Boolean = true,
+    tintAlpha: Float? = null,
+    blurDp: Float? = null,
+    lensScale: Float = 1f,
+    brightness: Float = -0.06f,
+    saturationBoost: Float = 0.5f,
+    backdropOverride: Backdrop? = null,
+    tintColor: Color? = null
+): Modifier {
+    val light = light || !AppTheme.dark
+    if (!glassSupported()) {
+        return background(
+            tintColor?.copy(alpha = tintAlpha ?: 0.80f)
+                ?: if (light) Color.White.copy(alpha = 0.55f) else Color(0xFF121212).copy(alpha = tintAlpha ?: 0.80f),
+            shape
+        ).then(
+            if (useLens) {
+                Modifier.border(0.5.dp, Color.White.copy(alpha = 0.35f), shape)
+            } else {
+                Modifier
+            }
+        )
+    }
+    val backdrop = backdropOverride ?: LocalGlassBackdrop.current
+    val density = LocalDensity.current
+    val blurPx = with(density) {
+        (blurDp ?: if (useLens) BLUR_DP else 2.5f).dp.toPx()
+    }
+    val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP * lensScale).dp.toPx() }
+    val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP * lensScale).dp.toPx() }
+    val glassTint = if (tintColor != null) {
+        tintColor.copy(alpha = tintAlpha ?: 0.55f)
+    } else if (light) {
+        Color.White.copy(alpha = tintAlpha ?: if (useLens) 0.32f else 0.50f)
+    } else {
+        Color(0xFF1C1C1E).copy(alpha = tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.38f)
+    }
+
+    return drawBackdrop(
+        backdrop = backdrop,
+        shape = { shape },
+        effects = {
+            colorControls(brightness = brightness, saturation = 1f + saturationBoost * COLOR_VIBRANCY)
+            blur(blurPx)
+            if (useLens && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && size.isSpecified) {
+                lens(
+                    refractionHeight = lensHeightPx,
+                    refractionAmount = lensAmountPx,
+                    depthEffect = true,
+                    chromaticAberration = true
+                )
+            }
+        },
+        highlight = if (useLens) {
+            { Highlight.Default }
+        } else {
+            null
+        },
+        shadow = if (useLens) {
+            { Shadow.Default }
+        } else {
+            null
+        },
+        onDrawSurface = {
+            drawRect(color = glassTint, size = size)
+        }
+    )
+}

@@ -1,0 +1,1218 @@
+package id.mola.galery.ui
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.location.Geocoder
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import coil3.compose.AsyncImage
+import coil3.request.crossfade
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import id.mola.galery.data.deleteMediaDirectly
+import id.mola.galery.data.canManageMedia
+import id.mola.galery.data.moveToMolaTrash
+import id.mola.galery.data.restoreFromMolaTrash
+import id.mola.galery.data.displayMolaName
+import id.mola.galery.data.loadCachedInsights
+import id.mola.galery.data.readMediaLocation
+import android.provider.Settings
+import id.mola.galery.model.MediaItem
+import id.mola.galery.ui.glass.LocalGlassBackdrop
+import id.mola.galery.ui.glass.rememberGlassBackdrop
+import id.mola.galery.ui.glass.liquidGlass
+import id.mola.galery.ui.glass.glassSource
+import id.mola.galery.util.formatDate
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun MediaViewer(
+    items: List<MediaItem>,
+    initialIndex: Int,
+    favorites: Set<Uri>,
+    fullHdr: Boolean,
+    zoomToFill: Boolean,
+    autoplayMotion: Boolean,
+    loopVideo: Boolean,
+    onFavoritesChange: (Set<Uri>) -> Unit,
+    hiddenUris: Set<Uri>,
+    onToggleHidden: (MediaItem) -> Unit,
+    inTrash: Boolean = false,
+    onBack: () -> Unit
+) {
+    androidx.compose.runtime.DisposableEffect(Unit) { AppTheme.forceDark = true; onDispose { AppTheme.forceDark = false } }
+    val context = LocalContext.current
+    DisposableEffect(fullHdr) {
+        val window = (context as? android.app.Activity)?.window
+        val attributes = window?.attributes
+        if (fullHdr && attributes != null) {
+            attributes.screenBrightness = 1f
+            window.attributes = attributes
+        }
+        onDispose {
+            val restoredAttributes = window?.attributes
+            if (restoredAttributes != null) {
+                restoredAttributes.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = restoredAttributes
+            }
+        }
+    }
+    val pagerState = rememberPagerState(initialPage = initialIndex) { items.size }
+    val currentItem = items[pagerState.currentPage]
+    var backdropGeneration by remember { mutableIntStateOf(0) }
+    val glassBackdrop = rememberGlassBackdrop(backdropGeneration)
+    var infoOpen by remember { mutableStateOf(false) }
+    var ellipsisMenuOpen by remember { mutableStateOf(false) }
+    var slideshowPlaying by remember { mutableStateOf(false) }
+    var addToSubmenuOpen by remember { mutableStateOf(false) }
+    var adjustOpen by remember { mutableStateOf(false) }
+    var editorOpen by remember { mutableStateOf(false) }
+    var pendingConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
+    var extractingText by remember { mutableStateOf(false) }
+    var extractedText by remember { mutableStateOf<String?>(null) }
+    var extractedCopied by remember { mutableStateOf(false) }
+    fun maybeOfferManageMedia(systemAction: () -> Unit) {
+        val preferences = context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= 31 && !canManageMedia(context) &&
+            !preferences.getBoolean("manage_media_offered", false)
+        ) {
+            preferences.edit().putBoolean("manage_media_offered", true).apply()
+            pendingConfirm = GlassConfirm(
+                title = "Delete Without Asking Each Time?",
+                message = "Allow Mola to manage media so deleting photos and videos no longer shows a system dialog for every file. You can change this anytime in Settings.",
+                confirmLabel = "Open Settings",
+                destructive = false,
+                cancelLabel = "Continue",
+                onCancel = systemAction
+            ) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:" + context.packageName))
+                    )
+                }.onFailure { systemAction() }
+            }
+        } else {
+            systemAction()
+        }
+    }
+    var editState by remember(currentItem.uri) { mutableStateOf(EditState()) }
+    var videoView by remember { mutableStateOf<VideoView?>(null) }
+    var chromeVisible by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var videoPositionMs by remember { mutableIntStateOf(0) }
+    var videoDurationMs by remember { mutableIntStateOf(0) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var videoMuted by remember { mutableStateOf(context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE).getBoolean("video_muted", false)) }
+    val initialCalendar = remember(currentItem.uri) { Calendar.getInstance().apply { timeInMillis = currentItem.timestampSeconds * 1000 } }
+    var dayText by remember(currentItem.uri) { mutableStateOf(initialCalendar.get(Calendar.DAY_OF_MONTH).toString()) }
+    var monthText by remember(currentItem.uri) { mutableStateOf((initialCalendar.get(Calendar.MONTH) + 1).toString()) }
+    var yearText by remember(currentItem.uri) { mutableStateOf(initialCalendar.get(Calendar.YEAR).toString()) }
+    var hourText by remember(currentItem.uri) { mutableStateOf(initialCalendar.get(Calendar.HOUR_OF_DAY).toString()) }
+    var minuteText by remember(currentItem.uri) { mutableStateOf(initialCalendar.get(Calendar.MINUTE).toString()) }
+    val scope = rememberCoroutineScope()
+    val infoProgress by animateFloatAsState(
+        targetValue = if (infoOpen) 1f else 0f,
+        animationSpec = tween(300),
+        label = "infoProgress"
+    )
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val infoScale = minOf(
+        (configuration.screenWidthDp - 112f) / configuration.screenWidthDp,
+        (configuration.screenHeightDp - 526f) / (configuration.screenHeightDp - 196f)
+    ).coerceIn(0.3f, 1f)
+    BackHandler(enabled = pendingConfirm != null || extractedText != null || extractingText || ellipsisMenuOpen || adjustOpen || infoOpen || slideshowPlaying || editorOpen) {
+        when {
+            pendingConfirm != null -> pendingConfirm = null
+            extractedText != null || extractingText -> { extractedText = null; extractingText = false }
+            editorOpen -> { editorOpen = false; backdropGeneration++ }
+            ellipsisMenuOpen -> ellipsisMenuOpen = false
+            adjustOpen -> adjustOpen = false
+            infoOpen -> infoOpen = false
+            slideshowPlaying -> slideshowPlaying = false
+        }
+    }
+    LaunchedEffect(videoView, currentItem.uri) {
+        while (true) {
+            videoView?.let {
+                isPlaying = it.isPlaying
+                if (!scrubbing) videoPositionMs = it.currentPosition
+                videoDurationMs = it.duration.coerceAtLeast(0)
+            }
+            delay(250)
+        }
+    }
+    LaunchedEffect(slideshowPlaying) {
+        while (slideshowPlaying && items.size > 1) {
+            delay(2500)
+            val next = (pagerState.currentPage + 1) % items.size
+            pagerState.animateScrollToPage(next)
+        }
+    }
+    val details = remember(currentItem.uri) {
+        var ukuran = 0L
+        var widthPx = 0
+        var heightPx = 0
+        var jinis = ""
+        context.contentResolver.query(
+            currentItem.uri,
+            arrayOf(MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.MIME_TYPE),
+            null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                ukuran = cursor.getLong(0)
+                widthPx = cursor.getInt(1)
+                heightPx = cursor.getInt(2)
+                jinis = cursor.getString(3).orEmpty()
+            }
+        }
+        Triple(ukuran, widthPx to heightPx, jinis)
+    }
+    var infoLocation by remember(currentItem.uri) {
+        mutableStateOf(loadCachedInsights(context).locations[currentItem.uri.toString()])
+    }
+    var infoPlaceName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentItem.uri, infoOpen) {
+        if (!infoOpen) return@LaunchedEffect
+        val point = infoLocation ?: withContext(Dispatchers.IO) {
+            readMediaLocation(context, currentItem)
+        }
+        infoLocation = point
+        if (point != null && infoPlaceName == null) {
+            infoPlaceName = withContext(Dispatchers.IO) {
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    Geocoder(context, Locale.getDefault())
+                        .getFromLocation(point.first, point.second, 1)
+                        ?.firstOrNull()
+                        ?.let { address ->
+                            listOfNotNull(
+                                address.locality ?: address.subAdminArea,
+                                address.adminArea,
+                                address.countryName
+                            ).distinct().joinToString(", ").ifBlank { null }
+                        }
+                }.getOrNull()
+            }
+        }
+    }
+    val stripState = rememberLazyListState()
+
+    LaunchedEffect(pagerState.currentPage) {
+        stripState.animateScrollToItem(
+            (pagerState.currentPage - 3).coerceAtLeast(0)
+        )
+    }
+
+    val deleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) onBack()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = if (zoomToFill && !infoOpen) 0.dp else 86.dp, bottom = if (zoomToFill && !infoOpen) 0.dp else 110.dp)
+                .glassSource(glassBackdrop)
+                .graphicsLayer {
+                    val scale = 1f + (infoScale - 1f) * infoProgress
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = -165.dp.toPx() * infoProgress
+                }
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    if (zoomToFill) chromeVisible = !chromeVisible
+                }
+        ) { page ->
+            val item = items[page]
+            key(item.uri) {
+                when {
+                    item.video && pagerState.currentPage == page -> VideoPlayer(item.uri, autoplayMotion, loopVideo, videoMuted) { videoView = it }
+                    item.video -> AsyncImage(
+                        model = item.uri,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    else -> ZoomableImage(
+                        item, zoomToFill,
+                        if (pagerState.currentPage == page) editState else EditState()
+                    )
+                }
+            }
+        }
+
+        CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
+          if (!zoomToFill || chromeVisible || infoOpen || ellipsisMenuOpen) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .liquidGlass(CircleShape)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onBack() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BackIcon(Color.White, Modifier.size(24.dp))
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Column(
+                        modifier = Modifier
+                            .width(158.dp)
+                            .height(49.dp)
+                            .liquidGlass(RoundedCornerShape(50)),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = dateTitle(currentItem.timestampSeconds),
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = SimpleDateFormat("HH.mm", Locale.US)
+                                .format(Date(currentItem.timestampSeconds * 1000)),
+                            color = Color(0xFFC7C7CC),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .liquidGlass(CircleShape)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                chromeVisible = true
+                                ellipsisMenuOpen = !ellipsisMenuOpen
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        EllipsisIcon(Color.White, Modifier.size(21.dp))
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                AnimatedVisibility(
+                    visible = infoOpen,
+                    modifier = Modifier.weight(1f).padding(top = 48.dp),
+                    enter = slideInVertically(animationSpec = tween(300)) { it } + fadeIn(tween(300)),
+                    exit = slideOutVertically(animationSpec = tween(260)) { it } + fadeOut(tween(260))
+                ) {
+                  Column(
+                      modifier = Modifier
+                          .fillMaxSize()
+                          .pointerInput(pagerState.currentPage) {
+                              var totalDrag = 0f
+                              detectHorizontalDragGestures(
+                                  onDragEnd = {
+                                      val target = when {
+                                          totalDrag < -80f -> pagerState.currentPage + 1
+                                          totalDrag > 80f -> pagerState.currentPage - 1
+                                          else -> pagerState.currentPage
+                                      }.coerceIn(0, items.lastIndex)
+                                      if (target != pagerState.currentPage) {
+                                          slideshowPlaying = false
+                                          scope.launch { pagerState.animateScrollToPage(target) }
+                                      }
+                                      totalDrag = 0f
+                                  },
+                                  onDragCancel = { totalDrag = 0f }
+                              ) { _, jumlah -> totalDrag += jumlah }
+                          }
+                          .verticalScroll(rememberScrollState())
+                          .padding(bottom = 12.dp)
+                  ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                            .background(Color.Black.copy(alpha = 0.18f), RoundedCornerShape(28.dp))
+
+                            .padding(20.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text(
+                                text = SimpleDateFormat("EEEE, d MMMM yyyy 'at' HH.mm", Locale.US)
+                                    .format(Date(currentItem.timestampSeconds * 1000)),
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (adjustOpen) "Done" else "Adjust",
+                                color = Color(0xFF409CFF),
+                                fontSize = 15.sp,
+                                modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    if (adjustOpen) {
+                                adjustOpen = false
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val calendar = Calendar.getInstance().apply {
+                                                set(
+                                                    yearText.toIntOrNull() ?: initialCalendar.get(Calendar.YEAR),
+                                                    ((monthText.toIntOrNull() ?: 1) - 1).coerceIn(0, 11),
+                                                    (dayText.toIntOrNull() ?: 1).coerceIn(1, 31),
+                                                    (hourText.toIntOrNull() ?: 0).coerceIn(0, 23),
+                                                    (minuteText.toIntOrNull() ?: 0).coerceIn(0, 59),
+                                                    0
+                                                )
+                                            }
+                                            val newUri = calendar.timeInMillis
+                                                val values = ContentValues().apply {
+                                                    put(MediaStore.MediaColumns.DATE_TAKEN, newUri)
+                                                    put(MediaStore.MediaColumns.DATE_MODIFIED, newUri / 1000)
+                                                }
+                                            context.contentResolver.update(currentItem.uri, values, null, null)
+                                        }
+                                    }
+                                }
+                                    } else {
+                                        adjustOpen = true
+                                    }
+                                }
+                            )
+                        }
+                        Text(
+                            text = displayMolaName(currentItem.name),
+                            color = Color(0xFFC7C7CC),
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (adjustOpen) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf(
+                            Triple("Day", dayText, 2),
+                            Triple("Month", monthText, 2),
+                            Triple("Year", yearText, 4),
+                            Triple("Hour", hourText, 2),
+                            Triple("Minute", minuteText, 2)
+                        ).forEachIndexed { index, (label, nilaiTeks, maxLength) ->
+                            Column(modifier = Modifier.weight(if (index == 2) 1.5f else 1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .liquidGlass(RoundedCornerShape(14.dp), useLens = false),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicTextField(
+                                        value = nilaiTeks,
+                                        onValueChange = { newUri ->
+                                            val clean = newUri.filter { it.isDigit() }.take(maxLength)
+                                            when (index) {
+                                                0 -> dayText = clean
+                                                1 -> monthText = clean
+                                                2 -> yearText = clean
+                                                3 -> hourText = clean
+                                                else -> minuteText = clean
+                                            }
+                                        },
+                                        textStyle = TextStyle(color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Text(text = label, color = Color(0xFFC7C7CC), fontSize = 12.sp)
+                            }
+                            if (index == 2) Text(text = "•", color = Color.White, fontSize = 16.sp)
+                            if (index == 3) Text(text = ":", color = Color.White, fontSize = 16.sp)
+                        }
+                    }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = currentItem.album.ifBlank { "Library" },
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.22f))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = details.third.substringAfter('/').uppercase().ifBlank { if (currentItem.video) "VIDEO" else "PHOTO" },
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = if (currentItem.video) "Videos" else "Photos",
+                            color = Color(0xFFC7C7CC),
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = buildString {
+                                if (details.second.first > 0) append("${details.second.first} × ${details.second.second}")
+                                if (details.first > 0) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(String.format(Locale.US, "%.1f MB", details.first / 1048576.0))
+                                }
+                                if (isEmpty()) append("-")
+                            },
+                            color = Color(0xFFC7C7CC),
+                            fontSize = 15.sp
+                        )
+                        infoLocation?.let { point ->
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                MapIcon(Color(0xFF409CFF), Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = infoPlaceName ?: "Location",
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "%.6f, %.6f", point.first, point.second),
+                                        color = Color(0xFFC7C7CC),
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(150.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        val label = Uri.encode(infoPlaceName ?: "Photo location")
+                                        val geoUri = Uri.parse(
+                                            "geo:" + point.first + "," + point.second +
+                                                "?q=" + point.first + "," + point.second + "(" + label + ")"
+                                        )
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, geoUri))
+                                        }
+                                    }
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    drawRect(Color(0xFF1E2B26))
+                                    val road = Color(0xFF3A4A42)
+                                    val roadLight = Color(0xFF54655B)
+                                    val river = Color(0xFF1D4E5F)
+                                    drawLine(river, Offset(-size.width * 0.1f, size.height * 0.85f), Offset(size.width * 0.45f, size.height * 0.55f), size.height * 0.16f)
+                                    drawLine(river, Offset(size.width * 0.45f, size.height * 0.55f), Offset(size.width * 1.1f, size.height * 0.7f), size.height * 0.16f)
+                                    for (i in 0..4) {
+                                        val y = size.height * (0.12f + i * 0.2f)
+                                        drawLine(road, Offset(0f, y), Offset(size.width, y - size.height * 0.08f), 7f)
+                                        val x = size.width * (0.08f + i * 0.22f)
+                                        drawLine(road, Offset(x, 0f), Offset(x + size.width * 0.06f, size.height), 7f)
+                                    }
+                                    drawLine(roadLight, Offset(0f, size.height * 0.62f), Offset(size.width, size.height * 0.3f), 12f)
+                                    drawLine(roadLight, Offset(size.width * 0.3f, 0f), Offset(size.width * 0.62f, size.height), 12f)
+                                    drawCircle(Color.White.copy(alpha = 0.14f), size.height * 0.3f, center)
+                                    drawCircle(Color.White.copy(alpha = 0.1f), size.height * 0.2f, center)
+                                }
+                                Box(modifier = Modifier.align(Alignment.Center)) {
+                                    MapIcon(Color(0xFFFF453A), Modifier.size(42.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(10.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(text = "Open in Maps", color = Color.White, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                  }
+                }
+
+                if (currentItem.video && !infoOpen) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .height(44.dp)
+                            .liquidGlass(RoundedCornerShape(50), useLens = false)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                            .padding(start = 6.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    videoView?.let { if (it.isPlaying) it.pause() else it.start() }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isPlaying) PauseIcon(Color.White, Modifier.size(20.dp)) else PlayIcon(Color.White, Modifier.size(20.dp))
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%d:%02d", videoPositionMs / 60000, (videoPositionMs / 1000) % 60),
+                            color = Color.White, fontSize = 13.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(28.dp)
+                                .pointerInput(videoDurationMs) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val down = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            val change = down.changes.firstOrNull { it.pressed } ?: continue
+                                            if (videoDurationMs <= 0) continue
+                                            val wasPlaying = videoView?.isPlaying == true
+                                            if (wasPlaying) videoView?.pause()
+                                            scrubbing = true
+                                            fun seekAt(x: Float) {
+                                                val fraction = (x / size.width).coerceIn(0f, 1f)
+                                                val target = (fraction * videoDurationMs).toInt()
+                                                videoPositionMs = target
+                                                videoView?.seekTo(target)
+                                            }
+                                            seekAt(change.position.x)
+                                            change.consume()
+                                            var up = false
+                                            while (!up) {
+                                                val event = awaitPointerEvent()
+                                                val c = event.changes.firstOrNull() ?: break
+                                                if (c.pressed) {
+                                                    seekAt(c.position.x)
+                                                    c.consume()
+                                                } else {
+                                                    up = true
+                                                    c.consume()
+                                                }
+                                            }
+                                            scrubbing = false
+                                            if (wasPlaying) videoView?.start()
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.35f))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(if (videoDurationMs > 0) (videoPositionMs.toFloat() / videoDurationMs).coerceIn(0f, 1f) else 0f)
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White)
+                            )
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%d:%02d", videoDurationMs / 60000, (videoDurationMs / 1000) % 60),
+                            color = Color(0xFFC7C7CC), fontSize = 13.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    videoMuted = !videoMuted
+                                    context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
+                                        .edit().putBoolean("video_muted", videoMuted).apply()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SpeakerIcon(Color.White, videoMuted, Modifier.size(20.dp))
+                        }
+                    }
+                }
+
+
+                LazyRow(
+                    state = stripState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    itemsIndexed(items, key = { _, item -> item.uri.toString() }, contentType = { _, item -> if (item.video) "video" else "photo" }) { index, item ->
+                        val checked = index == pagerState.currentPage
+                        AsyncImage(
+                            model = remember(item.uri) {
+                                coil3.request.ImageRequest.Builder(context).data(item.uri).size(144)
+                                    .crossfade(false).build()
+                            },
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(34.dp)
+                                .height(if (checked) 44.dp else 34.dp)
+                                .alpha(if (checked) 1f else 0.5f)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color(0xFF1C1C1E))
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    slideshowPlaying = false
+                                    scope.launch { pagerState.animateScrollToPage(index) }
+                                }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(53.dp)
+                            .liquidGlass(CircleShape)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = if (currentItem.video) "video/*" else "image/*"
+                                    putExtra(Intent.EXTRA_STREAM, currentItem.uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share"))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ShareIcon(Color.White, Modifier.size(22.dp))
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier
+                            .height(54.dp)
+                            .liquidGlass(RoundedCornerShape(50))
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    onFavoritesChange(
+                                        if (currentItem.uri in favorites) favorites - currentItem.uri
+                                        else favorites + currentItem.uri
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            HeartIcon(
+                                color = Color.White,
+                                modifier = Modifier.size(23.dp),
+                                filled = currentItem.uri in favorites
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (infoOpen) Color.White.copy(alpha = 0.16f)
+                                    else Color.Transparent
+                                )
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { infoOpen = !infoOpen },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            InfoIcon(Color.White, Modifier.size(23.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (editorOpen) Color.White.copy(alpha = 0.16f)
+                                    else Color.Transparent
+                                )
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    editorOpen = !editorOpen
+                                    if (editorOpen) infoOpen = false
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SlidersIcon(Color.White, Modifier.size(23.dp))
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(53.dp)
+                            .liquidGlass(CircleShape)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, ) {
+                                val targetUri = currentItem.uri
+                                pendingConfirm = if (inTrash) {
+                                    GlassConfirm(
+                                        title = "Restore This ${if (currentItem.video) "Video" else "Photo"}?",
+                                        message = "It will return to your library.",
+                                        confirmLabel = "Restore",
+                                        destructive = false
+                                    ) {
+                                        val targetItem = currentItem
+                                        scope.launch {
+                                            val remaining = withContext(Dispatchers.IO) {
+                                                restoreFromMolaTrash(context, listOf(targetItem))
+                                            }
+                                            if (remaining.isEmpty()) {
+                                                onBack()
+                                            } else if (Build.VERSION.SDK_INT >= 30) {
+                                                val request = MediaStore.createTrashRequest(
+                                                    context.contentResolver,
+                                                    remaining,
+                                                    false
+                                                )
+                                                maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    GlassConfirm(
+                                        title = "Delete This ${if (currentItem.video) "Video" else "Photo"}?",
+                                        message = "\"" + displayMolaName(currentItem.name) + "\" will be moved to Recently Deleted.",
+                                        confirmLabel = "Delete"
+                                    ) {
+                                        val targetItem = currentItem
+                                        scope.launch {
+                                            val remaining = withContext(Dispatchers.IO) {
+                                                moveToMolaTrash(context, listOf(targetItem))
+                                            }
+                                            if (remaining.isEmpty()) {
+                                                onBack()
+                                            } else if (Build.VERSION.SDK_INT >= 30) {
+                                                val request = MediaStore.createTrashRequest(
+                                                    context.contentResolver,
+                                                    remaining,
+                                                    true
+                                                )
+                                                maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (inTrash) {
+                            CheckIcon(Color.White, Modifier.size(22.dp))
+                        } else {
+                            TrashIcon(Color.White, Modifier.size(22.dp))
+                        }
+                    }
+                }
+            }
+          }
+            if (ellipsisMenuOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { ellipsisMenuOpen = false }
+                )
+            }
+            AnimatedVisibility(
+                visible = ellipsisMenuOpen,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 6.dp, end = 16.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(300.dp)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .padding(14.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        listOf("Copy", "Duplicate", if (inTrash) "Delete Permanently" else if (currentItem.uri in hiddenUris) "Unhide" else "Hide").forEach { menuLabel ->
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        ellipsisMenuOpen = false
+                                        when (menuLabel) {
+                                            "Copy" -> {
+                                                val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                clipboardManager.setPrimaryClip(ClipData.newUri(context.contentResolver, displayMolaName(currentItem.name), currentItem.uri))
+                                            }
+                                            "Duplicate" -> scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        val collectionUri = if (currentItem.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                                                        val values = ContentValues().apply {
+                                                            put(MediaStore.MediaColumns.DISPLAY_NAME, "Copy of " + displayMolaName(currentItem.name))
+                                                            if (details.third.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, details.third)
+                                                        }
+                                                        val newUri = context.contentResolver.insert(collectionUri, values)
+                                                        if (newUri != null) {
+                                                            context.contentResolver.openInputStream(currentItem.uri)?.use { input ->
+                                                                context.contentResolver.openOutputStream(newUri)?.use { output -> input.copyTo(output) }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            "Delete Permanently" -> {
+                                                val targetUri = currentItem.uri
+                                                pendingConfirm = GlassConfirm(
+                                                    title = "Delete Permanently?",
+                                                    message = "\"" + displayMolaName(currentItem.name) + "\" will be permanently deleted. This cannot be undone.",
+                                                    confirmLabel = "Delete Permanently"
+                                                ) {
+                                                    val targetItem = currentItem
+                                                    scope.launch {
+                                                        val remaining = withContext(Dispatchers.IO) {
+                                                            deleteMediaDirectly(context, listOf(targetItem))
+                                                        }
+                                                        if (remaining.isEmpty()) {
+                                                            onBack()
+                                                        } else if (Build.VERSION.SDK_INT >= 30) {
+                                                            val request = MediaStore.createDeleteRequest(
+                                                                context.contentResolver,
+                                                                remaining
+                                                            )
+                                                            maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            else -> {
+                                                onToggleHidden(currentItem)
+                                                onBack()
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                when (menuLabel) {
+                                    "Copy" -> CopyIcon(Color.White, Modifier.size(22.dp))
+                                    "Duplicate" -> StackIcon(Color.White, Modifier.size(22.dp))
+                                    else -> EyeOffIcon(Color.White, Modifier.size(22.dp))
+                                }
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Text(text = menuLabel, color = Color.White, fontSize = 13.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                    MenuRow("Start Slideshow", false, icon = {
+                        CollectionsIcon(Color.White, Modifier.size(19.dp))
+                    }) {
+                        ellipsisMenuOpen = false
+                        slideshowPlaying = true
+                    }
+                    if (!currentItem.video) {
+                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                        MenuRow("Extract Text", false, icon = {
+                            TextIcon(Color.White, Modifier.size(19.dp))
+                        }) {
+                            ellipsisMenuOpen = false
+                            val targetItem = currentItem
+                            extractingText = true
+                            extractedText = null
+                            extractedCopied = false
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching { id.mola.galery.data.extractText(context, targetItem) }
+                                        .getOrDefault("")
+                                }
+                                extractingText = false
+                                extractedText = result
+                                if (result.isNotBlank()) {
+                                    val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboardManager.setPrimaryClip(ClipData.newPlainText("Extracted Text", result))
+                                    extractedCopied = true
+                                }
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                    MenuRow("Add To", false, panah = true, icon = {
+                        LibraryIcon(Color.White, Modifier.size(19.dp))
+                    }) { addToSubmenuOpen = !addToSubmenuOpen }
+                    if (addToSubmenuOpen) {
+                        items.map { it.album }.distinct().filter { it.isNotBlank() }.take(6).forEach { targetAlbum ->
+                            MenuRow(targetAlbum, false) {
+                                addToSubmenuOpen = false
+                                ellipsisMenuOpen = false
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val collectionUri = if (currentItem.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                                            val values = ContentValues().apply {
+                                                put(MediaStore.MediaColumns.DISPLAY_NAME, currentItem.name)
+                                                if (details.third.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, details.third)
+                                                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/" + targetAlbum)
+                                            }
+                                            val newUri = context.contentResolver.insert(collectionUri, values)
+                                            if (newUri != null) {
+                                                context.contentResolver.openInputStream(currentItem.uri)?.use { input ->
+                                                    context.contentResolver.openOutputStream(newUri)?.use { output -> input.copyTo(output) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MenuRow("Adjust Info", false, panah = true, icon = {
+                        InfoIcon(Color.White, Modifier.size(19.dp))
+                    }) {
+                        ellipsisMenuOpen = false
+                        infoOpen = true
+                        adjustOpen = true
+                    }
+                }
+            }
+            GlassConfirmPopup(pendingConfirm) { pendingConfirm = null }
+            ExtractedTextPopup(
+                visible = extractingText || extractedText != null,
+                extracting = extractingText,
+                text = extractedText.orEmpty(),
+                copied = extractedCopied,
+                onCopyAgain = {
+                    val result = extractedText.orEmpty()
+                    if (result.isNotBlank()) {
+                        val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboardManager.setPrimaryClip(ClipData.newPlainText("Extracted Text", result))
+                        extractedCopied = true
+                    }
+                },
+                onDismiss = { extractedText = null; extractingText = false }
+            )
+        }
+        if (editorOpen) {
+            PhotoEditor(
+                item = currentItem,
+                initialState = editState,
+                onCancel = { editorOpen = false; backdropGeneration++ },
+                onDone = { newState ->
+                    editState = newState
+                    editorOpen = false
+                    backdropGeneration++
+                }
+            )
+        }
+    }
+}
+
+fun dateTitle(timestampSeconds: Long): String {
+    val currentItem = Calendar.getInstance()
+    val date = Calendar.getInstance().apply { timeInMillis = timestampSeconds * 1000 }
+    val sameDay = currentItem.get(Calendar.YEAR) == date.get(Calendar.YEAR) &&
+        currentItem.get(Calendar.DAY_OF_YEAR) == date.get(Calendar.DAY_OF_YEAR)
+    if (sameDay) return "Today"
+    val yesterday = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+    val sameYesterday = yesterday.get(Calendar.YEAR) == date.get(Calendar.YEAR) &&
+        yesterday.get(Calendar.DAY_OF_YEAR) == date.get(Calendar.DAY_OF_YEAR)
+    if (sameYesterday) return "Yesterday"
+    return SimpleDateFormat("d MMMM yyyy", Locale.US).format(Date(timestampSeconds * 1000))
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun ZoomableImage(
+    item: MediaItem,
+    zoomToFill: Boolean,
+    editState: EditState = EditState()
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        scale = (scale * zoomChange).coerceIn(1f, 5f)
+        offset = if (scale > 1f) offset + panChange else Offset.Zero
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .transformable(transformState, canPan = { scale > 1f }),
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = item.uri,
+            contentDescription = item.name,
+            contentScale = ContentScale.Fit,
+            colorFilter = ColorFilter.colorMatrix(
+                ColorMatrix(editColorMatrix(editState))
+            ),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale * if (editState.flip) -1f else 1f
+                    scaleY = scale
+                    rotationZ = editState.rotation + editState.straighten
+                    translationX = offset.x
+                    translationY = offset.y
+                }
+        )
+    }
+}
+
+@Composable
+fun VideoPlayer(uri: Uri, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, onReady: (VideoView) -> Unit) {
+    var mediaPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    LaunchedEffect(muted, mediaPlayer) {
+        mediaPlayer?.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
+    }
+    AndroidView(
+        factory = { context ->
+            VideoView(context).apply {
+                setVideoURI(uri)
+                setOnPreparedListener {
+                    mediaPlayer = it
+                    it.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
+                    it.isLooping = loopVideo
+                    if (autoplayMotion) start() else pause()
+                }
+                onReady(this)
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    )
+}
