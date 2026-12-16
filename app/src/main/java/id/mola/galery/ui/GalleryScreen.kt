@@ -3637,8 +3637,16 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
                     .width(thumbWidth)
                     .height(thumbHeight)
                     .alpha(alpha)
-                    .liquidGlass(RoundedCornerShape(50), useLens = false, tintAlpha = if (dragging) 0.55f else 0.42f, blurDp = 6f)
-                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.35f), RoundedCornerShape(50))
+                    .liquidGlass(
+                        RoundedCornerShape(50),
+                        useLens = true,
+                        tintAlpha = if (dragging) 0.14f else 0.08f,
+                        blurDp = 0.5f,
+                        lensScale = if (dragging) 0.55f else 0.4f,
+                        brightness = 0f,
+                        saturationBoost = 0.15f
+                    )
+                    .border(0.5.dp, AppTheme.overlay.copy(alpha = if (dragging) 0.55f else 0.45f), RoundedCornerShape(50))
             )
         }
     }
