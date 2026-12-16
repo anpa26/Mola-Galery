@@ -697,7 +697,7 @@ fun MediaViewer(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    videoView?.let { if (it.isPlaying) it.pause() else it.start() }
+                                    videoView?.let { isPlaying = it.toggle() }
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1221,7 +1221,8 @@ class VideoController(private val context: Context, private val uri: Uri) {
     private var surface: Surface? = null
     private var textureView: TextureView? = null
     private var prepared = false
-    private var pendingPlay = false
+    var desiredPlaying: Boolean? = null
+        private set
     var onPrepared: ((MediaPlayer) -> Unit)? = null
     var onRendering: (() -> Unit)? = null
     val isPlaying: Boolean get() = runCatching { player?.isPlaying == true }.getOrDefault(false)
@@ -1265,10 +1266,12 @@ class VideoController(private val context: Context, private val uri: Uri) {
                 prepared = true
                 applyTransform()
                 onPrepared?.invoke(it)
-                if (pendingPlay) {
-                    pendingPlay = false
-                    it.start()
+                if (desiredPlaying == true) {
+                    runCatching { it.start() }
                 }
+            }
+            setOnCompletionListener {
+                if (!it.isLooping) desiredPlaying = false
             }
             setOnInfoListener { _, what, _ ->
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) onRendering?.invoke()
@@ -1297,12 +1300,25 @@ class VideoController(private val context: Context, private val uri: Uri) {
     }
 
     fun start() {
-        if (prepared) runCatching { player?.start() } else pendingPlay = true
+        desiredPlaying = true
+        if (prepared) runCatching {
+            val current = player ?: return@runCatching
+            if (current.duration > 0 && current.currentPosition >= current.duration - 500) current.seekTo(0)
+            current.start()
+        }
     }
 
     fun pause() {
-        pendingPlay = false
-        if (prepared) runCatching { player?.pause() }
+        desiredPlaying = false
+        if (prepared) runCatching {
+            val current = player ?: return@runCatching
+            if (current.isPlaying) current.pause()
+        }
+    }
+
+    fun toggle(): Boolean {
+        if (isPlaying || desiredPlaying == true) pause() else start()
+        return desiredPlaying == true
     }
 
     fun seekTo(positionMs: Int) {
@@ -1314,7 +1330,7 @@ class VideoController(private val context: Context, private val uri: Uri) {
         runCatching { player?.release() }
         player = null
         prepared = false
-        pendingPlay = false
+        desiredPlaying = null
     }
 
     fun release() {
@@ -1361,7 +1377,11 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
             mediaPlayer = it
             it.setVolume(if (mutedState.value) 0f else 1f, if (mutedState.value) 0f else 1f)
             it.isLooping = loopState.value
-            if (autoplayState.value && !scrollingState.value) controller.start() else { controller.pause(); controller.seekTo(1) }
+            if (controller.desiredPlaying == null) {
+                if (autoplayState.value && !scrollingState.value) controller.start() else controller.seekTo(1)
+            } else if (controller.desiredPlaying == false) {
+                controller.seekTo(1)
+            }
         }
         onReady(controller)
         onDispose {
