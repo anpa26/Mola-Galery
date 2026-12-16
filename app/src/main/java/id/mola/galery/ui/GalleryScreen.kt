@@ -121,7 +121,9 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.PointerEventPass as PointerPass
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -1035,6 +1037,7 @@ fun MolaScreen() {
                                             MediaCell(
                                                 item = item,
                                                 thumbSize = gridThumbPx,
+                                                favorite = item.uri in favorites,
                                                 selected = item.uri in selectedUris,
                                                 selectMode = selectMode,
                                                 onLongClick = {
@@ -3398,6 +3401,7 @@ fun ContextMenuDivider() {
 fun MediaCell(
     item: MediaItem,
     thumbSize: Int = 384,
+    favorite: Boolean = false,
     selected: Boolean,
     selectMode: Boolean,
     onLongClick: () -> Unit = {},
@@ -3437,17 +3441,52 @@ fun MediaCell(
                     }
                 )
         )
+        if (item.video || favorite) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.38f))
+                        )
+                    )
+            )
+        }
+        if (favorite) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 6.dp, bottom = 5.dp)
+                    .size(16.dp)
+            ) {
+                HeartIcon(
+                    Color.Black.copy(alpha = 0.65f),
+                    Modifier
+                        .offset(x = 0.5.dp, y = 1.dp)
+                        .size(16.dp),
+                    filled = true
+                )
+                HeartIcon(Color.White, Modifier.size(16.dp), filled = true)
+            }
+        }
         if (item.video) {
             Text(
                 text = "▶ ${formatDuration(item.durationMs)}",
                 color = Color.White,
                 fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(
+                    shadow = Shadow(
+                        color = Color.Black.copy(alpha = 0.85f),
+                        offset = Offset(0f, 1f),
+                        blurRadius = 4f
+                    )
+                ),
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .align(Alignment.BottomEnd)
+                    .padding(end = if (selectMode) 38.dp else 6.dp, bottom = 5.dp)
             )
         }
         if (selectMode) {
