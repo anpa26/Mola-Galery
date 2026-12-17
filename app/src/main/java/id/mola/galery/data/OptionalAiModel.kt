@@ -195,6 +195,7 @@ object FeatureModel : OptionalModelPack(
         "raft_small.onnx" to 4296852L,
         "realesr_general_x4v3.tflite" to 3549456L,
         "sface_int8.onnx" to 9896933L,
+        "u2netp.onnx" to 4574861L,
         "yunet_face.onnx" to 232589L
     )
 )

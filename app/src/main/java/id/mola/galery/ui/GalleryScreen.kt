@@ -3675,7 +3675,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     OptionalModelRow(
                         pack = FeatureModel,
                         name = "Mola Galery Feature",
-                        sizeLabel = "33.1 MB"
+                        sizeLabel = "37.7 MB"
                     )
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
@@ -3795,11 +3795,8 @@ fun WallpaperEngineSettings() {
         context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
     }
     var intensity by remember { mutableIntStateOf(prefs.getInt("wallpaper_intensity", 70)) }
-    var slideshow by remember { mutableStateOf(prefs.getBoolean("wallpaper_slideshow", true)) }
-    var interval by remember { mutableIntStateOf(prefs.getInt("wallpaper_interval", 10)) }
     var fps by remember { mutableIntStateOf(prefs.getInt("wallpaper_fps", 30)) }
-    var blur by remember { mutableStateOf(prefs.getBoolean("wallpaper_blur", true)) }
-    var particles by remember { mutableStateOf(prefs.getBoolean("wallpaper_particles", true)) }
+    var spatial by remember { mutableStateOf(prefs.getBoolean("wallpaper_spatial", true)) }
     var gyro by remember { mutableStateOf(prefs.getBoolean("wallpaper_gyro", true)) }
     Text(text = "Wallpaper Engine", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
     Column(
@@ -3810,41 +3807,53 @@ fun WallpaperEngineSettings() {
             prefs.edit().putInt("wallpaper_intensity", intensity).apply()
         }
         WallpaperDivider()
-        WallpaperToggleRow("Slideshow", slideshow) {
-            slideshow = it
-            prefs.edit().putBoolean("wallpaper_slideshow", it).apply()
-        }
-        WallpaperDivider()
-        WallpaperStepperRow("Slideshow Interval", "${interval}s") { delta ->
-            interval = (interval + delta * 5).coerceIn(5, 120)
-            prefs.edit().putInt("wallpaper_interval", interval).apply()
-        }
-        WallpaperDivider()
         WallpaperStepperRow("Frame Rate", "$fps FPS") { delta ->
             fps = (fps + delta * 5).coerceIn(10, 60)
             prefs.edit().putInt("wallpaper_fps", fps).apply()
-        }
-        WallpaperDivider()
-        WallpaperToggleRow("Blur Background", blur) {
-            blur = it
-            prefs.edit().putBoolean("wallpaper_blur", it).apply()
-        }
-        WallpaperDivider()
-        WallpaperToggleRow("Particles", particles) {
-            particles = it
-            prefs.edit().putBoolean("wallpaper_particles", it).apply()
         }
         WallpaperDivider()
         WallpaperToggleRow("Gyro Parallax", gyro) {
             gyro = it
             prefs.edit().putBoolean("wallpaper_gyro", it).apply()
         }
+        WallpaperDivider()
+        WallpaperToggleRow("Spatial Subject Depth", spatial) {
+            spatial = it
+            prefs.edit().putBoolean("wallpaper_spatial", it).apply()
+        }
     }
     Text(
-        text = "Photo live wallpaper moves with swipe and gyro. Rendering and sensors only run while the wallpaper is visible.",
+        text = "Spatial Subject Depth separates the subject from the background and moves each layer at a different depth with gyro. Needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
         color = GrayColor,
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+    )
+    var diagTick by remember { mutableIntStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            diagTick++
+        }
+    }
+    val activeWallpaper = remember(diagTick) {
+        runCatching {
+            android.app.WallpaperManager.getInstance(context).wallpaperInfo?.packageName
+        }.getOrNull()
+    }
+    val lastSensor = prefs.getLong("diag_wallpaper_last_sensor", 0L)
+    val lastFrame = prefs.getLong("diag_wallpaper_last_frame", 0L)
+    fun age(time: Long): String =
+        if (time == 0L) "never" else "${((System.currentTimeMillis() - time) / 1000).coerceAtLeast(0)}s ago"
+    Text(
+        text = "Diagnostics: active=${activeWallpaper ?: "static/other"} mode=${prefs.getString("diag_wallpaper_mode", "-")} " +
+            "visible=${prefs.getBoolean("diag_wallpaper_visible", false)} preview=${prefs.getBoolean("diag_wallpaper_preview", false)} " +
+            "surface=${prefs.getBoolean("diag_wallpaper_surface", false)} photos=${prefs.getInt("diag_wallpaper_photos", 0)} " +
+            "bitmap=${prefs.getBoolean("diag_wallpaper_bitmap", false)} spatial=${prefs.getBoolean("diag_wallpaper_spatial", false)}\n" +
+            "sensor=${prefs.getString("diag_wallpaper_sensor", "none")} registered=${prefs.getBoolean("diag_wallpaper_sensor_registered", false)} " +
+            "lastSensor=${age(lastSensor)} lastFrame=${age(lastFrame)}",
+        color = GrayColor,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
     )
 }
 
