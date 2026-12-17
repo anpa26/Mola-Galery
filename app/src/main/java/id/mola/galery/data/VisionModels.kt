@@ -165,7 +165,10 @@ private fun nonMaxSuppression(faces: List<DetectedFace>): List<DetectedFace> {
 
 class SFaceEmbedder(context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private val session: OrtSession = ortSession(context, "sface_int8.onnx")
+    private val session: OrtSession = ortSession(
+        context,
+        if (FeatureModel.hasFile(context, "sface_fp32.onnx")) "sface_fp32.onnx" else "sface_int8.onnx"
+    )
 
     fun embed(source: Bitmap, face: DetectedFace): FloatArray? {
         val aligned = alignFace(source, face) ?: return null
@@ -284,7 +287,12 @@ class EfficientDetPets(context: Context) {
     private val interpreter: Interpreter
 
     init {
-        val model = FeatureModel.file(context, "efficientdet_lite0.tflite").readBytes()
+        val modelName = if (FeatureModel.hasFile(context, "efficientdet_lite4.tflite")) {
+            "efficientdet_lite4.tflite"
+        } else {
+            "efficientdet_lite0.tflite"
+        }
+        val model = FeatureModel.file(context, modelName).readBytes()
         val buffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
         buffer.put(model)
         buffer.rewind()
@@ -375,5 +383,85 @@ class EfficientDetPets(context: Context) {
 
     fun close() {
         runCatching { interpreter.close() }
+    }
+}
+
+
+val CLIP_CATEGORIES = listOf(
+    "real_person", "anime", "screenshot", "real_animal", "illustration",
+    "food", "landscape", "document", "toy", "statue"
+)
+
+class MobileClip(context: Context) {
+    private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
+    private val session: OrtSession = ortSession(context, "mobileclip_vision.onnx")
+    private val prompts: Array<FloatArray> = run {
+        val bytes = FeatureModel.file(context, "mobileclip_prompts.bin").readBytes()
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+        Array(CLIP_CATEGORIES.size) {
+            FloatArray(512) { buffer.get() }
+        }
+    }
+
+    fun embed(source: Bitmap): FloatArray? {
+        val side = min(source.width, source.height)
+        val left = (source.width - side) / 2
+        val top = (source.height - side) / 2
+        val cropped = if (side == source.width && side == source.height) source
+            else Bitmap.createBitmap(source, left, top, side, side)
+        val scaled = Bitmap.createScaledBitmap(cropped, 256, 256, true)
+        try {
+            val pixels = IntArray(256 * 256)
+            scaled.getPixels(pixels, 0, 256, 0, 0, 256, 256)
+            val mean = floatArrayOf(0.48145466f, 0.4578275f, 0.40821073f)
+            val std = floatArrayOf(0.26862954f, 0.26130258f, 0.27577711f)
+            val plane = 256 * 256
+            val buffer = FloatBuffer.allocate(3 * plane)
+            for (i in pixels.indices) {
+                val pixel = pixels[i]
+                buffer.put(i, (((pixel shr 16) and 0xFF) / 255f - mean[0]) / std[0])
+                buffer.put(plane + i, (((pixel shr 8) and 0xFF) / 255f - mean[1]) / std[1])
+                buffer.put(2 * plane + i, ((pixel and 0xFF) / 255f - mean[2]) / std[2])
+            }
+            buffer.rewind()
+            val tensor = OnnxTensor.createTensor(
+                environment, buffer, longArrayOf(1, 3, 256, 256)
+            )
+            try {
+                val result = session.run(mapOf("pixel_values" to tensor))
+                try {
+                    val out = (result[0] as OnnxTensor).floatBuffer
+                    val embedding = FloatArray(512) { out.get(it) }
+                    var norm = 0f
+                    for (value in embedding) norm += value * value
+                    norm = sqrt(norm)
+                    if (norm <= 0f || norm.isNaN()) return null
+                    for (i in embedding.indices) embedding[i] /= norm
+                    return embedding
+                } finally {
+                    result.close()
+                }
+            } finally {
+                tensor.close()
+            }
+        } finally {
+            if (scaled != source) scaled.recycle()
+            if (cropped != source && cropped != scaled) cropped.recycle()
+        }
+    }
+
+    fun scores(embedding: FloatArray): Map<String, Float> {
+        val result = mutableMapOf<String, Float>()
+        for (index in CLIP_CATEGORIES.indices) {
+            var dot = 0f
+            val prompt = prompts[index]
+            for (i in 0 until min(512, embedding.size)) dot += embedding[i] * prompt[i]
+            result[CLIP_CATEGORIES[index]] = dot
+        }
+        return result
+    }
+
+    fun close() {
+        runCatching { session.close() }
     }
 }

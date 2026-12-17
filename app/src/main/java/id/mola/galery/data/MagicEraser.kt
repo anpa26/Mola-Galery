@@ -21,6 +21,11 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import org.json.JSONObject
+import org.tensorflow.lite.Interpreter
+import org.tensorflow.lite.gpu.CompatibilityList
+import org.tensorflow.lite.gpu.GpuDelegate
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
@@ -81,7 +86,13 @@ object MagicEraser {
         val result = base.copy(Bitmap.Config.ARGB_8888, true)
             ?: throw IllegalStateException("Could not read this photo")
         try {
-            val pipeline = DiffusionPipeline(context)
+            val pipeline: EraserPipeline = when {
+                AiEraserModel.isTierDownloaded(context, ModelTier.SMART) ->
+                    DiffusionPipeline(context, "pintar/", 30, 8f)
+                AiEraserModel.isTierDownloaded(context, ModelTier.BALANCED) ->
+                    DiffusionPipeline(context, "", 20, 7.5f)
+                else -> MiGanPipeline(context)
+            }
             clusters.forEachIndexed { index, cluster ->
                 currentCoroutineContext().ensureActive()
                 val start = 0.05f + 0.93f * index / clusters.size
@@ -204,7 +215,7 @@ object MagicEraser {
     }
 
     private suspend fun eraseCluster(
-        pipeline: DiffusionPipeline,
+        pipeline: EraserPipeline,
         result: Bitmap,
         cluster: List<MappedStroke>,
         prompt: String,
@@ -524,12 +535,97 @@ object MagicEraser {
     }
 }
 
-private class DiffusionPipeline(private val context: Context) {
+private interface EraserPipeline {
+    suspend fun inpaint(
+        crop: Bitmap,
+        mask: Bitmap,
+        prompt: String,
+        onProgress: (Float) -> Unit
+    ): Bitmap
+}
+
+private class MiGanPipeline(private val context: Context) : EraserPipeline {
+    override suspend fun inpaint(
+        crop: Bitmap,
+        mask: Bitmap,
+        prompt: String,
+        onProgress: (Float) -> Unit
+    ): Bitmap {
+        onProgress(0.1f)
+        currentCoroutineContext().ensureActive()
+        val size = 512
+        val cropPixels = IntArray(size * size)
+        crop.getPixels(cropPixels, 0, size, 0, 0, size, size)
+        val maskPixels = IntArray(size * size)
+        mask.getPixels(maskPixels, 0, size, 0, 0, size, size)
+        val plane = size * size
+        val input = ByteBuffer.allocateDirect(4 * plane * 4).order(ByteOrder.nativeOrder())
+        for (index in 0 until plane) {
+            val erase = ((maskPixels[index] ushr 24) and 0xFF) / 255f
+            input.putFloat(index * 4, (1f - erase) - 0.5f)
+        }
+        for (channel in 0 until 3) {
+            val shift = 16 - channel * 8
+            for (index in 0 until plane) {
+                val erase = ((maskPixels[index] ushr 24) and 0xFF) / 255f
+                val value = ((cropPixels[index] shr shift) and 0xFF) / 127.5f - 1f
+                input.putFloat(((channel + 1) * plane + index) * 4, value * (1f - erase))
+            }
+        }
+        input.rewind()
+        val output = ByteBuffer.allocateDirect(3 * plane * 4).order(ByteOrder.nativeOrder())
+        val modelBytes = AiEraserModel.file(context, "migan_fp16.tflite").readBytes()
+        val modelBuffer = ByteBuffer.allocateDirect(modelBytes.size).order(ByteOrder.nativeOrder())
+        modelBuffer.put(modelBytes)
+        modelBuffer.rewind()
+        var gpuDelegate: GpuDelegate? = null
+        var interpreter: Interpreter? = null
+        try {
+            interpreter = try {
+                val compat = CompatibilityList()
+                if (compat.isDelegateSupportedOnThisDevice) {
+                    val delegate = GpuDelegate(compat.bestOptionsForThisDevice)
+                    gpuDelegate = delegate
+                    Interpreter(modelBuffer, Interpreter.Options().addDelegate(delegate).setNumThreads(4))
+                } else {
+                    Interpreter(modelBuffer, Interpreter.Options().setNumThreads(4))
+                }
+            } catch (error: Throwable) {
+                gpuDelegate?.close()
+                gpuDelegate = null
+                modelBuffer.rewind()
+                Interpreter(modelBuffer, Interpreter.Options().setNumThreads(4))
+            }
+            onProgress(0.35f)
+            interpreter.run(input, output)
+        } finally {
+            interpreter?.close()
+            gpuDelegate?.close()
+        }
+        currentCoroutineContext().ensureActive()
+        val pixels = IntArray(plane)
+        for (index in 0 until plane) {
+            val red = ((output.getFloat(index * 4) + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
+            val green = ((output.getFloat((plane + index) * 4) + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
+            val blue = ((output.getFloat((plane * 2 + index) * 4) + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
+            pixels[index] = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
+        }
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
+        onProgress(1f)
+        return bitmap
+    }
+}
+
+private class DiffusionPipeline(
+    private val context: Context,
+    private val prefix: String,
+    private val steps: Int,
+    private val guidance: Float
+) : EraserPipeline {
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val latentSize = 64
     private val latentPlane = latentSize * latentSize
-    private val steps = 20
-    private val guidance = 7.5f
     private val alphasCumprod: DoubleArray = run {
         val betas = DoubleArray(1000) { index ->
             val start = sqrt(0.00085)
@@ -572,7 +668,7 @@ private class DiffusionPipeline(private val context: Context) {
     private fun floatTensor(values: FloatArray, shape: LongArray): OnnxTensor =
         OnnxTensor.createTensor(env, FloatBuffer.wrap(values), shape)
 
-    suspend fun inpaint(
+    override suspend fun inpaint(
         crop: Bitmap,
         mask: Bitmap,
         prompt: String,
@@ -591,8 +687,10 @@ private class DiffusionPipeline(private val context: Context) {
         onProgress(0.1f)
         val maskLatent = downsampleMask(mask)
         var latent = gaussianLatent()
-        val timesteps = IntArray(steps) { index -> 951 - index * 50 }
-        session("unet/model.onnx").use { unet ->
+        val timesteps = IntArray(steps) { index ->
+            (951f - index * (951f / max(1, steps - 1))).roundToInt().coerceAtLeast(1)
+        }
+        session(prefix + "unet/model.onnx").use { unet ->
             for ((stepIndex, timestep) in timesteps.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val input = FloatArray(2 * 9 * latentPlane)
@@ -638,8 +736,8 @@ private class DiffusionPipeline(private val context: Context) {
 
     private fun encodeText(prompt: String, negative: String): FloatArray {
         val tokenizer = ClipTokenizer(
-            AiEraserModel.file(context, "tokenizer/vocab.json"),
-            AiEraserModel.file(context, "tokenizer/merges.txt")
+            AiEraserModel.file(context, prefix + "tokenizer/vocab.json"),
+            AiEraserModel.file(context, prefix + "tokenizer/merges.txt")
         )
         val ids = LongArray(2 * 77)
         val negativeIds = tokenizer.encode(negative)
@@ -648,7 +746,7 @@ private class DiffusionPipeline(private val context: Context) {
             ids[index] = negativeIds[index].toLong()
             ids[77 + index] = promptIds[index].toLong()
         }
-        session("text_encoder/model.onnx").use { encoder ->
+        session(prefix + "text_encoder/model.onnx").use { encoder ->
             val input = OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(2, 77))
             try {
                 return runFloat(encoder, mapOf("input_ids" to input), "last_hidden_state")
@@ -673,7 +771,7 @@ private class DiffusionPipeline(private val context: Context) {
             input[plane + index] = if (erased) 0f else ((pixel shr 8) and 0xFF) / 127.5f - 1f
             input[plane * 2 + index] = if (erased) 0f else (pixel and 0xFF) / 127.5f - 1f
         }
-        session("vae_encoder/model.onnx").use { encoder ->
+        session(prefix + "vae_encoder/model.onnx").use { encoder ->
             val tensor = floatTensor(input, longArrayOf(1, 3, 512, 512))
             try {
                 val distribution = runFloat(encoder, mapOf("sample" to tensor), "latent_dist")
@@ -726,7 +824,7 @@ private class DiffusionPipeline(private val context: Context) {
 
     private fun decodeLatent(latent: FloatArray): Bitmap {
         val scaled = FloatArray(latent.size) { index -> latent[index] / 0.18215f }
-        session("vae_decoder/model.onnx").use { decoder ->
+        session(prefix + "vae_decoder/model.onnx").use { decoder ->
             val tensor = floatTensor(scaled, longArrayOf(1, 4, 64, 64))
             try {
                 val output = runFloat(decoder, mapOf("latent_sample" to tensor), "sample")

@@ -51,6 +51,19 @@ fun customFontOptions(context: Context): List<AppFontOption> =
             )
         } ?: emptyList()
 
+fun deleteCustomFont(context: Context, id: String): Boolean {
+    if (!id.startsWith("custom:")) return false
+    val name = id.removePrefix("custom:")
+    if (name.isBlank() || name.contains('/') || name.contains('\\')) return false
+    val deleted = File(customFontsDir(context), name).delete()
+    if (deleted && cachedCustomId == id) {
+        cachedCustomId = null
+        cachedCustomStamp = 0L
+        cachedCustomFamily = null
+    }
+    return deleted
+}
+
 private var cachedCustomId: String? = null
 private var cachedCustomStamp: Long = 0L
 private var cachedCustomFamily: FontFamily? = null

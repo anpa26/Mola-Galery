@@ -14,11 +14,15 @@ import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.CompatibilityList
 import org.tensorflow.lite.gpu.GpuDelegate
 import java.io.FileInputStream
 import java.nio.ByteBuffer
+import java.nio.FloatBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.text.SimpleDateFormat
@@ -48,7 +52,19 @@ object AiEnhance {
         }
         val source = decodeCapped(context, uri, outScale)
         val prepared = denoiseBlend(source, denoise.coerceIn(0f, 100f) / 100f)
-        val enhanced = runModel(context, prepared, onProgress)
+        val enhanced = if (FeatureModel.hasFile(context, "realesrgan_x4plus_fp16.onnx")) {
+            runCatching { runOnnxModel(context, prepared, onProgress) }
+                .getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    if (FeatureModel.hasFile(context, "realesr_general_x4v3.tflite")) {
+                        runModel(context, prepared, onProgress)
+                    } else {
+                        throw error
+                    }
+                }
+        } else {
+            runModel(context, prepared, onProgress)
+        }
         val finalBitmap = if (outScale == 2) {
             Bitmap.createScaledBitmap(enhanced, enhanced.width / 2, enhanced.height / 2, true)
                 .also { if (it != enhanced && !enhanced.isRecycled) enhanced.recycle() }
@@ -223,6 +239,94 @@ object AiEnhance {
         } finally {
             interpreter?.close()
             gpuDelegate?.close()
+        }
+    }
+
+    private suspend fun runOnnxModel(
+        context: Context,
+        source: Bitmap,
+        onProgress: (Float) -> Unit
+    ): Bitmap {
+        val environment = OrtEnvironment.getEnvironment()
+        val options = OrtSession.SessionOptions()
+        options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        options.setIntraOpNumThreads(4)
+        runCatching { options.addNnapi() }
+        val session = environment.createSession(
+            FeatureModel.file(context, "realesrgan_x4plus_fp16.onnx").readBytes(), options
+        )
+        try {
+            val tileSize = 128
+            val step = tileSize - OVERLAP * 2
+            val tilesX = max(1, ceil(source.width.toFloat() / step).toInt())
+            val tilesY = max(1, ceil(source.height.toFloat() / step).toInt())
+            val totalTiles = tilesX * tilesY
+            val sourcePixels = IntArray(source.width * source.height)
+            source.getPixels(sourcePixels, 0, source.width, 0, 0, source.width, source.height)
+            val outWidth = source.width * SCALE
+            val outHeight = source.height * SCALE
+            val outPixels = IntArray(outWidth * outHeight)
+            var done = 0
+            for (tileY in 0 until tilesY) {
+                for (tileX in 0 until tilesX) {
+                    currentCoroutineContext().ensureActive()
+                    val startX = tileX * step - OVERLAP
+                    val startY = tileY * step - OVERLAP
+                    val plane = tileSize * tileSize
+                    val buffer = FloatBuffer.allocate(3 * plane)
+                    for (y in 0 until tileSize) {
+                        val sourceY = (startY + y).coerceIn(0, source.height - 1)
+                        for (x in 0 until tileSize) {
+                            val sourceX = (startX + x).coerceIn(0, source.width - 1)
+                            val pixel = sourcePixels[sourceY * source.width + sourceX]
+                            val index = y * tileSize + x
+                            buffer.put(index, ((pixel shr 16) and 0xFF) / 255f)
+                            buffer.put(plane + index, ((pixel shr 8) and 0xFF) / 255f)
+                            buffer.put(2 * plane + index, (pixel and 0xFF) / 255f)
+                        }
+                    }
+                    buffer.rewind()
+                    val tensor = OnnxTensor.createTensor(
+                        environment, buffer,
+                        longArrayOf(1, 3, tileSize.toLong(), tileSize.toLong())
+                    )
+                    try {
+                        val result = session.run(mapOf("input" to tensor))
+                        try {
+                            val output = (result[0] as OnnxTensor).floatBuffer
+                            val outTile = tileSize * SCALE
+                            val outPlane = outTile * outTile
+                            val validX = tileX * step
+                            val validY = tileY * step
+                            val validWidth = min(step, source.width - validX)
+                            val validHeight = min(step, source.height - validY)
+                            for (y in 0 until validHeight * SCALE) {
+                                val tileRow = (OVERLAP * SCALE + y) * outTile
+                                val outRow = (validY * SCALE + y) * outWidth + validX * SCALE
+                                for (x in 0 until validWidth * SCALE) {
+                                    val index = tileRow + OVERLAP * SCALE + x
+                                    val red = (output.get(index) * 255f).roundToInt().coerceIn(0, 255)
+                                    val green = (output.get(outPlane + index) * 255f).roundToInt().coerceIn(0, 255)
+                                    val blue = (output.get(outPlane * 2 + index) * 255f).roundToInt().coerceIn(0, 255)
+                                    outPixels[outRow + x] =
+                                        (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
+                                }
+                            }
+                        } finally {
+                            result.close()
+                        }
+                    } finally {
+                        tensor.close()
+                    }
+                    done++
+                    onProgress(done.toFloat() / totalTiles)
+                }
+            }
+            val resultBitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
+            resultBitmap.setPixels(outPixels, 0, outWidth, 0, 0, outWidth, outHeight)
+            return resultBitmap
+        } finally {
+            session.close()
         }
     }
 

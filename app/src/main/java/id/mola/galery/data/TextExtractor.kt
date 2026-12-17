@@ -425,7 +425,21 @@ suspend fun extractText(context: Context, item: MediaItem): String {
                 if (bestScore >= 120) break
             }
         }
-        bestText
+        val paddleText = if (FeatureModel.hasFile(context, "ppocr_det.onnx") &&
+            FeatureModel.hasFile(context, "ppocr_latin_rec.onnx")
+        ) {
+            runCatching {
+                val paddle = PaddleOcr(context)
+                try {
+                    paddle.recognize(bitmap)
+                } finally {
+                    paddle.close()
+                }
+            }.getOrDefault("")
+        } else {
+            ""
+        }
+        mergeOcrText(bestText, paddleText)
     } finally {
         recognizer.close()
         variants.forEach { if (!it.isRecycled) it.recycle() }

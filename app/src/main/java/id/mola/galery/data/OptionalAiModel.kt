@@ -23,12 +23,31 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
+enum class ModelTier(val key: String, val label: String) {
+    LIGHT("ringan", "Ringan"),
+    BALANCED("lumayan", "Lumayan"),
+    SMART("pintar", "Pintar");
+
+    companion object {
+        fun fromKey(key: String?): ModelTier =
+            entries.firstOrNull { it.key == key } ?: BALANCED
+    }
+}
+
+data class ModelFile(
+    val path: String,
+    val size: Long,
+    val url: String? = null
+)
+
 data class OptionalModelState(
     val downloaded: Boolean = false,
     val downloading: Boolean = false,
     val progress: Float = 0f,
     val downloadedBytes: Long = 0L,
-    val error: String? = null
+    val error: String? = null,
+    val tier: ModelTier = ModelTier.BALANCED,
+    val downloadedTier: ModelTier? = null
 )
 
 object ModelCdn {
@@ -37,72 +56,120 @@ object ModelCdn {
     const val AI_ERASER_BASE_URL =
         "https://huggingface.co/latentdivergence/realvis51-inpaint-int8-onnx/resolve/" +
             "e88bf97b8ab87725d635a825768511539c5163c6/"
+    const val AI_ERASER_SMART_BASE_URL =
+        "https://huggingface.co/RanaLLC/Realistic_Vision_V5.1-inpainting-onnx-fp16/resolve/main/"
 }
 
 abstract class OptionalModelPack(
     val packKey: String,
     private val dirName: String,
     private val baseUrl: String,
-    val files: List<Pair<String, Long>>,
+    val tiers: Map<ModelTier, List<ModelFile>>,
     val displayName: String,
     val notificationId: Int
 ) {
-    val totalBytes: Long = files.sumOf { it.second }
     val uniqueWorkName: String get() = "mola-model-download-$packKey"
 
     @Volatile
     private var downloadActive = false
+
+    @Volatile
+    private var downloadGeneration = 0
     private val mutableState = MutableStateFlow(OptionalModelState())
     val state: StateFlow<OptionalModelState> = mutableState
+
+    fun filesFor(tier: ModelTier): List<ModelFile> = tiers[tier].orEmpty()
+
+    fun totalBytes(tier: ModelTier): Long = filesFor(tier).sumOf { it.size }
 
     fun modelDir(context: Context): File = File(context.filesDir, "models/$dirName")
 
     fun file(context: Context, path: String): File = File(modelDir(context), path)
 
-    fun isDownloaded(context: Context): Boolean =
-        files.all { (path, size) -> file(context, path).let { it.isFile && it.length() == size } }
-
-    fun presentBytes(context: Context): Long = files.sumOf { (path, size) ->
+    fun hasFile(context: Context, path: String): Boolean {
         val target = file(context, path)
+        if (!target.isFile) return false
+        val expected = tiers.values.flatten().firstOrNull { it.path == path }?.size
+        return expected == null || target.length() == expected
+    }
+
+    fun isTierDownloaded(context: Context, tier: ModelTier): Boolean =
+        filesFor(tier).all { file(context, it.path).let { f -> f.isFile && f.length() == it.size } }
+
+    fun downloadedTier(context: Context): ModelTier? =
+        listOf(ModelTier.SMART, ModelTier.BALANCED, ModelTier.LIGHT)
+            .firstOrNull { isTierDownloaded(context, it) }
+
+    fun isDownloaded(context: Context): Boolean = downloadedTier(context) != null
+
+    fun selectedTier(context: Context): ModelTier {
+        val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        val stored = prefs.getString("model_tier_$packKey", null)
+        if (stored != null) return ModelTier.fromKey(stored)
+        return downloadedTier(context) ?: ModelTier.BALANCED
+    }
+
+    fun setSelectedTier(context: Context, tier: ModelTier) {
+        context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+            .edit().putString("model_tier_$packKey", tier.key).apply()
+        refresh(context, tier)
+    }
+
+    fun presentBytes(context: Context, tier: ModelTier): Long = filesFor(tier).sumOf { modelFile ->
+        val target = file(context, modelFile.path)
         val part = File(target.parentFile, target.name + ".part")
         when {
-            target.isFile && target.length() == size -> size
-            part.isFile -> minOf(part.length(), size)
+            target.isFile && target.length() == modelFile.size -> modelFile.size
+            part.isFile -> minOf(part.length(), modelFile.size)
             else -> 0L
         }
     }
 
-    fun currentPercent(context: Context): Int {
-        val present = if (isDownloaded(context)) totalBytes else presentBytes(context)
-        return (present.toFloat() / totalBytes.toFloat() * 100).toInt().coerceIn(0, 100)
+    fun currentPercent(context: Context, tier: ModelTier): Int {
+        val total = totalBytes(tier)
+        if (total <= 0L) return 0
+        val present = if (isTierDownloaded(context, tier)) total else presentBytes(context, tier)
+        return (present.toFloat() / total.toFloat() * 100).toInt().coerceIn(0, 100)
     }
 
-    fun refresh(context: Context) {
+    fun refresh(context: Context, tier: ModelTier = selectedTier(context)) {
         if (downloadActive) return
-        val done = isDownloaded(context)
-        val present = if (done) totalBytes else presentBytes(context)
+        val done = isTierDownloaded(context, tier)
+        val total = totalBytes(tier)
+        val present = if (done) total else presentBytes(context, tier)
         mutableState.value = OptionalModelState(
             downloaded = done,
-            progress = if (done) 1f else present.toFloat() / totalBytes.toFloat(),
-            downloadedBytes = present
+            progress = if (done) 1f else if (total > 0L) present.toFloat() / total.toFloat() else 0f,
+            downloadedBytes = present,
+            tier = tier,
+            downloadedTier = downloadedTier(context)
         )
     }
 
-    fun startDownload(context: Context) {
+    fun startDownload(context: Context, tier: ModelTier = selectedTier(context)) {
         val appContext = context.applicationContext
-        if (isDownloaded(appContext)) {
-            refresh(appContext)
+        setSelectedTier(appContext, tier)
+        if (isTierDownloaded(appContext, tier)) {
+            refresh(appContext, tier)
             return
         }
-        val present = presentBytes(appContext)
+        val total = totalBytes(tier)
+        val present = presentBytes(appContext, tier)
         mutableState.value = OptionalModelState(
             downloaded = false,
             downloading = true,
-            progress = present.toFloat() / totalBytes.toFloat(),
-            downloadedBytes = present
+            progress = if (total > 0L) present.toFloat() / total.toFloat() else 0f,
+            downloadedBytes = present,
+            tier = tier,
+            downloadedTier = downloadedTier(appContext)
         )
         val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
-            .setInputData(workDataOf(ModelDownloadWorker.KEY_PACK to packKey))
+            .setInputData(
+                workDataOf(
+                    ModelDownloadWorker.KEY_PACK to packKey,
+                    ModelDownloadWorker.KEY_TIER to tier.key
+                )
+            )
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -112,7 +179,7 @@ abstract class OptionalModelPack(
             .build()
         WorkManager.getInstance(appContext).enqueueUniqueWork(
             uniqueWorkName,
-            ExistingWorkPolicy.KEEP,
+            ExistingWorkPolicy.REPLACE,
             request
         )
     }
@@ -123,53 +190,83 @@ abstract class OptionalModelPack(
         if (!downloadActive) refresh(appContext)
     }
 
-    suspend fun performDownload(context: Context, onProgress: (Int) -> Unit) {
+    fun deleteDownload(context: Context) {
+        val appContext = context.applicationContext
+        downloadGeneration++
+        WorkManager.getInstance(appContext).cancelUniqueWork(uniqueWorkName)
+        MolaNotifications.cancel(appContext, notificationId)
+        modelDir(appContext).deleteRecursively()
+        mutableState.value = OptionalModelState(tier = selectedTier(appContext))
+    }
+
+    suspend fun performDownload(context: Context, tier: ModelTier, onProgress: (Int) -> Unit) {
+        val generation = downloadGeneration
         downloadActive = true
-        val present = presentBytes(context)
+        val total = totalBytes(tier)
+        val present = presentBytes(context, tier)
         mutableState.value = OptionalModelState(
             downloaded = false,
             downloading = true,
-            progress = present.toFloat() / totalBytes.toFloat(),
-            downloadedBytes = present
+            progress = if (total > 0L) present.toFloat() / total.toFloat() else 0f,
+            downloadedBytes = present,
+            tier = tier,
+            downloadedTier = downloadedTier(context)
         )
-        onProgress(currentPercent(context))
+        onProgress(currentPercent(context, tier))
         try {
-            downloadAll(context, onProgress)
+            downloadAll(context, tier, generation, onProgress)
             mutableState.value = OptionalModelState(
                 downloaded = true,
                 progress = 1f,
-                downloadedBytes = totalBytes
+                downloadedBytes = total,
+                tier = tier,
+                downloadedTier = downloadedTier(context)
             )
         } finally {
             downloadActive = false
+            if (generation != downloadGeneration) {
+                modelDir(context).deleteRecursively()
+                mutableState.value = OptionalModelState(tier = selectedTier(context))
+            }
         }
     }
 
-    fun markDownloadFailed(context: Context, error: Throwable) {
-        val present = presentBytes(context)
+    fun markDownloadFailed(context: Context, tier: ModelTier, error: Throwable) {
+        val total = totalBytes(tier)
+        val present = presentBytes(context, tier)
         mutableState.value = OptionalModelState(
             downloaded = false,
-            progress = present.toFloat() / totalBytes.toFloat(),
+            progress = if (total > 0L) present.toFloat() / total.toFloat() else 0f,
             downloadedBytes = present,
-            error = error.message ?: "Download failed"
+            error = error.message ?: "Download failed",
+            tier = tier,
+            downloadedTier = downloadedTier(context)
         )
     }
 
-    private suspend fun downloadAll(context: Context, onProgress: (Int) -> Unit) {
+    private suspend fun downloadAll(
+        context: Context,
+        tier: ModelTier,
+        generation: Int,
+        onProgress: (Int) -> Unit
+    ) {
         var completedBytes = 0L
-        for ((path, size) in files) {
+        for (modelFile in filesFor(tier)) {
             currentCoroutineContext().ensureActive()
+            if (generation != downloadGeneration) throw CancellationException()
+            val path = modelFile.path
+            val size = modelFile.size
             val target = file(context, path)
             if (target.isFile && target.length() == size) {
                 completedBytes += size
-                publish(completedBytes, onProgress)
+                publish(context, tier, completedBytes, onProgress)
                 continue
             }
             target.parentFile?.mkdirs()
             val part = File(target.parentFile, target.name + ".part")
             if (part.isFile && part.length() > size) part.delete()
             var existing = if (part.isFile) part.length() else 0L
-            val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+            val connection = (URL(modelFile.url ?: (baseUrl + path)).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 30000
                 readTimeout = 60000
                 instanceFollowRedirects = true
@@ -189,14 +286,15 @@ abstract class OptionalModelPack(
                     FileOutputStream(part, existing > 0L).use { output ->
                         val buffer = ByteArray(256 * 1024)
                         var written = existing
-                        publish(completedBytes + written, onProgress)
+                        publish(context, tier, completedBytes + written, onProgress)
                         while (true) {
                             currentCoroutineContext().ensureActive()
+                            if (generation != downloadGeneration) throw CancellationException()
                             val read = input.read(buffer)
                             if (read < 0) break
                             output.write(buffer, 0, read)
                             written += read
-                            publish(completedBytes + written, onProgress)
+                            publish(context, tier, completedBytes + written, onProgress)
                         }
                         output.flush()
                     }
@@ -213,26 +311,55 @@ abstract class OptionalModelPack(
                 part.delete()
             }
             completedBytes += size
-            publish(completedBytes, onProgress)
+            publish(context, tier, completedBytes, onProgress)
         }
-        if (!isDownloaded(context)) {
+        if (!isTierDownloaded(context, tier)) {
             throw IllegalStateException("Model files are incomplete, tap Download to resume")
         }
     }
 
-    private fun publish(bytes: Long, onProgress: (Int) -> Unit) {
-        val clamped = bytes.coerceIn(0L, totalBytes)
-        val progress = clamped.toFloat() / totalBytes.toFloat()
+    private fun publish(context: Context, tier: ModelTier, bytes: Long, onProgress: (Int) -> Unit) {
+        val total = totalBytes(tier)
+        val clamped = bytes.coerceIn(0L, total)
+        val progress = if (total > 0L) clamped.toFloat() / total.toFloat() else 0f
         mutableState.value = OptionalModelState(
             downloaded = false,
             downloading = true,
             progress = progress,
-            downloadedBytes = clamped
+            downloadedBytes = clamped,
+            tier = tier,
+            downloadedTier = downloadedTier(context)
         )
         onProgress((progress * 100).toInt().coerceIn(0, 100))
     }
 }
 
+private val featureLightFiles = listOf(
+    ModelFile("yunet_face.onnx", 232589L),
+    ModelFile("efficientdet_lite0.tflite", 4563519L),
+    ModelFile("mobilenet_v3_embedder.tflite", 4117670L),
+    ModelFile("raft_small.onnx", 4296852L),
+    ModelFile("realesr_general_x4v3.tflite", 3549456L)
+)
+
+private val featureBalancedFiles = featureLightFiles + listOf(
+    ModelFile("sface_int8.onnx", 9896933L),
+    ModelFile("nima_aesthetic.tflite", 6448632L)
+)
+
+private val featureSmartFiles = listOf(
+    ModelFile("yunet_face.onnx", 232589L),
+    ModelFile("sface_fp32.onnx", 38696353L),
+    ModelFile("efficientdet_lite4.tflite", 20849543L),
+    ModelFile("mobileclip_vision.onnx", 45555784L),
+    ModelFile("mobileclip_prompts.bin", 20480L),
+    ModelFile("nima_aesthetic.tflite", 6448632L),
+    ModelFile("raft_large.onnx", 64119337L),
+    ModelFile("realesrgan_x4plus_fp16.onnx", 33754434L),
+    ModelFile("ppocr_det.onnx", 4826518L),
+    ModelFile("ppocr_latin_rec.onnx", 8042023L),
+    ModelFile("ppocr_latin_dict.txt", 2616L)
+)
 
 object FeatureModel : OptionalModelPack(
     packKey = "feature",
@@ -240,14 +367,52 @@ object FeatureModel : OptionalModelPack(
     baseUrl = ModelCdn.FEATURE_BASE_URL,
     displayName = "Mola Galery Feature",
     notificationId = MolaNotifications.FEATURE_DOWNLOAD_ID,
-    files = listOf(
-        "efficientdet_lite0.tflite" to 4563519L,
-        "mobilenet_v3_embedder.tflite" to 4117670L,
-        "nima_aesthetic.tflite" to 6448632L,
-        "raft_small.onnx" to 4296852L,
-        "realesr_general_x4v3.tflite" to 3549456L,
-        "sface_int8.onnx" to 9896933L,
-        "yunet_face.onnx" to 232589L
+    tiers = mapOf(
+        ModelTier.LIGHT to featureLightFiles,
+        ModelTier.BALANCED to featureBalancedFiles,
+        ModelTier.SMART to featureSmartFiles
+    )
+)
+
+private val eraserLightFiles = listOf(
+    ModelFile("migan_fp16.tflite", 16312640L, ModelCdn.FEATURE_BASE_URL + "migan_fp16.tflite")
+)
+
+private val eraserBalancedFiles = listOf(
+    ModelFile("text_encoder/model.onnx", 419223L),
+    ModelFile("text_encoder/model_int8.onnx.data", 123424512L),
+    ModelFile("tokenizer/merges.txt", 573514L),
+    ModelFile("tokenizer/vocab.json", 1109372L),
+    ModelFile("unet/model.onnx", 1890121L),
+    ModelFile("unet/model_int8.onnx.data", 860944640L),
+    ModelFile("vae_decoder/model.onnx", 198078197L),
+    ModelFile("vae_encoder/model.onnx", 136756675L)
+)
+
+private val eraserSmartFiles = listOf(
+    ModelFile(
+        "pintar/text_encoder/model.onnx", 246368629L,
+        ModelCdn.AI_ERASER_SMART_BASE_URL + "text_encoder/model.onnx"
+    ),
+    ModelFile(
+        "pintar/tokenizer/merges.txt", 524619L,
+        ModelCdn.AI_ERASER_SMART_BASE_URL + "tokenizer/merges.txt"
+    ),
+    ModelFile(
+        "pintar/tokenizer/vocab.json", 1059962L,
+        ModelCdn.AI_ERASER_SMART_BASE_URL + "tokenizer/vocab.json"
+    ),
+    ModelFile(
+        "pintar/unet/model.onnx", 1720173976L,
+        ModelCdn.AI_ERASER_SMART_BASE_URL + "unet/model.onnx"
+    ),
+    ModelFile(
+        "pintar/vae_decoder/model.onnx", 99093889L,
+        ModelCdn.AI_ERASER_SMART_BASE_URL + "vae_decoder/model.onnx"
+    ),
+    ModelFile(
+        "pintar/vae_encoder/model.onnx", 68430178L,
+        ModelCdn.AI_ERASER_SMART_BASE_URL + "vae_encoder/model.onnx"
     )
 )
 
@@ -257,15 +422,10 @@ object AiEraserModel : OptionalModelPack(
     baseUrl = ModelCdn.AI_ERASER_BASE_URL,
     displayName = "AI Eraser",
     notificationId = MolaNotifications.ERASER_DOWNLOAD_ID,
-    files = listOf(
-        "text_encoder/model.onnx" to 419223L,
-        "text_encoder/model_int8.onnx.data" to 123424512L,
-        "tokenizer/merges.txt" to 573514L,
-        "tokenizer/vocab.json" to 1109372L,
-        "unet/model.onnx" to 1890121L,
-        "unet/model_int8.onnx.data" to 860944640L,
-        "vae_decoder/model.onnx" to 198078197L,
-        "vae_encoder/model.onnx" to 136756675L
+    tiers = mapOf(
+        ModelTier.LIGHT to eraserLightFiles,
+        ModelTier.BALANCED to eraserBalancedFiles,
+        ModelTier.SMART to eraserSmartFiles
     )
 )
 
@@ -280,14 +440,17 @@ class ModelDownloadWorker(
             else -> null
         }
 
+    private val tier: ModelTier
+        get() = ModelTier.fromKey(inputData.getString(KEY_TIER))
+
     override suspend fun getForegroundInfo(): ForegroundInfo {
         val modelPack = pack ?: FeatureModel
         val notification = MolaNotifications.buildProgress(
             applicationContext,
             modelPack.notificationId,
-            "Downloading ${modelPack.displayName}",
+            "Downloading ${modelPack.displayName} ${tier.label}",
             "",
-            modelPack.currentPercent(applicationContext)
+            modelPack.currentPercent(applicationContext, tier)
         )
         return if (Build.VERSION.SDK_INT >= 29) {
             ForegroundInfo(
@@ -302,19 +465,20 @@ class ModelDownloadWorker(
 
     override suspend fun doWork(): Result {
         val modelPack = pack ?: return Result.failure()
+        val modelTier = tier
         MolaProgressService.registerCancel(modelPack.notificationId) {
             WorkManager.getInstance(applicationContext).cancelUniqueWork(modelPack.uniqueWorkName)
         }
         var lastPercent = -1
         try {
             runCatching { setForeground(getForegroundInfo()) }
-            modelPack.performDownload(applicationContext) { percent ->
+            modelPack.performDownload(applicationContext, modelTier) { percent ->
                 if (percent != lastPercent) {
                     lastPercent = percent
                     MolaNotifications.notifyProgress(
                         applicationContext,
                         modelPack.notificationId,
-                        "Downloading ${modelPack.displayName}",
+                        "Downloading ${modelPack.displayName} ${modelTier.label}",
                         "",
                         percent
                     )
@@ -323,20 +487,20 @@ class ModelDownloadWorker(
             MolaNotifications.showCompletion(
                 applicationContext,
                 modelPack.notificationId,
-                "${modelPack.displayName} downloaded",
+                "${modelPack.displayName} ${modelTier.label} downloaded",
                 "The model is ready to use on this device"
             )
             return Result.success()
         } catch (error: CancellationException) {
             MolaNotifications.cancel(applicationContext, modelPack.notificationId)
-            modelPack.refresh(applicationContext)
+            modelPack.refresh(applicationContext, modelTier)
             throw error
         } catch (error: Throwable) {
-            modelPack.markDownloadFailed(applicationContext, error)
+            modelPack.markDownloadFailed(applicationContext, modelTier, error)
             MolaNotifications.showCompletion(
                 applicationContext,
                 modelPack.notificationId,
-                "${modelPack.displayName} download paused",
+                "${modelPack.displayName} ${modelTier.label} download paused",
                 "Tap Download in Mola to resume where it stopped"
             )
             return Result.failure()
@@ -347,5 +511,6 @@ class ModelDownloadWorker(
 
     companion object {
         const val KEY_PACK = "pack"
+        const val KEY_TIER = "tier"
     }
 }

@@ -57,9 +57,26 @@ private fun squareBitmap(source: Bitmap, size: Int): Bitmap {
 }
 
 class PhotoEmbedder(context: Context) {
-    private val interpreter = tfliteInterpreter(context, "mobilenet_v3_embedder.tflite")
+    private val clip: MobileClip? =
+        if (FeatureModel.hasFile(context, "mobileclip_vision.onnx")) {
+            runCatching { MobileClip(context) }.getOrNull()
+        } else {
+            null
+        }
+    private val interpreter: Interpreter? = if (clip == null) {
+        tfliteInterpreter(context, "mobilenet_v3_embedder.tflite")
+    } else {
+        null
+    }
+
+    val hasClip: Boolean get() = clip != null
+
+    val clipScores: (FloatArray) -> Map<String, Float>?
+        get() = { embedding -> clip?.scores(embedding) }
 
     fun embed(source: Bitmap): FloatArray? {
+        clip?.let { return it.embed(source) }
+        val active = interpreter ?: return null
         val scaled = squareBitmap(source, 224)
         try {
             val pixels = IntArray(224 * 224)
@@ -73,7 +90,7 @@ class PhotoEmbedder(context: Context) {
             }
             input.rewind()
             val output = Array(1) { FloatArray(1024) }
-            interpreter.run(input, output)
+            active.run(input, output)
             val embedding = output[0]
             var norm = 0f
             for (value in embedding) norm += value * value
@@ -87,7 +104,8 @@ class PhotoEmbedder(context: Context) {
     }
 
     fun close() {
-        runCatching { interpreter.close() }
+        runCatching { interpreter?.close() }
+        clip?.close()
     }
 }
 
@@ -128,8 +146,9 @@ class NimaAesthetic(context: Context) {
 
 fun reduceEmbedding(embedding: FloatArray): FloatArray {
     val reduced = FloatArray(128)
+    val group = max(1, embedding.size / 128)
     for (i in embedding.indices) {
-        reduced[i / 8] += embedding[i]
+        reduced[min(127, i / group)] += embedding[i]
     }
     var norm = 0f
     for (value in reduced) norm += value * value
@@ -319,10 +338,12 @@ fun analyzeBitmap(
     faces: List<DetectedFace>,
     embedder: PhotoEmbedder?,
     nima: NimaAesthetic?,
-    precomputedScreenText: Pair<Float, Float>? = null
+    precomputedScreenText: Pair<Float, Float>? = null,
+    precomputedEmbedding: FloatArray? = null
 ): Pair<PhotoAnalysis, FloatArray?> {
     val aesthetic = nima?.let { runCatching { it.score(bitmap) }.getOrDefault(0f) } ?: 0f
-    val embedding = embedder?.let { runCatching { it.embed(bitmap) }.getOrNull() }
+    val embedding = precomputedEmbedding
+        ?: embedder?.let { runCatching { it.embed(bitmap) }.getOrNull() }
     val gray = grayPixels(bitmap, 128, 128)
     var laplacianSum = 0.0
     var laplacianSquare = 0.0

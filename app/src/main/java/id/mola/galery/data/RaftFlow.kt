@@ -11,9 +11,13 @@ import kotlin.math.abs
 class RaftFlow(context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
+    private val large: Boolean = FeatureModel.hasFile(context, "raft_large.onnx")
 
     init {
-        val model = FeatureModel.file(context, "raft_small.onnx").readBytes()
+        val model = FeatureModel.file(
+            context,
+            if (large) "raft_large.onnx" else "raft_small.onnx"
+        ).readBytes()
         val options = OrtSession.SessionOptions()
         options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         options.setIntraOpNumThreads(4)
@@ -22,15 +26,41 @@ class RaftFlow(context: Context) {
     }
 
     fun medianMotion(first: Bitmap, second: Bitmap): Pair<Float, Float> {
+        val inputFirst = if (large) Bitmap.createScaledBitmap(first, 480, 360, true) else first
+        val inputSecond = if (large) Bitmap.createScaledBitmap(second, 480, 360, true) else second
+        try {
+            return medianMotionInternal(inputFirst, inputSecond, first.width, first.height)
+        } finally {
+            if (inputFirst != first) inputFirst.recycle()
+            if (inputSecond != second) inputSecond.recycle()
+        }
+    }
+
+    private fun medianMotionInternal(
+        first: Bitmap,
+        second: Bitmap,
+        originalWidth: Int,
+        originalHeight: Int
+    ): Pair<Float, Float> {
         val width = first.width
         val height = first.height
         val shape = longArrayOf(1, 3, height.toLong(), width.toLong())
         val tensor1 = OnnxTensor.createTensor(environment, toBuffer(first), shape)
         val tensor2 = OnnxTensor.createTensor(environment, toBuffer(second), shape)
         try {
-            val result = session.run(mapOf("frame1" to tensor1, "frame2" to tensor2))
+            val inputs = if (large) {
+                mapOf("0" to tensor1, "1" to tensor2)
+            } else {
+                mapOf("frame1" to tensor1, "frame2" to tensor2)
+            }
+            val result = session.run(inputs)
             try {
-                val flow = (result[0] as OnnxTensor).floatBuffer
+                val flowTensor = if (large) {
+                    result.get("12006").get() as OnnxTensor
+                } else {
+                    result[0] as OnnxTensor
+                }
+                val flow = flowTensor.floatBuffer
                 val plane = width * height
                 val step = 8
                 val countX = (width + step - 1) / step
@@ -55,7 +85,9 @@ class RaftFlow(context: Context) {
                     y += step
                 }
                 if (count == 0) return 0f to 0f
-                return median(dxs, count) to median(dys, count)
+                val scaleX = originalWidth.toFloat() / width
+                val scaleY = originalHeight.toFloat() / height
+                return median(dxs, count) * scaleX to median(dys, count) * scaleY
             } finally {
                 result.close()
             }

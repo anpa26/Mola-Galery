@@ -147,6 +147,7 @@ import coil3.compose.AsyncImage
 import java.io.File
 import id.mola.galery.data.AiEraserModel
 import id.mola.galery.data.FeatureModel
+import id.mola.galery.data.ModelTier
 import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.deleteMediaDirectly
 import id.mola.galery.data.loadMedia
@@ -3976,6 +3977,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
     val context = LocalContext.current
     var resetConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
     var customOptions by remember { mutableStateOf(customFontOptions(context)) }
+    val settingsScope = rememberCoroutineScope()
     var importError by remember { mutableStateOf<String?>(null) }
     val fontOptions = AppFontOptions + customOptions
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -4070,6 +4072,33 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                                 Text(text = "Mola Galery 123", color = GrayColor, fontSize = 14.sp, fontFamily = option.family)
                             }
                             if (selected) CheckIcon(BlueColor, Modifier.size(20.dp))
+                            if (option.id.startsWith("custom:")) {
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Box(
+                                    modifier = Modifier.size(36.dp)
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                            resetConfirm = GlassConfirm(
+                                                title = "Delete Font?",
+                                                message = "Deletes \"${option.name}\" from this device. The font file you imported from is not touched.",
+                                                confirmLabel = "Delete",
+                                                destructive = true
+                                            ) {
+                                                settingsScope.launch {
+                                                    val deleted = withContext(Dispatchers.IO) { deleteCustomFont(context, option.id) }
+                                                    if (deleted) {
+                                                        if (AppTheme.fontId == option.id) {
+                                                            AppTheme.fontId = "system"
+                                                            context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
+                                                                .edit().putString("font_id", "system").apply()
+                                                        }
+                                                        customOptions = customFontOptions(context)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) { TrashIcon(Color(0xFFFF453A), Modifier.size(19.dp)) }
+                            }
                         }
                         if (index < fontOptions.lastIndex) {
                             Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
@@ -4133,13 +4162,13 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     OptionalModelRow(
                         pack = FeatureModel,
                         name = "Mola Galery Feature",
-                        sizeLabel = "33.1 MB"
+                        onConfirm = { resetConfirm = it }
                     )
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
                         pack = AiEraserModel,
                         name = "AI Eraser",
-                        sizeLabel = "1.32 GB"
+                        onConfirm = { resetConfirm = it }
                     )
                 }
                 Spacer(modifier = Modifier.height(14.dp))
@@ -4389,10 +4418,13 @@ fun WallpaperStepperRow(name: String, value: String, onDelta: (Int) -> Unit) {
 }
 
 @Composable
-fun OptionalModelRow(pack: OptionalModelPack, name: String, sizeLabel: String) {
+fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassConfirm) -> Unit) {
     val context = LocalContext.current
+    val rowScope = rememberCoroutineScope()
     val modelState by pack.state.collectAsState()
-    LaunchedEffect(pack) { pack.refresh(context) }
+    var tier by remember(pack) { mutableStateOf(pack.selectedTier(context)) }
+    LaunchedEffect(pack, tier) { pack.refresh(context, tier) }
+    val sizeLabel = formatModelSize(pack.totalBytes(tier))
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -4404,33 +4436,68 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, sizeLabel: String) {
                 Text(
                     text = when {
                         modelState.downloaded -> "$sizeLabel, downloaded"
-                        modelState.downloading ->
+                        modelState.downloading && modelState.tier == tier ->
                             "$sizeLabel, ${(modelState.progress * 100).toInt()}% downloaded"
-                        modelState.error != null -> "$sizeLabel, ${modelState.error}"
+                        modelState.error != null && modelState.tier == tier -> "$sizeLabel, ${modelState.error}"
+                        modelState.downloadedTier != null ->
+                            "$sizeLabel, ${modelState.downloadedTier?.label} downloaded"
                         else -> sizeLabel
                     },
                     color = GrayColor,
                     fontSize = 13.sp
                 )
             }
+            if (!modelState.downloading && modelState.progress > 0f && !modelState.downloaded && modelState.tier == tier) {
+                Box(
+                    modifier = Modifier.size(36.dp)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            onConfirm(
+                                GlassConfirm(
+                                    title = "Delete Model?",
+                                    message = "Deletes the partially downloaded $name ${tier.label} model from this device. You can download it again later.",
+                                    confirmLabel = "Delete",
+                                    destructive = true
+                                ) {
+                                    rowScope.launch {
+                                        withContext(Dispatchers.IO) { pack.deleteDownload(context) }
+                                        pack.refresh(context, tier)
+                                    }
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) { TrashIcon(Color(0xFFFF453A), Modifier.size(19.dp)) }
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             Box(
                 modifier = Modifier.height(36.dp)
                     .liquidGlass(
                         RoundedCornerShape(50),
-                        tintAlpha = if (modelState.downloaded) 0.18f else 0.55f,
+                        tintAlpha = 0.55f,
                         blurDp = 2f,
-                        tintColor = if (modelState.downloaded) Color(0xFF48484A) else BlueColor
+                        tintColor = if (modelState.downloaded) Color(0xFFD70015) else BlueColor
                     )
                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.35f), RoundedCornerShape(50))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = !modelState.downloaded
+                        indication = null
                     ) {
-                        if (modelState.downloading) {
-                            pack.cancelDownload(context)
-                        } else {
-                            pack.startDownload(context)
+                        when {
+                            modelState.downloaded -> onConfirm(
+                                GlassConfirm(
+                                    title = "Delete Model?",
+                                    message = "Deletes the $name model from this device and frees $sizeLabel. You can download it again later.",
+                                    confirmLabel = "Delete",
+                                    destructive = true
+                                ) {
+                                    rowScope.launch {
+                                        withContext(Dispatchers.IO) { pack.deleteDownload(context) }
+                                        pack.refresh(context, tier)
+                                    }
+                                }
+                            )
+                            modelState.downloading -> pack.cancelDownload(context)
+                            else -> pack.startDownload(context, tier)
                         }
                     }
                     .padding(horizontal = 16.dp),
@@ -4438,9 +4505,9 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, sizeLabel: String) {
             ) {
                 Text(
                     text = when {
-                        modelState.downloaded -> "Downloaded"
+                        modelState.downloaded -> "Delete"
                         modelState.downloading -> "Cancel"
-                        modelState.progress > 0f -> "Resume"
+                        modelState.progress > 0f && modelState.tier == tier -> "Resume"
                         else -> "Download"
                     },
                     color = Color.White,
@@ -4449,7 +4516,40 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, sizeLabel: String) {
                 )
             }
         }
-        if (modelState.downloading || modelState.progress > 0f) {
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(AppTheme.overlay.copy(alpha = 0.10f))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            ModelTier.entries.forEach { option ->
+                val selected = tier == option
+                Box(
+                    modifier = Modifier.weight(1f).height(32.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) AppTheme.card else Color.Transparent)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = !modelState.downloading
+                        ) {
+                            tier = option
+                            pack.setSelectedTier(context, option)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = option.label,
+                        color = if (selected) AppTheme.text else GrayColor,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+        if (modelState.downloading || (modelState.progress > 0f && modelState.tier == tier)) {
             Spacer(modifier = Modifier.height(12.dp))
             Box(
                 modifier = Modifier.fillMaxWidth().height(6.dp)
@@ -4464,6 +4564,17 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, sizeLabel: String) {
                 )
             }
         }
+    }
+}
+
+fun formatModelSize(bytes: Long): String {
+    val mb = bytes / 1_000_000.0
+    return if (mb >= 1000.0) {
+        String.format(java.util.Locale.US, "%.2f GB", mb / 1000.0)
+    } else if (mb >= 100.0) {
+        String.format(java.util.Locale.US, "%.0f MB", mb)
+    } else {
+        String.format(java.util.Locale.US, "%.1f MB", mb)
     }
 }
 
