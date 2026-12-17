@@ -528,7 +528,8 @@ fun PhotoEditor(
                 .glassSource(editorBackdrop)
         ) {
             AsyncImage(
-                model = item.uri,
+                model = coil3.request.ImageRequest.Builder(LocalContext.current)
+                    .data(item.uri).size(720).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1906,7 +1907,19 @@ private fun EditorVideoPreview(
         mutableStateOf(if (widthPx > 0 && heightPx > 0) widthPx.toFloat() / heightPx.toFloat() else 16f / 9f)
     }
     val player = remember(uri) {
-        androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
+        androidx.media3.exoplayer.ExoPlayer.Builder(context)
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(2000, 8000, 500, 1000)
+                    .setTargetBufferBytes(8 * 1024 * 1024)
+                    .build()
+            )
+            .setTrackSelector(
+                androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
+                    setParameters(buildUponParameters().setMaxVideoSize(1280, 720))
+                }
+            )
+            .build().apply {
             volume = 0f
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
             setVideoScalingMode(androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT)

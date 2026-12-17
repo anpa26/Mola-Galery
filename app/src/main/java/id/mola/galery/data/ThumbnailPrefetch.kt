@@ -26,7 +26,7 @@ suspend fun prefetchThumbnails(
     if (pending.isEmpty()) return
     if (alreadyPrefetched.size > 3000) alreadyPrefetched.clear()
     val imageLoader = SingletonImageLoader.get(context)
-    val gate = Semaphore(8)
+    val gate = Semaphore(4)
     coroutineScope {
         pending.map { item ->
             async(Dispatchers.IO) {

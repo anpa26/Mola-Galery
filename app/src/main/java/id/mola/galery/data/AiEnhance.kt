@@ -46,9 +46,12 @@ object AiEnhance {
         val enhanced = runModel(context, prepared, onProgress)
         val finalBitmap = if (outScale == 2) {
             Bitmap.createScaledBitmap(enhanced, enhanced.width / 2, enhanced.height / 2, true)
+                .also { if (it != enhanced && !enhanced.isRecycled) enhanced.recycle() }
         } else {
             enhanced
         }
+        if (prepared != source && !prepared.isRecycled) prepared.recycle()
+        if (!source.isRecycled) source.recycle()
         return finalBitmap
     }
 

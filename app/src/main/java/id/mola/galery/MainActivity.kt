@@ -39,6 +39,13 @@ import id.mola.galery.util.crashFile
 import id.mola.galery.util.installCrashHandler
 
 class MainActivity : ComponentActivity() {
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val startMs = android.os.SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
@@ -70,7 +77,7 @@ class MainActivity : ComponentActivity() {
         SingletonImageLoader.setUnsafe(
             ImageLoader.Builder(this)
                 .memoryCache {
-                    MemoryCache.Builder().maxSizePercent(this@MainActivity, 0.30).build()
+                    MemoryCache.Builder().maxSizePercent(this@MainActivity, 0.15).build()
                 }
                 .diskCache {
                     DiskCache.Builder()

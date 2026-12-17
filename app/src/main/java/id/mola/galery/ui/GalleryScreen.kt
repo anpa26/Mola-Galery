@@ -1937,6 +1937,27 @@ fun MolaScreen() {
                                 toggleHide(menuItem)
                                 contextItem = null
                             }
+                            if (!menuItem.video) {
+                                ContextMenuDivider()
+                                ContextMenuRow("Set as Wallpaper", false, { LibraryIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                    contextWallpaperOpen = !contextWallpaperOpen
+                                }
+                                if (contextWallpaperOpen) {
+                                    listOf("Home Screen" to false, "Lock Screen" to true).forEach { (label, lock) ->
+                                        ContextMenuDivider()
+                                        ContextMenuRow(label, false, { CheckIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                            contextWallpaperOpen = false
+                                            contextItem = null
+                                            val targetUri = menuItem.uri
+                                            refreshScope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    id.mola.galery.data.StaticWallpaper.set(context, targetUri, lock)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if (menuItem.video) {
                                 ContextMenuDivider()
                                 ContextMenuRow("Set Live Wallpaper", false, { PlayIcon(AppTheme.text, Modifier.size(20.dp)) }) {

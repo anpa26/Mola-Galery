@@ -132,6 +132,7 @@ object VideoStabilize {
                     retriever.getFramesAtIndex(frameIndex, 1).firstOrNull()
                 }.getOrNull() ?: continue
                 val scaled = Bitmap.createScaledBitmap(frame, analysisWidth, analysisHeight, true)
+                if (scaled != frame && !frame.isRecycled) frame.recycle()
                 val previous = previousBitmap
                 if (previous != null) {
                     var motion: Pair<Float, Float>? = null
@@ -157,11 +158,13 @@ object VideoStabilize {
                 }
                 sampleX[position] = sumX
                 sampleY[position] = sumY
+                previousBitmap?.let { if (it != scaled && !it.isRecycled) it.recycle() }
                 previousBitmap = scaled
                 onProgress((position + 1).toFloat() / sampleIndices.size)
             }
         } finally {
             raft?.close()
+            previousBitmap?.let { if (!it.isRecycled) it.recycle() }
         }
         val cumulativeX = FloatArray(frameCount)
         val cumulativeY = FloatArray(frameCount)
@@ -367,7 +370,7 @@ object VideoStabilize {
                 var index = 0
                 while (index < frameCount) {
                     currentCoroutineContext().ensureActive()
-                    val batch = min(15, frameCount - index)
+                    val batch = min(3, frameCount - index)
                     val frames = runCatching { retriever.getFramesAtIndex(index, batch) }
                         .getOrNull() ?: emptyList()
                     if (frames.isEmpty()) break
@@ -377,6 +380,7 @@ object VideoStabilize {
                         val correction = corrections[index]
                         val ptsNs = (index * 1_000_000_000.0 / fps).toLong()
                         renderer.draw(frame, correction.first, correction.second, ZOOM, ptsNs)
+                        if (!frame.isRecycled) frame.recycle()
                         drain(false)
                         index++
                         onProgress(index.toFloat() / frameCount * 0.92f)

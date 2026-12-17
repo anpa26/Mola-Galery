@@ -12,3 +12,4 @@ captures/
 .cxx/
 *.keystore
 *.jks
+FEATURES.txt

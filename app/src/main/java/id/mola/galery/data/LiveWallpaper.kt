@@ -13,6 +13,82 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import java.io.File
 
+object StaticWallpaper {
+    fun set(context: Context, uri: Uri, lockScreen: Boolean): Boolean {
+        return runCatching {
+            val manager = WallpaperManager.getInstance(context)
+            val targetWidth = manager.desiredMinimumWidth.coerceAtLeast(720)
+            val targetHeight = manager.desiredMinimumHeight.coerceAtLeast(1280)
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+            }
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= targetWidth &&
+                bounds.outHeight / (sample * 2) >= targetHeight
+            ) {
+                sample *= 2
+            }
+            val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            var bitmap = context.contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, options)
+            } ?: error("empty")
+            val orientation = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    androidx.exifinterface.media.ExifInterface(stream).getAttributeInt(
+                        androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                        androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL
+                    )
+                } ?: androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL
+            }.getOrDefault(androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL)
+            val matrix = android.graphics.Matrix()
+            when (orientation) {
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            }
+            if (!matrix.isIdentity) {
+                val rotated = android.graphics.Bitmap.createBitmap(
+                    bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
+                )
+                if (rotated != bitmap && !bitmap.isRecycled) bitmap.recycle()
+                bitmap = rotated
+            }
+            val scale = maxOf(
+                targetWidth.toFloat() / bitmap.width,
+                targetHeight.toFloat() / bitmap.height
+            )
+            val scaledWidth = (bitmap.width * scale).toInt().coerceAtLeast(targetWidth)
+            val scaledHeight = (bitmap.height * scale).toInt().coerceAtLeast(targetHeight)
+            val scaled = android.graphics.Bitmap.createScaledBitmap(bitmap, scaledWidth, scaledHeight, true)
+            if (scaled != bitmap && !bitmap.isRecycled) bitmap.recycle()
+            val cropped = android.graphics.Bitmap.createBitmap(
+                scaled,
+                ((scaledWidth - targetWidth) / 2).coerceAtLeast(0),
+                ((scaledHeight - targetHeight) / 2).coerceAtLeast(0),
+                targetWidth.coerceAtMost(scaledWidth),
+                targetHeight.coerceAtMost(scaledHeight)
+            )
+            if (cropped != scaled && !scaled.isRecycled) scaled.recycle()
+            val which = if (lockScreen && android.os.Build.VERSION.SDK_INT >= 24) {
+                WallpaperManager.FLAG_LOCK
+            } else {
+                WallpaperManager.FLAG_SYSTEM
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 24) {
+                manager.setBitmap(cropped, null, true, which)
+            } else {
+                @Suppress("DEPRECATION")
+                manager.setBitmap(cropped)
+            }
+            if (!cropped.isRecycled) cropped.recycle()
+            true
+        }.getOrDefault(false)
+    }
+}
+
 object LiveWallpaper {
     fun file(context: Context): File = File(File(context.filesDir, "wallpaper"), "video.mp4")
 
@@ -27,7 +103,7 @@ object LiveWallpaper {
             if (target.exists()) target.delete()
             check(temp.renameTo(target))
             context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-                .edit().putBoolean("wallpaper_loop", loop).apply()
+                .edit().putBoolean("wallpaper_loop", loop).commit()
             true
         }.getOrDefault(false)
     }
@@ -51,6 +127,25 @@ class LiveWallpaperService : WallpaperService() {
     inner class VideoEngine : Engine() {
         private var player: ExoPlayer? = null
         private var visible = false
+        private val prefsListener =
+            android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == "wallpaper_loop") applyLoopMode()
+            }
+
+        override fun onCreate(holder: SurfaceHolder) {
+            super.onCreate(holder)
+            getSharedPreferences("mola", Context.MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(prefsListener)
+        }
+
+        private fun currentLoop(): Boolean =
+            getSharedPreferences("mola", Context.MODE_PRIVATE)
+                .getBoolean("wallpaper_loop", true)
+
+        private fun applyLoopMode() {
+            val loop = currentLoop()
+            player?.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
@@ -68,8 +163,8 @@ class LiveWallpaperService : WallpaperService() {
                 if (player == null) {
                     startPlayer(surfaceHolder)
                 } else {
-                    val loop = getSharedPreferences("mola", Context.MODE_PRIVATE)
-                        .getBoolean("wallpaper_loop", true)
+                    applyLoopMode()
+                    val loop = currentLoop()
                     if (!loop && player?.playbackState == Player.STATE_ENDED) {
                         player?.seekTo(0)
                     }
@@ -86,6 +181,8 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
+            getSharedPreferences("mola", Context.MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(prefsListener)
             player?.release()
             player = null
             super.onDestroy()
@@ -94,8 +191,7 @@ class LiveWallpaperService : WallpaperService() {
         private fun startPlayer(holder: SurfaceHolder) {
             val videoFile = LiveWallpaper.file(this@LiveWallpaperService)
             if (!videoFile.isFile) return
-            val loop = getSharedPreferences("mola", Context.MODE_PRIVATE)
-                .getBoolean("wallpaper_loop", true)
+            val loop = currentLoop()
             player?.release()
             player = ExoPlayer.Builder(this@LiveWallpaperService).build().apply {
                 volume = 0f

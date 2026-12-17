@@ -1180,6 +1180,24 @@ fun MediaViewer(
                     }
                     if (!currentItem.video) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                        MenuRow("Set as Wallpaper", false, panah = true, icon = {
+                            LibraryIcon(Color.White, Modifier.size(19.dp))
+                        }) { wallpaperSubmenuOpen = !wallpaperSubmenuOpen }
+                        if (wallpaperSubmenuOpen) {
+                            listOf("Home Screen" to false, "Lock Screen" to true).forEach { (label, lock) ->
+                                MenuRow(label, false) {
+                                    wallpaperSubmenuOpen = false
+                                    ellipsisMenuOpen = false
+                                    val targetUri = currentItem.uri
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            id.mola.galery.data.StaticWallpaper.set(context, targetUri, lock)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Extract Text", false, icon = {
                             TextIcon(Color.White, Modifier.size(19.dp))
                         }) {
@@ -1307,12 +1325,13 @@ fun ZoomableImage(
     }
     val context = LocalContext.current
     var decoded by remember(item.uri) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(item.uri) {
+    LaunchedEffect(item.uri, isCurrent) {
+        if (!isCurrent) return@LaunchedEffect
         val bitmap = withContext(Dispatchers.IO) {
             runCatching {
                 val source = ImageDecoder.createSource(context.contentResolver, item.uri)
                 ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    val maxDimension = 2560
+                    val maxDimension = 2048
                     val width = info.size.width
                     val height = info.size.height
                     if (maxOf(width, height) > maxDimension) {
@@ -1328,6 +1347,12 @@ fun ZoomableImage(
             }.getOrNull()
         }
         if (bitmap != null) decoded = bitmap
+    }
+    DisposableEffect(item.uri) {
+        onDispose {
+            decoded?.let { if (!it.isRecycled) it.recycle() }
+            decoded = null
+        }
     }
     LaunchedEffect(decoded, isCurrent) {
         if (isCurrent) {
@@ -1538,7 +1563,8 @@ class VideoController(private val context: Context, private val uri: Uri, val pr
                 .setAllowAudioMixedMimeTypeAdaptiveness(true)
                 .build()
             val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15000, 50000, 1000, 2000)
+                .setBufferDurationsMs(5000, 15000, 1000, 2000)
+                .setTargetBufferBytes(16 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
             val player = ExoPlayer.Builder(context, renderers)
