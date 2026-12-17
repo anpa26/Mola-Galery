@@ -1217,9 +1217,11 @@ fun ZoomableImage(
 }
 
 class VideoController(private val context: Context, private val uri: Uri) {
+    private enum class State { IDLE, PREPARING, PREPARED, ERROR, RELEASED }
     private var player: MediaPlayer? = null
     private var surface: Surface? = null
     private var textureView: TextureView? = null
+    private var state = State.IDLE
     private var prepared = false
     var desiredPlaying: Boolean? = null
         private set
@@ -1230,13 +1232,18 @@ class VideoController(private val context: Context, private val uri: Uri) {
     val duration: Int get() = runCatching { player?.duration ?: 0 }.getOrDefault(0)
 
     fun attach(view: TextureView) {
-        if (textureView == view) return
+        if (textureView == view) {
+            if (view.isAvailable && player == null) scheduleCreate(view)
+            return
+        }
         textureView = view
+        if (state == State.RELEASED) state = State.IDLE
         view.isOpaque = false
         view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                surface = Surface(texture)
-                createPlayer()
+                if (textureView != view) return
+                if (surface == null) surface = Surface(texture)
+                scheduleCreate(view)
             }
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
                 applyTransform()
@@ -1250,19 +1257,30 @@ class VideoController(private val context: Context, private val uri: Uri) {
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
         }
         if (view.isAvailable) {
-            surface = Surface(view.surfaceTexture)
-            createPlayer()
+            if (surface == null) surface = Surface(view.surfaceTexture)
+            scheduleCreate(view)
+        }
+    }
+
+    private fun scheduleCreate(view: TextureView) {
+        view.post {
+            if (textureView == view) createPlayer()
         }
     }
 
     private fun createPlayer() {
-        if (player != null) return
+        if (player != null || state == State.PREPARING || state == State.PREPARED) return
         val currentSurface = surface ?: return
+        val created = MediaPlayer()
+        player = created
+        state = State.PREPARING
         prepared = false
-        player = MediaPlayer().apply {
-            setSurface(currentSurface)
-            setDataSource(context, uri)
-            setOnPreparedListener {
+        try {
+            created.setSurface(currentSurface)
+            created.setDataSource(context, uri)
+            created.setOnPreparedListener {
+                if (player != it) return@setOnPreparedListener
+                state = State.PREPARED
                 prepared = true
                 applyTransform()
                 onPrepared?.invoke(it)
@@ -1270,23 +1288,38 @@ class VideoController(private val context: Context, private val uri: Uri) {
                     runCatching { it.start() }
                 }
             }
-            setOnCompletionListener {
+            created.setOnCompletionListener {
                 if (!it.isLooping) desiredPlaying = false
             }
-            setOnInfoListener { _, what, _ ->
+            created.setOnErrorListener { mp, _, _ ->
+                if (player == mp) {
+                    state = State.ERROR
+                    prepared = false
+                    runCatching { mp.release() }
+                    player = null
+                    state = State.IDLE
+                }
+                true
+            }
+            created.setOnInfoListener { _, what, _ ->
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) onRendering?.invoke()
                 false
             }
-            setOnVideoSizeChangedListener { _, _, _ -> applyTransform() }
-            prepareAsync()
+            created.setOnVideoSizeChangedListener { _, _, _ -> applyTransform() }
+            created.prepareAsync()
+        } catch (e: Exception) {
+            if (player == created) player = null
+            state = State.IDLE
+            prepared = false
+            runCatching { created.release() }
         }
     }
 
     private fun applyTransform() {
         val view = textureView ?: return
         val current = player ?: return
-        val videoWidth = current.videoWidth
-        val videoHeight = current.videoHeight
+        val videoWidth = runCatching { current.videoWidth }.getOrDefault(0)
+        val videoHeight = runCatching { current.videoHeight }.getOrDefault(0)
         if (view.width == 0 || view.height == 0 || videoWidth == 0 || videoHeight == 0) return
         val viewAspect = view.width.toFloat() / view.height.toFloat()
         val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
@@ -1301,7 +1334,7 @@ class VideoController(private val context: Context, private val uri: Uri) {
 
     fun start() {
         desiredPlaying = true
-        if (prepared) runCatching {
+        if (prepared && state == State.PREPARED) runCatching {
             val current = player ?: return@runCatching
             if (current.duration > 0 && current.currentPosition >= current.duration - 500) current.seekTo(0)
             current.start()
@@ -1310,7 +1343,7 @@ class VideoController(private val context: Context, private val uri: Uri) {
 
     fun pause() {
         desiredPlaying = false
-        if (prepared) runCatching {
+        if (prepared && state == State.PREPARED) runCatching {
             val current = player ?: return@runCatching
             if (current.isPlaying) current.pause()
         }
@@ -1322,19 +1355,28 @@ class VideoController(private val context: Context, private val uri: Uri) {
     }
 
     fun seekTo(positionMs: Int) {
-        if (prepared) runCatching { player?.seekTo(positionMs) }
+        if (prepared && state == State.PREPARED) runCatching { player?.seekTo(positionMs) }
     }
 
     private fun releasePlayer() {
-        runCatching { player?.stop() }
-        runCatching { player?.release() }
+        val current = player
         player = null
         prepared = false
         desiredPlaying = null
+        state = State.IDLE
+        if (current != null) {
+            runCatching { current.setOnPreparedListener(null) }
+            runCatching { current.setOnErrorListener(null) }
+            runCatching { current.setOnCompletionListener(null) }
+            runCatching { current.setOnInfoListener(null) }
+            runCatching { current.setSurface(null) }
+            runCatching { current.release() }
+        }
     }
 
     fun release() {
         releasePlayer()
+        state = State.RELEASED
         surface?.release()
         surface = null
         textureView?.surfaceTextureListener = null
