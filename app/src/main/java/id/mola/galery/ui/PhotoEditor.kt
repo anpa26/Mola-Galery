@@ -26,6 +26,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -87,7 +90,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -501,7 +507,8 @@ fun PhotoEditor(
     var stabilizeQuality by remember { mutableStateOf(50f) }
     var stabilizedFile by remember(item.uri) { mutableStateOf<java.io.File?>(null) }
     var aiMode by remember(item.uri) { mutableIntStateOf(0) }
-    var brushSize by remember { mutableStateOf(35f) }
+    var brushSize by remember { mutableIntStateOf(35) }
+    var brushSizeText by remember { mutableStateOf("35") }
     var eraserPrompt by remember(item.uri) { mutableStateOf("") }
     var eraserStrokes by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var eraserRedo by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
@@ -1351,6 +1358,59 @@ fun PhotoEditor(
                                 }
                             }
                             Spacer(modifier = Modifier.weight(1f))
+                            if (aiMode == 1) {
+                                val focusManager = LocalFocusManager.current
+                                Box(
+                                    modifier = Modifier.width(52.dp).height(34.dp)
+                                        .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.18f, blurDp = 2f)
+                                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (brushSizeText.isEmpty()) {
+                                        Text(
+                                            brushSize.toString(),
+                                            color = Color(0xFF8E8E93), fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = brushSizeText,
+                                        onValueChange = { input ->
+                                            if (enhanceProgress == null) {
+                                                val digits = input.filter { it.isDigit() }.take(3)
+                                                if (digits.isEmpty()) {
+                                                    brushSizeText = ""
+                                                } else {
+                                                    val parsed = digits.toInt()
+                                                    brushSize = parsed.coerceIn(1, 100)
+                                                    brushSizeText = if (parsed > 100) "100" else digits
+                                                }
+                                            }
+                                        },
+                                        enabled = enhanceProgress == null,
+                                        singleLine = true,
+                                        textStyle = androidx.compose.ui.text.TextStyle(
+                                            color = Color.White, fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center
+                                        ),
+                                        cursorBrush = SolidColor(Color.White),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Number,
+                                            imeAction = ImeAction.Done
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onDone = { focusManager.clearFocus() }
+                                        ),
+                                        modifier = Modifier.fillMaxWidth().onFocusChanged { state ->
+                                            if (!state.isFocused) {
+                                                brushSizeText = brushSize.toString()
+                                            }
+                                        }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             val actionEnabled = enhanceProgress != null ||
                                 (aiMode == 0 && !item.video) ||
                                 (aiMode == 1)
@@ -1516,7 +1576,7 @@ fun PhotoEditor(
                                     if (eraserStrokes.isEmpty()) {
                                         "Paint over what to erase"
                                     } else {
-                                        "Brush ${brushSize.roundToInt()}"
+                                        "Brush $brushSize"
                                     },
                                     color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
                                 )
@@ -1586,9 +1646,6 @@ fun PhotoEditor(
                                     cursorBrush = SolidColor(Color.White),
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                            }
-                            Ruler(brushSize, {}, suffix = "", heightDp = 34) {
-                                if (enhanceProgress == null) brushSize = it.coerceIn(0f, 100f)
                             }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
