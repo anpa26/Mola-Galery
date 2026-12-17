@@ -484,7 +484,6 @@ fun PhotoEditor(
     var enhanceMessage by remember { mutableStateOf<String?>(null) }
     var enhanceJob by remember { mutableStateOf<Job?>(null) }
     var enhancedBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var enhanceSaved by remember(item.uri) { mutableStateOf(false) }
     var showBefore by remember(item.uri) { mutableStateOf(false) }
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
     var future by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
@@ -539,17 +538,29 @@ fun PhotoEditor(
             Spacer(modifier = Modifier.weight(1f))
             EditorPill(
                 if (saving) "Saving..." else "Done",
-                dim = !draft.hasEdits || saving
+                dim = (!draft.hasEdits && enhancedBitmap == null) || saving || enhanceProgress != null
             ) {
-                if (!saving) {
+                if (!saving && enhanceProgress == null) {
                     saving = true
                     val stateToSave = draft
+                    val bitmapToSave = enhancedBitmap
                     scope.launch {
-                        withContext(Dispatchers.IO) {
-                            runCatching { saveEditedCopy(context, item.uri, stateToSave) }
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching {
+                                if (bitmapToSave != null) {
+                                    AiEnhance.saveBitmap(context, bitmapToSave)
+                                } else {
+                                    saveEditedCopy(context, item.uri, stateToSave)
+                                }
+                            }.isSuccess
                         }
                         saving = false
-                        onDone(stateToSave)
+                        if (ok || bitmapToSave == null) {
+                            onDone(stateToSave)
+                        } else {
+                            tab = 4
+                            enhanceMessage = "Could not save enhanced photo."
+                        }
                     }
                 }
             }
@@ -773,7 +784,7 @@ fun PhotoEditor(
         }
 
         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-            Box(modifier = Modifier.fillMaxWidth().height(154.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(if (tab == 4) 134.dp else 154.dp)) {
                 when (tab) {
                     0 -> Column(modifier = Modifier.fillMaxWidth()) {
                         val tools = listOf(
@@ -1004,7 +1015,6 @@ fun PhotoEditor(
                                             enhanceJob?.cancel()
                                         } else {
                                             enhanceMessage = null
-                                            enhanceSaved = false
                                             enhanceProgress = 0f
                                             val progressFlow = MutableStateFlow(0f)
                                             enhanceJob = scope.launch {
@@ -1019,7 +1029,7 @@ fun PhotoEditor(
                                                     }
                                                     enhancedBitmap = result
                                                     showBefore = false
-                                                    enhanceMessage = "Hold the compare icon to see before."
+                                                    enhanceMessage = "Tap Done to save. Hold compare for before."
                                                 } catch (error: CancellationException) {
                                                     enhanceMessage = "Enhance cancelled."
                                                 } catch (error: Throwable) {
@@ -1046,19 +1056,19 @@ fun PhotoEditor(
                             }
                         }
                         Box(
-                            modifier = Modifier.fillMaxWidth().height(16.dp),
-                            contentAlignment = Alignment.Center
+                            modifier = Modifier.fillMaxWidth().height(20.dp).padding(top = 5.dp),
+                            contentAlignment = Alignment.BottomCenter
                         ) {
                             Text(
                                 "Denoise ${enhanceDenoise.roundToInt()}",
                                 color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
                             )
                         }
-                        Ruler(enhanceDenoise, {}, suffix = "") {
+                        Ruler(enhanceDenoise, {}, suffix = "", heightDp = 44) {
                             if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth().height(36.dp),
+                            modifier = Modifier.fillMaxWidth().height(24.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -1067,41 +1077,6 @@ fun PhotoEditor(
                                 color = Color(0xFFFF9F0A), fontSize = 12.sp, lineHeight = 14.sp,
                                 maxLines = 2, modifier = Modifier.weight(1f)
                             )
-                            if (enhancedBitmap != null && enhanceProgress == null) {
-                                Box(
-                                    modifier = Modifier.width(118.dp).height(36.dp)
-                                        .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
-                                        .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            enabled = !enhanceSaved && !saving
-                                        ) {
-                                            val bitmapToSave = enhancedBitmap ?: return@clickable
-                                            saving = true
-                                            scope.launch {
-                                                val ok = withContext(Dispatchers.IO) {
-                                                    runCatching {
-                                                        AiEnhance.saveBitmap(context, bitmapToSave)
-                                                    }.isSuccess
-                                                }
-                                                saving = false
-                                                enhanceSaved = ok
-                                                enhanceMessage = if (ok) {
-                                                    "Saved as a new copy in Pictures/Mola Galery."
-                                                } else {
-                                                    "Could not save enhanced photo."
-                                                }
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        if (enhanceSaved) "Saved" else "Save Copy",
-                                        color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
                         }
                     }
                     else -> Column(modifier = Modifier.fillMaxWidth()) {
@@ -1385,7 +1360,7 @@ private fun AxisButton(index: Int, selectedAxis: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Ruler(value: Float, onDragStart: () -> Unit, suffix: String = "°", onValueChange: (Float) -> Unit) {
+private fun Ruler(value: Float, onDragStart: () -> Unit, suffix: String = "°", heightDp: Int = 56, onValueChange: (Float) -> Unit) {
     var dragging by remember { mutableStateOf(false) }
     val currentValue by rememberUpdatedState(value)
     val currentOnDragStart by rememberUpdatedState(onDragStart)
@@ -1394,7 +1369,7 @@ private fun Ruler(value: Float, onDragStart: () -> Unit, suffix: String = "°", 
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .height(56.dp)
+            .height(heightDp.dp)
             .pointerInput(Unit) {
                 val pxPerDegree = 3.dp.toPx()
                 awaitPointerEventScope {
