@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.service.wallpaper.WallpaperService
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -24,6 +25,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
+import android.view.Display
 import android.os.Handler
 import android.os.HandlerThread
 import ai.onnxruntime.OnnxTensor
@@ -198,9 +201,9 @@ object LiveWallpaper {
 private data class WallpaperSettings(
     val mode: String,
     val intensity: Float,
-    val fps: Int,
     val gyro: Boolean,
     val spatial: Boolean,
+    val panorama: Boolean,
     val generation: Long
 )
 
@@ -211,10 +214,6 @@ class LiveWallpaperService : WallpaperService() {
         private var player: ExoPlayer? = null
         private var visible = true
         private var surfaceValid = false
-        private var lastDiagWrite = 0L
-        private var lastSensorEvent = 0L
-        private var lastFrame = 0L
-        private var sensorName = "none"
         private var surfaceWidth = 0
         private var surfaceHeight = 0
         private var settings = readSettings()
@@ -240,7 +239,6 @@ class LiveWallpaperService : WallpaperService() {
         private var depthMap: FloatArray? = null
         private var depthWidth = 0
         private var depthHeight = 0
-        private var spatialReady = false
         private var cameraX = 0f
         private var cameraY = 0f
         private var ortSession: OrtSession? = null
@@ -250,7 +248,7 @@ class LiveWallpaperService : WallpaperService() {
                 if (!active() || settings.mode != "photo") return
                 drawPhotoFrame()
                 if (needsFrames()) {
-                    handler?.postDelayed(this, (1000 / settings.fps.coerceIn(10, 60)).toLong())
+                    handler?.postDelayed(this, frameIntervalMs())
                 }
             }
         }
@@ -266,9 +264,9 @@ class LiveWallpaperService : WallpaperService() {
             return WallpaperSettings(
                 mode = prefs.getString("wallpaper_mode", "video") ?: "video",
                 intensity = prefs.getInt("wallpaper_intensity", 70).coerceIn(0, 100) / 100f,
-                fps = prefs.getInt("wallpaper_fps", 30).coerceIn(10, 60),
                 gyro = prefs.getBoolean("wallpaper_gyro", true),
                 spatial = prefs.getBoolean("wallpaper_spatial", true),
+                panorama = prefs.getBoolean("wallpaper_panorama", false),
                 generation = prefs.getLong("wallpaper_generation", 0L)
             )
         }
@@ -276,25 +274,33 @@ class LiveWallpaperService : WallpaperService() {
         private fun active(): Boolean = surfaceValid && (visible || isPreview)
 
         private fun needsFrames(): Boolean =
-            settings.gyro && settings.intensity > 0f
+            settings.intensity > 0f && (settings.gyro || settings.panorama)
 
-        private fun writeDiagnostics(force: Boolean = false) {
-            val now = System.currentTimeMillis()
-            if (!force && now - lastDiagWrite < 2000L) return
-            lastDiagWrite = now
-            getSharedPreferences("mola", Context.MODE_PRIVATE).edit()
-                .putString("diag_wallpaper_mode", settings.mode)
-                .putBoolean("diag_wallpaper_visible", visible)
-                .putBoolean("diag_wallpaper_preview", isPreview)
-                .putBoolean("diag_wallpaper_surface", surfaceValid)
-                .putString("diag_wallpaper_sensor", sensorName)
-                .putBoolean("diag_wallpaper_sensor_registered", sensorRegistered)
-                .putLong("diag_wallpaper_last_sensor", lastSensorEvent)
-                .putLong("diag_wallpaper_last_frame", lastFrame)
-                .putInt("diag_wallpaper_photos", LiveWallpaper.photoFiles(this@LiveWallpaperService).size)
-                .putBoolean("diag_wallpaper_bitmap", currentBitmap != null)
-                .putBoolean("diag_wallpaper_spatial", spatialReady)
-                .apply()
+        private fun displayRefreshRate(): Float {
+            val displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+            val modes = display?.supportedModes.orEmpty()
+            val matching = modes.filter {
+                surfaceWidth <= 0 || surfaceHeight <= 0 ||
+                    (it.physicalWidth == surfaceWidth && it.physicalHeight == surfaceHeight)
+            }
+            return (matching.maxOfOrNull { it.refreshRate }
+                ?: modes.maxOfOrNull { it.refreshRate }
+                ?: display?.refreshRate
+                ?: 60f).coerceIn(60f, 144f)
+        }
+
+        private fun frameIntervalMs(): Long =
+            (1000f / displayRefreshRate()).toLong().coerceAtLeast(1L)
+
+        private fun applySurfaceFrameRate(holder: SurfaceHolder) {
+            if (android.os.Build.VERSION.SDK_INT < 30) return
+            runCatching {
+                holder.surface.setFrameRate(
+                    displayRefreshRate(),
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                )
+            }
         }
 
         override fun onCreate(holder: SurfaceHolder) {
@@ -309,7 +315,6 @@ class LiveWallpaperService : WallpaperService() {
                 ?: sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
                 ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
                 ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            sensorName = (rotationSensor ?: gyroSensor)?.name ?: "none"
         }
 
         private fun currentLoop(): Boolean =
@@ -347,7 +352,7 @@ class LiveWallpaperService : WallpaperService() {
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             surfaceValid = true
-            writeDiagnostics(true)
+            applySurfaceFrameRate(holder)
             settings = readSettings()
             if (settings.generation != appliedGeneration) {
                 photoIndex = 0
@@ -360,6 +365,7 @@ class LiveWallpaperService : WallpaperService() {
             super.onSurfaceChanged(holder, format, width, height)
             surfaceWidth = width
             surfaceHeight = height
+            applySurfaceFrameRate(holder)
             if (settings.mode == "photo") {
                 ensureHandler()
                 handler?.post {
@@ -408,7 +414,6 @@ class LiveWallpaperService : WallpaperService() {
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
-            writeDiagnostics(true)
             settings = readSettings()
             if (visible && settings.generation != appliedGeneration) {
                 photoIndex = 0
@@ -435,7 +440,6 @@ class LiveWallpaperService : WallpaperService() {
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             surfaceValid = false
-            writeDiagnostics(true)
             player?.setVideoSurface(null)
             stopPhotoRendering()
             super.onSurfaceDestroyed(holder)
@@ -494,7 +498,7 @@ class LiveWallpaperService : WallpaperService() {
         private fun scheduleFrames() {
             handler?.removeCallbacks(frameRunnable)
             if (active() && settings.mode == "photo" && needsFrames()) {
-                handler?.postDelayed(frameRunnable, (1000 / settings.fps.coerceIn(10, 60)).toLong())
+                handler?.postDelayed(frameRunnable, frameIntervalMs())
             }
         }
 
@@ -522,9 +526,8 @@ class LiveWallpaperService : WallpaperService() {
                 gyroSensor
             ).distinctBy { it.type }
             for (sensor in candidates) {
-                if (sensorManager?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME) == true) {
+                if (sensorManager?.registerListener(this, sensor, 8000, 0, handler) == true) {
                     sensorRegistered = true
-                    sensorName = sensor.name
                     break
                 }
             }
@@ -532,18 +535,15 @@ class LiveWallpaperService : WallpaperService() {
             baseGravityX = null
             baseGravityY = null
             baseGravityZ = null
-            writeDiagnostics(true)
         }
 
         private fun unregisterSensor() {
             if (!sensorRegistered) return
             sensorManager?.unregisterListener(this)
             sensorRegistered = false
-            writeDiagnostics(true)
         }
 
         override fun onSensorChanged(event: SensorEvent) {
-            lastSensorEvent = System.currentTimeMillis()
             if (!active() || settings.mode != "photo" || !settings.gyro) return
             val gravity = when (event.sensor.type) {
                 Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER ->
@@ -564,13 +564,12 @@ class LiveWallpaperService : WallpaperService() {
                 }
                 val deltaX = gravity[0] - (baseGravityX ?: gravity[0])
                 val deltaZ = gravity[2] - (baseGravityZ ?: gravity[2])
-                val targetX = (-deltaX / 2.6f).coerceIn(-1f, 1f)
-                val targetY = (-deltaZ / 2.6f).coerceIn(-1f, 1f)
-                gyroX += (targetX - gyroX) * 0.16f
-                gyroY += (targetY - gyroY) * 0.16f
-                baseGravityX = (baseGravityX ?: gravity[0]) + deltaX * 0.0004f
-                baseGravityZ = (baseGravityZ ?: gravity[2]) + deltaZ * 0.0004f
-                writeDiagnostics()
+                val targetX = (-deltaX / 2.2f).coerceIn(-1f, 1f)
+                val targetY = (-deltaZ / 2.2f).coerceIn(-1f, 1f)
+                gyroX += (targetX - gyroX) * 0.45f
+                gyroY += (targetY - gyroY) * 0.45f
+                baseGravityX = (baseGravityX ?: gravity[0]) + deltaX * 0.00005f
+                baseGravityZ = (baseGravityZ ?: gravity[2]) + deltaZ * 0.00005f
                 return
             }
             if (lastGyroTime == 0L) {
@@ -579,9 +578,8 @@ class LiveWallpaperService : WallpaperService() {
             }
             val dt = ((event.timestamp - lastGyroTime) / 1_000_000_000f).coerceIn(0f, 0.1f)
             lastGyroTime = event.timestamp
-            gyroX = (gyroX * 0.98f - event.values[1] * dt * 1.6f).coerceIn(-1f, 1f)
-            gyroY = (gyroY * 0.98f - event.values[0] * dt * 1.6f).coerceIn(-1f, 1f)
-            writeDiagnostics()
+            gyroX = (gyroX * 0.995f - event.values[1] * dt * 2.4f).coerceIn(-1f, 1f)
+            gyroY = (gyroY * 0.995f - event.values[0] * dt * 2.4f).coerceIn(-1f, 1f)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -625,7 +623,7 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         private fun estimateDepth(bitmap: Bitmap): FloatArray? {
-            if (!settings.spatial) return null
+            if (!settings.spatial || settings.panorama) return null
             val model = FeatureModel.file(
                 this@LiveWallpaperService,
                 "depth_anything_v2_small_q8.onnx"
@@ -699,9 +697,7 @@ class LiveWallpaperService : WallpaperService() {
 
         private fun buildDepthMap(bitmap: Bitmap) {
             depthMap = null
-            spatialReady = false
             depthMap = estimateDepth(bitmap)
-            spatialReady = depthMap != null
         }
 
         private fun ensureCurrentBitmap(files: List<File>) {
@@ -714,14 +710,37 @@ class LiveWallpaperService : WallpaperService() {
         private fun updateCamera() {
             val targetX = (gyroX + swipeX * 0.55f + touchX * 0.45f).coerceIn(-1f, 1f)
             val targetY = (gyroY + swipeY * 0.45f + touchY * 0.45f).coerceIn(-1f, 1f)
-            cameraX += (targetX - cameraX) * 0.20f
-            cameraY += (targetY - cameraY) * 0.20f
+            cameraX += (targetX - cameraX) * 0.45f
+            cameraY += (targetY - cameraY) * 0.45f
+        }
+
+        private fun drawPanorama(canvas: Canvas, bitmap: Bitmap) {
+            val width = canvas.width.toFloat()
+            val height = canvas.height.toFloat()
+            val coverScale = maxOf(width / bitmap.width, height / bitmap.height)
+            val excessX = bitmap.width * coverScale - width
+            val zoom = if (excessX < width * 0.12f) 1.12f else 1f
+            val scale = coverScale * zoom
+            val drawnWidth = bitmap.width * scale
+            val drawnHeight = bitmap.height * scale
+            val maxOffsetX = maxOf(0f, (drawnWidth - width) / 2f)
+            val maxOffsetY = maxOf(0f, (drawnHeight - height) / 2f)
+            val range = 0.25f + settings.intensity * 0.75f
+            val left = (width - drawnWidth) / 2f - cameraX * range * maxOffsetX
+            val top = (height - drawnHeight) / 2f - cameraY * range * maxOffsetY * 0.5f
+            paint.alpha = 255
+            canvas.drawBitmap(
+                bitmap,
+                null,
+                RectF(left, top, left + drawnWidth, top + drawnHeight),
+                paint
+            )
         }
 
         private fun drawCover(canvas: Canvas, bitmap: Bitmap) {
             val width = canvas.width.toFloat()
             val height = canvas.height.toFloat()
-            val zoom = 1.16f + settings.intensity * 0.22f
+            val zoom = 1.04f + settings.intensity * 0.04f
             val scale = maxOf(width / bitmap.width, height / bitmap.height) * zoom
             val drawnWidth = bitmap.width * scale
             val drawnHeight = bitmap.height * scale
@@ -760,15 +779,20 @@ class LiveWallpaperService : WallpaperService() {
         private fun drawWarped(canvas: Canvas, bitmap: Bitmap) {
             val width = canvas.width.toFloat()
             val height = canvas.height.toFloat()
-            val zoom = 1.18f + settings.intensity * 0.24f
-            val scale = maxOf(width / bitmap.width, height / bitmap.height) * zoom
+            val strength = 0.35f + settings.intensity
+            val maxShiftX = width * 0.055f * strength
+            val maxShiftY = height * 0.042f * strength
+            val coverScale = maxOf(width / bitmap.width, height / bitmap.height)
+            val coverWidth = bitmap.width * coverScale
+            val coverHeight = bitmap.height * coverScale
+            val zoomX = (width + 0.62f * maxShiftX * 2f) / coverWidth
+            val zoomY = (height + 0.62f * maxShiftY * 2f) / coverHeight
+            val zoom = maxOf(zoomX, zoomY, 1f) + 0.005f
+            val scale = coverScale * zoom
             val drawnWidth = bitmap.width * scale
             val drawnHeight = bitmap.height * scale
             val left = (width - drawnWidth) / 2f
             val top = (height - drawnHeight) / 2f
-            val strength = 0.35f + settings.intensity
-            val maxShiftX = width * 0.055f * strength
-            val maxShiftY = height * 0.042f * strength
             val meshWidth = 56
             val meshHeight = 84
             val verts = FloatArray((meshWidth + 1) * (meshHeight + 1) * 2)
@@ -798,13 +822,12 @@ class LiveWallpaperService : WallpaperService() {
                 updateCamera()
                 val current = currentBitmap
                 if (current != null) {
-                    if (depthMap != null) drawWarped(canvas, current)
+                    if (settings.panorama) drawPanorama(canvas, current)
+                    else if (depthMap != null) drawWarped(canvas, current)
                     else drawCover(canvas, current)
                 }
             } finally {
                 runCatching { holder.unlockCanvasAndPost(canvas) }
-                lastFrame = System.currentTimeMillis()
-                writeDiagnostics()
             }
         }
 
@@ -814,7 +837,6 @@ class LiveWallpaperService : WallpaperService() {
             depthMap = null
             depthWidth = 0
             depthHeight = 0
-            spatialReady = false
         }
     }
 }
