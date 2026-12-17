@@ -469,13 +469,14 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .fillMaxHeight(0.28f)
+                        .fillMaxHeight(0.75f)
                         .liquidGlass(
                             sheetShape,
-                            useLens = false,
-                            tintAlpha = 0.68f,
-                            blurDp = 28f,
-                            brightness = -0.14f
+                            useLens = true,
+                            tintAlpha = 0.32f,
+                            blurDp = 4f,
+                            lensScale = 0.55f,
+                            brightness = -0.08f
                         )
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), sheetShape)
                         .clickable(
@@ -483,43 +484,32 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             indication = null
                         ) {}
                         .navigationBarsPadding()
-                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                        .padding(horizontal = 28.dp, vertical = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    Spacer(modifier = Modifier.height(28.dp))
                     Box(
                         modifier = Modifier
-                            .size(width = 40.dp, height = 5.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(AppTheme.overlay.copy(alpha = 0.35f))
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                            .size(92.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(Color.White),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                painter = painterResource(id.mola.galery.R.drawable.ic_launcher_foreground),
-                                contentDescription = "Mola Galery",
-                                modifier = Modifier.size(44.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.size(12.dp))
-                        Text(
-                            text = "Privacy for Your Photos",
-                            color = AppTheme.text,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
+                        Image(
+                            painter = painterResource(id.mola.galery.R.drawable.ic_launcher_foreground),
+                            contentDescription = "Mola Galery",
+                            modifier = Modifier.size(92.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(24.dp))
+                    Text(
+                        text = "Privacy for Your Photos",
+                        color = AppTheme.text,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
                     Text(
                         text = if (denied) {
                             "Access is still off. Tap Continue to try again, or open Settings to allow it there."
@@ -527,7 +517,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             "Your library stays on this device. Allow all photos and videos, or select only the items you want to show."
                         },
                         color = if (denied) Color(0xFFFF9F0A) else AppTheme.secondary,
-                        fontSize = 13.5.sp,
+                        fontSize = 16.sp,
                         fontWeight = if (denied) FontWeight.SemiBold else FontWeight.Normal,
                         textAlign = TextAlign.Center
                     )
