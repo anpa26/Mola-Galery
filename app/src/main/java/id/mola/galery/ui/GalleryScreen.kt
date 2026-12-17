@@ -259,7 +259,7 @@ fun MolaScreen() {
     var selectMenuOpen by remember { mutableStateOf(false) }
     val preferences = remember { context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE) }
     var collectionsCardSize by remember { mutableIntStateOf(preferences.getInt("collections_size", 1)) }
-    var fullHdr by remember { mutableStateOf(preferences.getBoolean("full_hdr", false)) }
+    var fullHdr by remember { mutableStateOf(preferences.getBoolean("hdr", true)) }
     var zoomToFill by remember { mutableStateOf(preferences.getBoolean("zoom_to_fill", true)) }
     var featuredContent by remember { mutableStateOf(preferences.getBoolean("featured_content", true)) }
     var autoplayMotion by remember { mutableStateOf(preferences.getBoolean("autoplay_motion", true)) }
@@ -497,7 +497,7 @@ fun MolaScreen() {
 
     LaunchedEffect(gridColumns) { preferences.edit().putInt("grid_columns", gridColumns).apply() }
     LaunchedEffect(collectionsCardSize) { preferences.edit().putInt("collections_size", collectionsCardSize).apply() }
-    LaunchedEffect(fullHdr) { preferences.edit().putBoolean("full_hdr", fullHdr).apply() }
+    LaunchedEffect(fullHdr) { preferences.edit().putBoolean("hdr", fullHdr).putBoolean("full_hdr", fullHdr).apply() }
     LaunchedEffect(zoomToFill) { preferences.edit().putBoolean("zoom_to_fill", zoomToFill).apply() }
     LaunchedEffect(featuredContent) { preferences.edit().putBoolean("featured_content", featuredContent).apply() }
     LaunchedEffect(autoplayMotion) { preferences.edit().putBoolean("autoplay_motion", autoplayMotion).apply() }

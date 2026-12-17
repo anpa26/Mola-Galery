@@ -162,9 +162,16 @@ fun MediaViewer(
     var currentHasGainmap by remember(currentItem.uri) { mutableStateOf(false) }
     var currentWideGamut by remember(currentItem.uri) { mutableStateOf(false) }
     DisposableEffect(fullHdr, currentItem.uri, currentHasGainmap, currentWideGamut) {
-        val window = (context as? android.app.Activity)?.window
+        var activityContext: android.content.Context? = context
+        while (activityContext is android.content.ContextWrapper &&
+            activityContext !is android.app.Activity
+        ) {
+            activityContext = activityContext.baseContext
+        }
+        val window = (activityContext as? android.app.Activity)?.window
         val hdrActive = fullHdr && !currentItem.video && currentHasGainmap &&
             Build.VERSION.SDK_INT >= 34
+        val brightnessActive = fullHdr && !currentItem.video
         if (window != null) {
             window.colorMode = when {
                 hdrActive -> android.content.pm.ActivityInfo.COLOR_MODE_HDR
@@ -173,7 +180,7 @@ fun MediaViewer(
                 else -> android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
             }
             val attributes = window.attributes
-            attributes.screenBrightness = if (hdrActive) 1f
+            attributes.screenBrightness = if (brightnessActive) 1f
                 else android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             window.attributes = attributes
         }
@@ -1273,7 +1280,7 @@ fun ZoomableImage(
                             (height * ratio).toInt().coerceAtLeast(1)
                         )
                     }
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.allocator = ImageDecoder.ALLOCATOR_DEFAULT
                     decoder.isMutableRequired = false
                 }
             }.getOrNull()
