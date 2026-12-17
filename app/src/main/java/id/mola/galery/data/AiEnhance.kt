@@ -18,7 +18,6 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import java.nio.ByteBuffer
-import java.nio.FloatBuffer
 import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -140,12 +139,14 @@ object AiEnhance {
         val session = createOrtSession(
             context, FeatureModel,
             FeatureModel.file(context, fileName).absolutePath,
-            threads = 6
+            threads = 6,
+            forcePlainCpu = true
         )
         try {
             val inputInfo = session.inputInfo.values.first().info as ai.onnxruntime.TensorInfo
             val fp16 = inputInfo.type == ai.onnxruntime.OnnxJavaType.FLOAT16
-            val tileSize = TILE
+            val fixedTile = inputInfo.shape.getOrNull(2)?.toInt() ?: 0
+            val tileSize = if (fixedTile > OVERLAP * 2) fixedTile else TILE
             val step = tileSize - OVERLAP * 2
             val tilesX = max(1, ceil(source.width.toFloat() / step).toInt())
             val tilesY = max(1, ceil(source.height.toFloat() / step).toInt())
@@ -184,13 +185,27 @@ object AiEnhance {
                             environment, buffer, shape, ai.onnxruntime.OnnxJavaType.FLOAT16
                         )
                     } else {
-                        OnnxTensor.createTensor(environment, FloatBuffer.wrap(values), shape)
+                        val buffer = ByteBuffer.allocateDirect(values.size * 4)
+                            .order(ByteOrder.nativeOrder())
+                        buffer.asFloatBuffer().put(values)
+                        buffer.rewind()
+                        OnnxTensor.createTensor(environment, buffer.asFloatBuffer(), shape)
                     }
                     try {
                         val result = session.run(mapOf(session.inputNames.first() to tensor))
                         try {
                             val outputTensor = result[0] as OnnxTensor
+                            val outShape = outputTensor.info.shape
                             val outTile = tileSize * SCALE
+                            if (outShape.size == 4 &&
+                                (outShape[1] != 3L || outShape[2] != outTile.toLong() ||
+                                    outShape[3] != outTile.toLong())
+                            ) {
+                                throw ai.onnxruntime.OrtException(
+                                    "Unexpected Enhance output shape " +
+                                        outShape.joinToString("x")
+                                )
+                            }
                             val outPlane = outTile * outTile
                             val output = FloatArray(3 * outPlane)
                             if (fp16) {

@@ -508,7 +508,6 @@ fun PhotoEditor(
     var stabilizedFile by remember(item.uri) { mutableStateOf<java.io.File?>(null) }
     var aiMode by remember(item.uri) { mutableIntStateOf(0) }
     var brushSize by remember { mutableIntStateOf(35) }
-    var brushSizeText by remember { mutableStateOf("35") }
     var eraserStrokes by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var eraserRedo by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var currentStrokePoints by remember(item.uri) { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
@@ -1357,59 +1356,6 @@ fun PhotoEditor(
                                 }
                             }
                             Spacer(modifier = Modifier.weight(1f))
-                            if (aiMode == 1) {
-                                val focusManager = LocalFocusManager.current
-                                Box(
-                                    modifier = Modifier.width(52.dp).height(34.dp)
-                                        .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.18f, blurDp = 2f)
-                                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
-                                        .padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (brushSizeText.isEmpty()) {
-                                        Text(
-                                            brushSize.toString(),
-                                            color = Color(0xFF8E8E93), fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = brushSizeText,
-                                        onValueChange = { input ->
-                                            if (enhanceProgress == null) {
-                                                val digits = input.filter { it.isDigit() }.take(3)
-                                                if (digits.isEmpty()) {
-                                                    brushSizeText = ""
-                                                } else {
-                                                    val parsed = digits.toInt()
-                                                    brushSize = parsed.coerceIn(1, 100)
-                                                    brushSizeText = if (parsed > 100) "100" else digits
-                                                }
-                                            }
-                                        },
-                                        enabled = enhanceProgress == null,
-                                        singleLine = true,
-                                        textStyle = androidx.compose.ui.text.TextStyle(
-                                            color = Color.White, fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center
-                                        ),
-                                        cursorBrush = SolidColor(Color.White),
-                                        keyboardOptions = KeyboardOptions(
-                                            keyboardType = KeyboardType.Number,
-                                            imeAction = ImeAction.Done
-                                        ),
-                                        keyboardActions = KeyboardActions(
-                                            onDone = { focusManager.clearFocus() }
-                                        ),
-                                        modifier = Modifier.fillMaxWidth().onFocusChanged { state ->
-                                            if (!state.isFocused) {
-                                                brushSizeText = brushSize.toString()
-                                            }
-                                        }
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                            }
                             val actionEnabled = enhanceProgress != null ||
                                 (aiMode == 0 && !item.video) ||
                                 (aiMode == 1)
@@ -1620,6 +1566,11 @@ fun PhotoEditor(
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
+                                }
+                            }
+                            Ruler(brushSize.toFloat(), {}, suffix = "", heightDp = 40) {
+                                if (enhanceProgress == null) {
+                                    brushSize = it.roundToInt().coerceIn(1, 100)
                                 }
                             }
                         }
