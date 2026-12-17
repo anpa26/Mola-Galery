@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -54,6 +55,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -93,6 +95,7 @@ import id.mola.galery.model.MediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -492,6 +495,13 @@ fun PhotoEditor(
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
     var future by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
 
+    LaunchedEffect(enhanceMessage) {
+        if (enhanceMessage != null) {
+            delay(3500)
+            enhanceMessage = null
+        }
+    }
+
     fun pushHistory() {
         history = (history + draft).takeLast(40)
         future = emptyList()
@@ -539,7 +549,26 @@ fun PhotoEditor(
             verticalAlignment = Alignment.CenterVertically
         ) {
             EditorPill("Cancel", dim = false) { onCancel() }
-            Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                enhanceMessage?.let { message ->
+                    Box(
+                        modifier = Modifier.widthIn(max = 230.dp)
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            message,
+                            color = Color.White, fontSize = 12.sp, lineHeight = 14.sp,
+                            textAlign = TextAlign.Center, maxLines = 2
+                        )
+                    }
+                }
+            }
             EditorPill(
                 if (saving) "Saving..." else "Done",
                 dim = (!draft.hasEdits && enhancedBitmap == null && stabilizedFile == null) || saving || enhanceProgress != null
@@ -1076,16 +1105,7 @@ fun PhotoEditor(
                         Ruler(stabilizeStrength, {}, suffix = "", heightDp = 40) {
                             if (enhanceProgress == null) stabilizeStrength = it.coerceIn(0f, 100f)
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                enhanceMessage ?: "",
-                                color = Color(0xFFC7C7CC), fontSize = 11.5.sp, lineHeight = 14.sp,
-                                maxLines = 1, modifier = Modifier.weight(1f)
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(14.dp))
                     } else Column(
                         modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp)
                     ) {
@@ -1186,17 +1206,7 @@ fun PhotoEditor(
                         Ruler(enhanceDenoise, {}, suffix = "", heightDp = 40) {
                             if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                enhanceMessage ?: "",
-                                color = Color(0xFFC7C7CC), fontSize = 11.5.sp, lineHeight = 14.sp,
-                                maxLines = 1, modifier = Modifier.weight(1f)
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(14.dp))
                     }
                     else -> Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
