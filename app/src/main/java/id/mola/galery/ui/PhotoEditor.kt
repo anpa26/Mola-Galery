@@ -75,8 +75,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import id.mola.galery.data.AiEnhance
 import id.mola.galery.model.MediaItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -463,6 +467,12 @@ fun PhotoEditor(
     var adjustTool by remember(item.uri) { mutableIntStateOf(0) }
     var moreOpen by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var enhanceOpen by remember { mutableStateOf(false) }
+    var enhanceScale by remember { mutableIntStateOf(2) }
+    var enhanceDenoise by remember { mutableStateOf(50f) }
+    var enhanceProgress by remember { mutableStateOf<Float?>(null) }
+    var enhanceMessage by remember { mutableStateOf<String?>(null) }
+    var enhanceJob by remember { mutableStateOf<Job?>(null) }
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
     var future by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
 
@@ -984,6 +994,12 @@ fun PhotoEditor(
                     moreOpen = false
                 }
                 EditorMenuDivider()
+                EditorMenuRow("AI Enhance", !item.video && enhanceProgress == null) {
+                    moreOpen = false
+                    enhanceMessage = null
+                    enhanceOpen = true
+                }
+                EditorMenuDivider()
                 EditorMenuRow(
                     if (draft.lockRatio) "Unlock Aspect Ratio" else "Lock Aspect Ratio",
                     true,
@@ -991,6 +1007,159 @@ fun PhotoEditor(
                 ) {
                     draft = draft.copy(lockRatio = !draft.lockRatio)
                     moreOpen = false
+                }
+            }
+        }
+    }
+    if (enhanceOpen) {
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (enhanceProgress == null) enhanceOpen = false
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 28.dp).fillMaxWidth()
+                    .liquidGlass(RoundedCornerShape(24.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
+                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .padding(20.dp)
+            ) {
+                Text("AI Enhance", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Real-ESRGAN runs on this device and saves a new copy.",
+                    color = Color(0xFFC7C7CC), fontSize = 13.sp, lineHeight = 16.sp
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf(2, 4).forEach { scale ->
+                        val selected = enhanceScale == scale
+                        Box(
+                            modifier = Modifier.weight(1f).height(42.dp)
+                                .then(
+                                    if (selected) Modifier.clip(RoundedCornerShape(50)).background(Color.White)
+                                    else Modifier.liquidGlass(RoundedCornerShape(50))
+                                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    enabled = enhanceProgress == null
+                                ) { enhanceScale = scale },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "${scale}x",
+                                color = if (selected) Color.Black else Color.White,
+                                fontSize = 15.sp, fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Denoise", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    Text("${enhanceDenoise.roundToInt()}", color = Color(0xFFC7C7CC), fontSize = 14.sp)
+                }
+                Ruler(enhanceDenoise, {}, suffix = "") {
+                    if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
+                }
+                enhanceProgress?.let { progress ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.18f))
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF409CFF))
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "Enhancing ${(progress * 100).roundToInt()}%",
+                        color = Color(0xFFC7C7CC), fontSize = 13.sp
+                    )
+                }
+                enhanceMessage?.let { message ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(message, color = Color(0xFFFF9F0A), fontSize = 13.sp, lineHeight = 16.sp)
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier.weight(1f).height(44.dp)
+                            .liquidGlass(RoundedCornerShape(50))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (enhanceProgress != null) {
+                                    enhanceJob?.cancel()
+                                } else {
+                                    enhanceOpen = false
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (enhanceProgress != null) "Cancel" else "Close",
+                            color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Box(
+                        modifier = Modifier.weight(1f).height(44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (enhanceProgress == null) Color(0xFF0A84FF)
+                                else Color(0xFF0A84FF).copy(alpha = 0.4f)
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                enabled = enhanceProgress == null
+                            ) {
+                                enhanceMessage = null
+                                enhanceProgress = 0f
+                                val progressFlow = MutableStateFlow(0f)
+                                enhanceJob = scope.launch {
+                                    val watcher = launch {
+                                        progressFlow.collect { enhanceProgress = it }
+                                    }
+                                    try {
+                                        withContext(Dispatchers.Default) {
+                                            AiEnhance.enhance(
+                                                context, item.uri, enhanceScale, enhanceDenoise
+                                            ) { value -> progressFlow.value = value }
+                                        }
+                                        enhanceMessage = "Saved as a new copy in Pictures/Mola Galery."
+                                    } catch (error: CancellationException) {
+                                        enhanceMessage = "Enhance cancelled."
+                                    } catch (error: Throwable) {
+                                        enhanceMessage = "AI Enhance failed: ${error.message ?: "unknown error"}"
+                                    } finally {
+                                        watcher.cancel()
+                                        enhanceProgress = null
+                                        enhanceJob = null
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Enhance", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
