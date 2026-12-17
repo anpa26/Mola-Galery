@@ -937,7 +937,7 @@ fun MolaScreen() {
                                             }
                                         }
                                     }.fillMaxSize(),
-                                    contentPadding = PaddingValues(top = if (searchMode) 178.dp else 120.dp, bottom = 128.dp),
+                                    contentPadding = PaddingValues(top = if (searchMode) 176.dp else 118.dp, bottom = 128.dp),
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
@@ -1267,7 +1267,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 120.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 118.dp)
                         .liquidGlass(RoundedCornerShape(50))
                         .padding(3.dp)
                 ) {
@@ -1291,7 +1291,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
-                        .padding(top = if (searchMode) 190.dp else 132.dp, bottom = 140.dp, end = 3.dp)
+                        .padding(top = if (searchMode) 188.dp else 130.dp, bottom = 140.dp, end = 3.dp)
                 )
             }
             if (selectMenuOpen) {
