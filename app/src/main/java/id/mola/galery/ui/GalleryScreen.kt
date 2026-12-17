@@ -527,6 +527,9 @@ fun MolaScreen() {
         if (MolaCodeSession.unlocked) action()
         else codePrompt = title to action
     }
+    fun requireMolaCodeFresh(title: String, action: () -> Unit) {
+        codePrompt = title to action
+    }
     fun toggleHide(item: MediaItem) {
         val currentlyHidden = item.vaultId != null || item.uri in hiddenUris || isMolaHideName(item.name)
         if (!currentlyHidden && MolaCode.encryptionEnabled(context) && !MolaCodeSession.unlocked) {
@@ -715,10 +718,15 @@ fun MolaScreen() {
             if (vaultLoaded != vaultHiddenItems) vaultHiddenItems = vaultLoaded
         }
     }
+    var wasVaultAreaOpen by remember { mutableStateOf(false) }
     LaunchedEffect(showHidden, showTrash) {
-        if (!showHidden && !showTrash) {
+        if (showHidden || showTrash) {
+            wasVaultAreaOpen = true
+        } else if (wasVaultAreaOpen) {
+            wasVaultAreaOpen = false
             vaultHiddenItems = emptyList()
             vaultTrashItems = emptyList()
+            MolaCodeSession.lock()
             withContext(Dispatchers.IO) { MolaVault.clearDecryptedCache(context) }
         }
     }
@@ -1402,10 +1410,9 @@ fun MolaScreen() {
                                                     MolaVault.hasEncryptedEntries(context)
                                                 else -> false
                                             }
-                                            if (needsCode && !MolaCodeSession.unlocked) {
-                                                requireMolaCode(
-                                                    "Mola Code",
-                                                    "Enter your Mola Code to open " + utilityName + "."
+                                            if (needsCode) {
+                                                requireMolaCodeFresh(
+                                                    "Mola Code"
                                                 ) {
                                                     when (utilityName) {
                                                         "Hidden" -> { showHidden = true; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
