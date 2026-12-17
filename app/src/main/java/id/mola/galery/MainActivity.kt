@@ -6,11 +6,14 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import id.mola.galery.ui.AppTheme
 import androidx.compose.ui.Modifier
@@ -19,6 +22,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.em
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.video.VideoFrameDecoder
@@ -38,6 +43,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Log.d("MolaStartup", "onCreate start")
         installCrashHandler(this)
+        val initialCrashText = runCatching {
+            val file = crashFile(this)
+            val text = file.takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
+            if (file.exists()) file.delete()
+            text
+        }.getOrNull()
         val prefs = getSharedPreferences("mola", MODE_PRIVATE)
         AppTheme.mode = prefs.getInt("theme_mode", 1)
         SingletonImageLoader.setUnsafe(
@@ -66,7 +77,26 @@ class MainActivity : ComponentActivity() {
                     navigationBarStyle = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
                 )
             }
+            val baseTypography = Typography()
+            fun tight(style: TextStyle) = style.copy(lineHeight = 1.2.em)
             MaterialTheme(
+                typography = Typography(
+                    displayLarge = tight(baseTypography.displayLarge),
+                    displayMedium = tight(baseTypography.displayMedium),
+                    displaySmall = tight(baseTypography.displaySmall),
+                    headlineLarge = tight(baseTypography.headlineLarge),
+                    headlineMedium = tight(baseTypography.headlineMedium),
+                    headlineSmall = tight(baseTypography.headlineSmall),
+                    titleLarge = tight(baseTypography.titleLarge),
+                    titleMedium = tight(baseTypography.titleMedium),
+                    titleSmall = tight(baseTypography.titleSmall),
+                    bodyLarge = tight(baseTypography.bodyLarge),
+                    bodyMedium = tight(baseTypography.bodyMedium),
+                    bodySmall = tight(baseTypography.bodySmall),
+                    labelLarge = tight(baseTypography.labelLarge),
+                    labelMedium = tight(baseTypography.labelMedium),
+                    labelSmall = tight(baseTypography.labelSmall)
+                ),
                 colorScheme = if (dark) darkColorScheme(
                     primary = Color(0xFFE53935),
                     background = Color.Black,
@@ -81,14 +111,11 @@ class MainActivity : ComponentActivity() {
                     onSurface = Color(0xFF111114)
                 )
             ) {
+                CompositionLocalProvider(
+                    LocalTextStyle provides LocalTextStyle.current.copy(lineHeight = 1.2.em)
+                ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = AppTheme.bg) {
-                    var crashText by remember {
-                        mutableStateOf(
-                            crashFile(this@MainActivity)
-                                .takeIf { it.exists() }
-                                ?.readText()
-                        )
-                    }
+                    var crashText by remember { mutableStateOf(initialCrashText) }
                     val currentCrash = crashText
                     if (currentCrash != null) {
                         CrashScreen(crashText = currentCrash) {
@@ -105,6 +132,7 @@ class MainActivity : ComponentActivity() {
                         }
                         MolaScreen()
                     }
+                }
                 }
             }
         }

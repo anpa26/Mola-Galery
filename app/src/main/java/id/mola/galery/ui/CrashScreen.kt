@@ -1,5 +1,6 @@
 package id.mola.galery.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun CrashScreen(crashText: String, onClose: () -> Unit) {
     val clipboard = LocalClipboardManager.current
+    BackHandler(onBack = onClose)
     Column(
         modifier = Modifier
             .fillMaxSize()

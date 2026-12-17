@@ -268,7 +268,7 @@ fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "A liquid glass photo gallery for Android. Browse, organize, edit, and relive your photos and videos, all on this device.",
+                        text = "A liquid glass photo gallery for Android. Browse,\norganize, edit, and relive your photos\nand videos, all on this device.",
                         color = AppTheme.secondary,
                         fontSize = 14.sp,
                         textAlign = TextAlign.Center
