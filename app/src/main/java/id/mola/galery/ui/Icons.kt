@@ -826,3 +826,32 @@ fun AdjustToolIcon(index: Int, color: Color, modifier: Modifier = Modifier) {
         }
     }
 }
+
+@Composable
+fun SparklesIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        fun sparkle(cx: Float, cy: Float, r: Float) {
+            drawPath(Path().apply {
+                moveTo(cx, cy - r)
+                quadraticBezierTo(cx, cy, cx + r, cy)
+                quadraticBezierTo(cx, cy, cx, cy + r)
+                quadraticBezierTo(cx, cy, cx - r, cy)
+                quadraticBezierTo(cx, cy, cx, cy - r)
+                close()
+            }, color)
+        }
+        sparkle(size.width * 0.42f, size.height * 0.48f, size.minDimension * 0.34f)
+        sparkle(size.width * 0.78f, size.height * 0.24f, size.minDimension * 0.16f)
+        sparkle(size.width * 0.76f, size.height * 0.78f, size.minDimension * 0.13f)
+    }
+}
+
+@Composable
+fun CompareIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = 1.8.dp.toPx()
+        drawRoundRect(color, Offset(size.width * 0.1f, size.height * 0.14f), Size(size.width * 0.8f, size.height * 0.72f), CornerRadius(3.dp.toPx(), 3.dp.toPx()), style = Stroke(width = strokeWidth))
+        drawRect(color, Offset(size.width * 0.1f, size.height * 0.14f), Size(size.width * 0.4f, size.height * 0.72f))
+        drawLine(color, Offset(size.width * 0.5f, size.height * 0.14f), Offset(size.width * 0.5f, size.height * 0.86f), strokeWidth)
+    }
+}

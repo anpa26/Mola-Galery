@@ -44,6 +44,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Log.d("MolaStartup", "onCreate start")
         installCrashHandler(this)
+        runCatching {
+            val display = if (android.os.Build.VERSION.SDK_INT >= 30) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+            val modes = display?.supportedModes.orEmpty()
+            val current = display?.mode
+            val best = modes.filter {
+                current == null || (it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight)
+            }.maxByOrNull { it.refreshRate } ?: modes.maxByOrNull { it.refreshRate }
+            if (best != null) {
+                val attributes = window.attributes
+                attributes.preferredDisplayModeId = best.modeId
+                attributes.preferredRefreshRate = best.refreshRate
+                window.attributes = attributes
+            }
+        }
         val initialCrashText = runCatching {
             val file = crashFile(this)
             val text = file.takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }

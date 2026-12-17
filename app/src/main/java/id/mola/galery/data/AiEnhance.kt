@@ -40,7 +40,7 @@ object AiEnhance {
         outScale: Int,
         denoise: Float,
         onProgress: (Float) -> Unit
-    ): Uri {
+    ): Bitmap {
         val source = decodeCapped(context, uri, outScale)
         val prepared = denoiseBlend(source, denoise.coerceIn(0f, 100f) / 100f)
         val enhanced = runModel(context, prepared, onProgress)
@@ -49,7 +49,7 @@ object AiEnhance {
         } else {
             enhanced
         }
-        return saveCopy(context, finalBitmap)
+        return finalBitmap
     }
 
     private fun decodeCapped(context: Context, uri: Uri, outScale: Int): Bitmap {
@@ -229,7 +229,7 @@ object AiEnhance {
         }
     }
 
-    private fun saveCopy(context: Context, bitmap: Bitmap): Uri {
+    fun saveBitmap(context: Context, bitmap: Bitmap): Uri {
         val name = "Enhance_" +
             SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
         val values = ContentValues().apply {

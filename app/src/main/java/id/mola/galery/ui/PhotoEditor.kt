@@ -13,6 +13,13 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -20,6 +27,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +74,9 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -467,12 +478,14 @@ fun PhotoEditor(
     var adjustTool by remember(item.uri) { mutableIntStateOf(0) }
     var moreOpen by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    var enhanceOpen by remember { mutableStateOf(false) }
     var enhanceScale by remember { mutableIntStateOf(2) }
     var enhanceDenoise by remember { mutableStateOf(50f) }
     var enhanceProgress by remember { mutableStateOf<Float?>(null) }
     var enhanceMessage by remember { mutableStateOf<String?>(null) }
     var enhanceJob by remember { mutableStateOf<Job?>(null) }
+    var enhancedBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var enhanceSaved by remember(item.uri) { mutableStateOf(false) }
+    var showBefore by remember(item.uri) { mutableStateOf(false) }
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
     var future by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
 
@@ -636,14 +649,26 @@ fun PhotoEditor(
                             val previewFilter = ColorFilter.colorMatrix(ColorMatrix(editColorMatrix(draft)))
                             val blurRadius = (draft.bokeh / 100f * 18f).dp +
                                 if (draft.sharpness < 0f) (-draft.sharpness / 100f * 6f).dp else 0.dp
-                            AsyncImage(
-                                model = item.uri,
-                                contentDescription = item.name,
-                                contentScale = ContentScale.Crop,
-                                colorFilter = previewFilter,
-                                modifier = Modifier.fillMaxSize()
-                                    .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
-                            )
+                            val enhanced = enhancedBitmap
+                            if (enhanced != null && !showBefore) {
+                                Image(
+                                    bitmap = enhanced.asImageBitmap(),
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = previewFilter,
+                                    modifier = Modifier.fillMaxSize()
+                                        .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = item.uri,
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = previewFilter,
+                                    modifier = Modifier.fillMaxSize()
+                                        .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
+                                )
+                            }
                             if (draft.bokeh > 0f) {
                                 AsyncImage(
                                     model = item.uri,
@@ -680,6 +705,43 @@ fun PhotoEditor(
                                     )
                                 )
                             }
+                        }
+                    }
+                    enhanceProgress?.let { progress ->
+                        LiquidFillLoading(progress, Modifier.fillMaxSize())
+                    }
+                    if (enhancedBitmap != null && enhanceProgress == null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(12.dp)
+                                .size(44.dp)
+                                .liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f)
+                                .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            showBefore = true
+                                            tryAwaitRelease()
+                                            showBefore = false
+                                        }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CompareIcon(Color.White, Modifier.size(22.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                if (showBefore) "Before" else "After",
+                                color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                     CropHandle(Alignment.TopStart, -2, -2, true, true, frameWidthPx, frameHeightPx, draft, draft.lockRatio, ::pushHistory) {
@@ -894,6 +956,146 @@ fun PhotoEditor(
                             }
                         }
                     }
+                    4 -> Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Enhance", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            listOf(2, 4).forEach { scale ->
+                                val selected = enhanceScale == scale
+                                Box(
+                                    modifier = Modifier.height(34.dp)
+                                        .then(
+                                            if (selected) Modifier.clip(RoundedCornerShape(50)).background(Color.White)
+                                            else Modifier.liquidGlass(RoundedCornerShape(50))
+                                                .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                        )
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = enhanceProgress == null
+                                        ) { enhanceScale = scale }
+                                        .padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "${scale}x",
+                                        color = if (selected) Color.Black else Color.White,
+                                        fontSize = 14.sp, fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            Text(
+                                "Denoise ${enhanceDenoise.roundToInt()}",
+                                color = Color(0xFFC7C7CC), fontSize = 13.sp
+                            )
+                        }
+                        Ruler(enhanceDenoise, {}, suffix = "") {
+                            if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
+                        }
+                        enhanceMessage?.let { message ->
+                            Text(message, color = Color(0xFFFF9F0A), fontSize = 12.sp, maxLines = 1)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (enhanceProgress != null) {
+                                Box(
+                                    modifier = Modifier.weight(1f).height(42.dp)
+                                        .liquidGlass(RoundedCornerShape(50))
+                                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { enhanceJob?.cancel() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("Cancel", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier.weight(1f).height(42.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color(0xFF0A84FF))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = !item.video
+                                        ) {
+                                            enhanceMessage = null
+                                            enhanceSaved = false
+                                            enhanceProgress = 0f
+                                            val progressFlow = MutableStateFlow(0f)
+                                            enhanceJob = scope.launch {
+                                                val watcher = launch {
+                                                    progressFlow.collect { enhanceProgress = it }
+                                                }
+                                                try {
+                                                    val result = withContext(Dispatchers.Default) {
+                                                        AiEnhance.enhance(
+                                                            context, item.uri, enhanceScale, enhanceDenoise
+                                                        ) { value -> progressFlow.value = value }
+                                                    }
+                                                    enhancedBitmap = result
+                                                    showBefore = false
+                                                    enhanceMessage = "Hold the compare icon to see before."
+                                                } catch (error: CancellationException) {
+                                                    enhanceMessage = "Enhance cancelled."
+                                                } catch (error: Throwable) {
+                                                    enhanceMessage = "AI Enhance failed: ${error.message ?: "unknown error"}"
+                                                } finally {
+                                                    watcher.cancel()
+                                                    enhanceProgress = null
+                                                    enhanceJob = null
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (enhancedBitmap == null) "Enhance" else "Enhance Again",
+                                        color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                if (enhancedBitmap != null) {
+                                    Box(
+                                        modifier = Modifier.weight(1f).height(42.dp)
+                                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
+                                            .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                enabled = !enhanceSaved && !saving
+                                            ) {
+                                                val bitmapToSave = enhancedBitmap ?: return@clickable
+                                                saving = true
+                                                scope.launch {
+                                                    val ok = withContext(Dispatchers.IO) {
+                                                        runCatching {
+                                                            AiEnhance.saveBitmap(context, bitmapToSave)
+                                                        }.isSuccess
+                                                    }
+                                                    saving = false
+                                                    enhanceSaved = ok
+                                                    enhanceMessage = if (ok) {
+                                                        "Saved as a new copy in Pictures/Mola Galery."
+                                                    } else {
+                                                        "Could not save enhanced photo."
+                                                    }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            if (enhanceSaved) "Saved" else "Save Copy",
+                                            color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     else -> Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp),
@@ -924,14 +1126,15 @@ fun PhotoEditor(
                 horizontalArrangement = Arrangement.Center
             ) {
                 LiquidBottomTabs(
-                    selectedTabIndex = { tab.coerceAtMost(2) },
-                    onTabSelected = { tab = it },
-                    tabsCount = 3,
-                    modifier = Modifier.width(264.dp)
+                    selectedTabIndex = { if (tab == 3) 2 else if (tab == 4) 3 else tab },
+                    onTabSelected = { tab = if (it == 3) 4 else it },
+                    tabsCount = 4,
+                    modifier = Modifier.width(344.dp)
                 ) {
                     EditorTab("Adjust", tab == 0, { DialIcon(it, Modifier.size(20.dp)) }) { tab = 0 }
                     EditorTab("Filters", tab == 1, { FilterCirclesIcon(it, Modifier.size(20.dp)) }) { tab = 1 }
                     EditorTab("Crop", tab == 2 || tab == 3, { CropIcon(it, Modifier.size(20.dp)) }) { tab = 2 }
+                    EditorTab("AI", tab == 4, { SparklesIcon(it, Modifier.size(20.dp)) }) { tab = 4 }
                 }
             }
         }
@@ -994,12 +1197,6 @@ fun PhotoEditor(
                     moreOpen = false
                 }
                 EditorMenuDivider()
-                EditorMenuRow("AI Enhance", !item.video && enhanceProgress == null) {
-                    moreOpen = false
-                    enhanceMessage = null
-                    enhanceOpen = true
-                }
-                EditorMenuDivider()
                 EditorMenuRow(
                     if (draft.lockRatio) "Unlock Aspect Ratio" else "Lock Aspect Ratio",
                     true,
@@ -1011,159 +1208,92 @@ fun PhotoEditor(
             }
         }
     }
-    if (enhanceOpen) {
-        Box(
-            modifier = Modifier.fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.45f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    if (enhanceProgress == null) enhanceOpen = false
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 28.dp).fillMaxWidth()
-                    .liquidGlass(RoundedCornerShape(24.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
-                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
-                    .padding(20.dp)
-            ) {
-                Text("AI Enhance", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    "Real-ESRGAN runs on this device and saves a new copy.",
-                    color = Color(0xFFC7C7CC), fontSize = 13.sp, lineHeight = 16.sp
+        }
+    }
+}
+
+@Composable
+private fun LiquidFillLoading(progress: Float, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "liquidFill")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (Math.PI * 2).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "liquidPhase"
+    )
+    val animatedProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(350),
+        label = "liquidProgress"
+    )
+    Box(modifier = modifier) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val fillTop = size.height * (1f - animatedProgress)
+            val amplitude = 10.dp.toPx()
+            val wavelength = size.width * 0.55f
+            val path = Path().apply {
+                moveTo(0f, size.height)
+                lineTo(0f, fillTop)
+                var x = 0f
+                while (x <= size.width) {
+                    val y = fillTop + sin((x / wavelength) * Math.PI * 2 + phase).toFloat() * amplitude
+                    lineTo(x, y)
+                    x += 6.dp.toPx()
+                }
+                lineTo(size.width, size.height)
+                close()
+            }
+            drawPath(
+                path,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF4CC3FF).copy(alpha = 0.55f),
+                        Color(0xFF0A84FF).copy(alpha = 0.72f)
+                    ),
+                    startY = fillTop,
+                    endY = size.height
                 )
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf(2, 4).forEach { scale ->
-                        val selected = enhanceScale == scale
-                        Box(
-                            modifier = Modifier.weight(1f).height(42.dp)
-                                .then(
-                                    if (selected) Modifier.clip(RoundedCornerShape(50)).background(Color.White)
-                                    else Modifier.liquidGlass(RoundedCornerShape(50))
-                                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
-                                )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    enabled = enhanceProgress == null
-                                ) { enhanceScale = scale },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "${scale}x",
-                                color = if (selected) Color.Black else Color.White,
-                                fontSize = 15.sp, fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
+            )
+            val wavePath = Path().apply {
+                var x = 0f
+                while (x <= size.width) {
+                    val y = fillTop + sin((x / wavelength) * Math.PI * 2 + phase).toFloat() * amplitude
+                    if (x == 0f) moveTo(x, y) else lineTo(x, y)
+                    x += 6.dp.toPx()
                 }
-                Spacer(modifier = Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Denoise", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                    Text("${enhanceDenoise.roundToInt()}", color = Color(0xFFC7C7CC), fontSize = 14.sp)
-                }
-                Ruler(enhanceDenoise, {}, suffix = "") {
-                    if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
-                }
-                enhanceProgress?.let { progress ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(6.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.18f))
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(6.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFF409CFF))
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        "Enhancing ${(progress * 100).roundToInt()}%",
-                        color = Color(0xFFC7C7CC), fontSize = 13.sp
+            }
+            drawPath(
+                wavePath,
+                color = Color.White.copy(alpha = 0.75f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
+            )
+            for (i in 0 until 14) {
+                val bubblePhase = (phase / (Math.PI * 2).toFloat() + i * 0.137f) % 1f
+                val bx = size.width * ((i * 0.173f + 0.06f) % 0.92f)
+                val by = size.height - bubblePhase * (size.height - fillTop).coerceAtLeast(0f)
+                if (by > fillTop + 8.dp.toPx()) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.35f),
+                        radius = (2f + (i % 4)).dp.toPx(),
+                        center = Offset(bx, by)
                     )
-                }
-                enhanceMessage?.let { message ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(message, color = Color(0xFFFF9F0A), fontSize = 13.sp, lineHeight = 16.sp)
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        modifier = Modifier.weight(1f).height(44.dp)
-                            .liquidGlass(RoundedCornerShape(50))
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (enhanceProgress != null) {
-                                    enhanceJob?.cancel()
-                                } else {
-                                    enhanceOpen = false
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            if (enhanceProgress != null) "Cancel" else "Close",
-                            color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium
-                        )
-                    }
-                    Box(
-                        modifier = Modifier.weight(1f).height(44.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(
-                                if (enhanceProgress == null) Color(0xFF0A84FF)
-                                else Color(0xFF0A84FF).copy(alpha = 0.4f)
-                            )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                enabled = enhanceProgress == null
-                            ) {
-                                enhanceMessage = null
-                                enhanceProgress = 0f
-                                val progressFlow = MutableStateFlow(0f)
-                                enhanceJob = scope.launch {
-                                    val watcher = launch {
-                                        progressFlow.collect { enhanceProgress = it }
-                                    }
-                                    try {
-                                        withContext(Dispatchers.Default) {
-                                            AiEnhance.enhance(
-                                                context, item.uri, enhanceScale, enhanceDenoise
-                                            ) { value -> progressFlow.value = value }
-                                        }
-                                        enhanceMessage = "Saved as a new copy in Pictures/Mola Galery."
-                                    } catch (error: CancellationException) {
-                                        enhanceMessage = "Enhance cancelled."
-                                    } catch (error: Throwable) {
-                                        enhanceMessage = "AI Enhance failed: ${error.message ?: "unknown error"}"
-                                    } finally {
-                                        watcher.cancel()
-                                        enhanceProgress = null
-                                        enhanceJob = null
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("Enhance", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    }
                 }
             }
         }
-    }
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
+                .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                .padding(horizontal = 14.dp, vertical = 7.dp)
+        ) {
+            Text(
+                "Enhancing ${(progress * 100).roundToInt()}%",
+                color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }
