@@ -957,7 +957,7 @@ fun PhotoEditor(
                         }
                     }
                     4 -> Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 6.dp)
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 2.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Enhance", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -988,41 +988,21 @@ fun PhotoEditor(
                                 Spacer(modifier = Modifier.width(8.dp))
                             }
                             Spacer(modifier = Modifier.weight(1f))
-                            Text(
-                                "Denoise ${enhanceDenoise.roundToInt()}",
-                                color = Color(0xFFC7C7CC), fontSize = 13.sp
-                            )
-                        }
-                        Ruler(enhanceDenoise, {}, suffix = "") {
-                            if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
-                        }
-                        enhanceMessage?.let { message ->
-                            Text(message, color = Color(0xFFFF9F0A), fontSize = 12.sp, maxLines = 1)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (enhanceProgress != null) {
-                                Box(
-                                    modifier = Modifier.weight(1f).height(42.dp)
-                                        .liquidGlass(RoundedCornerShape(50))
-                                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) { enhanceJob?.cancel() },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("Cancel", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier.weight(1f).height(42.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color(0xFF0A84FF))
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            enabled = !item.video
-                                        ) {
+                            Box(
+                                modifier = Modifier.height(34.dp)
+                                    .liquidGlass(
+                                        RoundedCornerShape(50), tintAlpha = 0.55f, blurDp = 2f,
+                                        tintColor = if (enhanceProgress != null) Color(0xFF48484A) else Color(0xFF0A84FF)
+                                    )
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        enabled = enhanceProgress != null || !item.video
+                                    ) {
+                                        if (enhanceProgress != null) {
+                                            enhanceJob?.cancel()
+                                        } else {
                                             enhanceMessage = null
                                             enhanceSaved = false
                                             enhanceProgress = 0f
@@ -1050,48 +1030,76 @@ fun PhotoEditor(
                                                     enhanceJob = null
                                                 }
                                             }
+                                        }
+                                    }
+                                    .padding(horizontal = 15.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    when {
+                                        enhanceProgress != null -> "Cancel"
+                                        enhancedBitmap == null -> "Enhance"
+                                        else -> "Again"
+                                    },
+                                    color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Denoise ${enhanceDenoise.roundToInt()}",
+                                color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
+                            )
+                        }
+                        Ruler(enhanceDenoise, {}, suffix = "") {
+                            if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(36.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                enhanceMessage ?: "",
+                                color = Color(0xFFFF9F0A), fontSize = 12.sp, lineHeight = 14.sp,
+                                maxLines = 2, modifier = Modifier.weight(1f)
+                            )
+                            if (enhancedBitmap != null && enhanceProgress == null) {
+                                Box(
+                                    modifier = Modifier.width(118.dp).height(36.dp)
+                                        .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
+                                        .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = !enhanceSaved && !saving
+                                        ) {
+                                            val bitmapToSave = enhancedBitmap ?: return@clickable
+                                            saving = true
+                                            scope.launch {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        AiEnhance.saveBitmap(context, bitmapToSave)
+                                                    }.isSuccess
+                                                }
+                                                saving = false
+                                                enhanceSaved = ok
+                                                enhanceMessage = if (ok) {
+                                                    "Saved as a new copy in Pictures/Mola Galery."
+                                                } else {
+                                                    "Could not save enhanced photo."
+                                                }
+                                            }
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        if (enhancedBitmap == null) "Enhance" else "Enhance Again",
-                                        color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                                        if (enhanceSaved) "Saved" else "Save Copy",
+                                        color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold
                                     )
-                                }
-                                if (enhancedBitmap != null) {
-                                    Box(
-                                        modifier = Modifier.weight(1f).height(42.dp)
-                                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
-                                            .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
-                                            .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null,
-                                                enabled = !enhanceSaved && !saving
-                                            ) {
-                                                val bitmapToSave = enhancedBitmap ?: return@clickable
-                                                saving = true
-                                                scope.launch {
-                                                    val ok = withContext(Dispatchers.IO) {
-                                                        runCatching {
-                                                            AiEnhance.saveBitmap(context, bitmapToSave)
-                                                        }.isSuccess
-                                                    }
-                                                    saving = false
-                                                    enhanceSaved = ok
-                                                    enhanceMessage = if (ok) {
-                                                        "Saved as a new copy in Pictures/Mola Galery."
-                                                    } else {
-                                                        "Could not save enhanced photo."
-                                                    }
-                                                }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            if (enhanceSaved) "Saved" else "Save Copy",
-                                            color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
                                 }
                             }
                         }
