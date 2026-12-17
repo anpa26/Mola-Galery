@@ -984,7 +984,7 @@ fun PhotoEditor(
                         }
                     }
                     4 -> Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp)
+                        modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Enhance", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -1084,14 +1084,14 @@ fun PhotoEditor(
                             if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth().height(24.dp),
+                            modifier = Modifier.fillMaxWidth().height(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
                                 enhanceMessage ?: "",
                                 color = Color(0xFFFF9F0A), fontSize = 12.sp, lineHeight = 14.sp,
-                                maxLines = 2, modifier = Modifier.weight(1f)
+                                maxLines = 1, modifier = Modifier.weight(1f)
                             )
                         }
                     }
