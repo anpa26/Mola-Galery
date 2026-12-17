@@ -345,7 +345,7 @@ fun MediaViewer(
             val item = items[page]
             key(item.uri) {
                 when {
-                    item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress, { videoView = it }) { if (videoView == it) videoView = null }
+                    item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress && kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f, { videoView = it }) { if (videoView == it) videoView = null }
                     item.video -> AsyncImage(
                         model = item.uri,
                         contentDescription = item.name,
@@ -1220,6 +1220,7 @@ class VideoController(private val context: Context, private val uri: Uri) {
     private enum class State { IDLE, PREPARING, PREPARED, ERROR, RELEASED }
     private var player: MediaPlayer? = null
     private var surface: Surface? = null
+    private var surfaceTexture: SurfaceTexture? = null
     private var textureView: TextureView? = null
     private var state = State.IDLE
     private var prepared = false
@@ -1242,7 +1243,7 @@ class VideoController(private val context: Context, private val uri: Uri) {
         view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
                 if (textureView != view) return
-                if (surface == null) surface = Surface(texture)
+                updateSurface(texture)
                 scheduleCreate(view)
             }
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
@@ -1252,13 +1253,25 @@ class VideoController(private val context: Context, private val uri: Uri) {
                 releasePlayer()
                 surface?.release()
                 surface = null
+                surfaceTexture = null
                 return true
             }
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
         }
         if (view.isAvailable) {
-            if (surface == null) surface = Surface(view.surfaceTexture)
+            view.surfaceTexture?.let { updateSurface(it) }
             scheduleCreate(view)
+        }
+    }
+
+    private fun updateSurface(texture: SurfaceTexture) {
+        if (surfaceTexture == texture && surface != null) return
+        val old = surface
+        surfaceTexture = texture
+        surface = Surface(texture)
+        if (old != null && old != surface) {
+            runCatching { player?.setSurface(surface) }
+            old.release()
         }
     }
 
@@ -1295,9 +1308,13 @@ class VideoController(private val context: Context, private val uri: Uri) {
                 if (player == mp) {
                     state = State.ERROR
                     prepared = false
+                    runCatching { mp.setSurface(null) }
                     runCatching { mp.release() }
                     player = null
                     state = State.IDLE
+                    textureView?.let { view ->
+                        if (view.isAvailable) scheduleCreate(view)
+                    }
                 }
                 true
             }
@@ -1334,6 +1351,14 @@ class VideoController(private val context: Context, private val uri: Uri) {
 
     fun start() {
         desiredPlaying = true
+        if (player == null) {
+            textureView?.let { view ->
+                if (view.isAvailable) {
+                    view.surfaceTexture?.let { updateSurface(it) }
+                    scheduleCreate(view)
+                }
+            }
+        }
         if (prepared && state == State.PREPARED) runCatching {
             val current = player ?: return@runCatching
             if (current.duration > 0 && current.currentPosition >= current.duration - 500) current.seekTo(0)
@@ -1349,8 +1374,15 @@ class VideoController(private val context: Context, private val uri: Uri) {
         }
     }
 
+    fun pauseForScroll() {
+        if (prepared && state == State.PREPARED) runCatching {
+            val current = player ?: return@runCatching
+            if (current.isPlaying) current.pause()
+        }
+    }
+
     fun toggle(): Boolean {
-        if (isPlaying || desiredPlaying == true) pause() else start()
+        if (isPlaying || (state == State.PREPARING && desiredPlaying == true)) pause() else start()
         return desiredPlaying == true
     }
 
@@ -1362,7 +1394,6 @@ class VideoController(private val context: Context, private val uri: Uri) {
         val current = player
         player = null
         prepared = false
-        desiredPlaying = null
         state = State.IDLE
         if (current != null) {
             runCatching { current.setOnPreparedListener(null) }
@@ -1376,9 +1407,11 @@ class VideoController(private val context: Context, private val uri: Uri) {
 
     fun release() {
         releasePlayer()
+        desiredPlaying = null
         state = State.RELEASED
         surface?.release()
         surface = null
+        surfaceTexture = null
         textureView?.surfaceTextureListener = null
         textureView = null
     }
@@ -1406,11 +1439,11 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
         if (scrolling) {
             if (current.isPlaying) {
                 resumeAfterScroll = true
-                current.pause()
+                current.pauseForScroll()
             }
         } else if (resumeAfterScroll) {
             resumeAfterScroll = false
-            current.start()
+            if (current.desiredPlaying == true) current.start()
         }
     }
     DisposableEffect(controller) {
@@ -1420,8 +1453,8 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
             it.setVolume(if (mutedState.value) 0f else 1f, if (mutedState.value) 0f else 1f)
             it.isLooping = loopState.value
             if (controller.desiredPlaying == null) {
-                if (autoplayState.value && !scrollingState.value) controller.start() else controller.seekTo(1)
-            } else if (controller.desiredPlaying == false) {
+                if (autoplayState.value) controller.start() else controller.seekTo(1)
+            } else if (controller.desiredPlaying == false && it.currentPosition == 0) {
                 controller.seekTo(1)
             }
         }
