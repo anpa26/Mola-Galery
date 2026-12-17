@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.service.wallpaper.WallpaperService
-import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.media3.common.C
@@ -234,8 +233,6 @@ class LiveWallpaperService : WallpaperService() {
         private var gyroSensor: Sensor? = null
         private var rotationSensor: Sensor? = null
         private var appliedGeneration = -1L
-        private var touchX = 0f
-        private var touchY = 0f
         private var baseGravityX: Float? = null
         private var baseGravityY: Float? = null
         private var baseGravityZ: Float? = null
@@ -420,24 +417,6 @@ class LiveWallpaperService : WallpaperService() {
             swipeX = if (xOffsetStep > 0f) ((xOffset - 0.5f) * 2f).coerceIn(-1f, 1f) else 0f
             swipeY = if (yOffsetStep > 0f) ((yOffset - 0.5f) * 2f).coerceIn(-1f, 1f) else 0f
             if (active() && settings.mode == "photo" && !needsFrames()) {
-                ensureHandler()
-                handler?.post { drawPhotoFrame() }
-            }
-        }
-
-        override fun onTouchEvent(event: MotionEvent) {
-            if (settings.mode != "photo" || surfaceWidth <= 0 || surfaceHeight <= 0) return
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                    touchX = ((event.x / surfaceWidth) * 2f - 1f).coerceIn(-1f, 1f)
-                    touchY = ((event.y / surfaceHeight) * 2f - 1f).coerceIn(-1f, 1f)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    touchX = 0f
-                    touchY = 0f
-                }
-            }
-            if (active() && !needsFrames()) {
                 ensureHandler()
                 handler?.post { drawPhotoFrame() }
             }
@@ -699,10 +678,10 @@ class LiveWallpaperService : WallpaperService() {
                 val range = (high - low).coerceAtLeast(0.0001f)
                 var depth = FloatArray(output.size) { index ->
                     val normalized = ((output[index] - low) / range).coerceIn(0f, 1f)
-                    val stretched = ((normalized - 0.5f) * 1.7f + 0.5f).coerceIn(0f, 1f)
-                    Math.pow(stretched.toDouble(), 0.78).toFloat()
+                    val stretched = ((normalized - 0.5f) * 1.15f + 0.5f).coerceIn(0f, 1f)
+                    Math.pow(stretched.toDouble(), 0.92).toFloat()
                 }
-                repeat(1) {
+                repeat(4) {
                     val blurred = FloatArray(depth.size)
                     for (y in 0 until size) {
                         for (x in 0 until size) {
@@ -748,8 +727,8 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         private fun updateCamera() {
-            val rawX = gyroX + swipeX * 0.75f + touchX * 0.6f
-            val rawY = gyroY + swipeY * 0.65f + touchY * 0.6f
+            val rawX = gyroX + swipeX * 0.75f
+            val rawY = gyroY + swipeY * 0.65f
             val targetX = (rawX * if (rawX >= 0f) settings.rightSensitivity else settings.leftSensitivity)
                 .coerceIn(-1f, 1f)
             val targetY = (rawY * if (rawY >= 0f) settings.downSensitivity else settings.upSensitivity)
@@ -866,15 +845,15 @@ class LiveWallpaperService : WallpaperService() {
             val drawnHeight = bitmap.height * scale
             val left = (width - drawnWidth) / 2f
             val top = (height - drawnHeight) / 2f
-            val meshWidth = 56
-            val meshHeight = 84
+            val meshWidth = 96
+            val meshHeight = 144
             val verts = FloatArray((meshWidth + 1) * (meshHeight + 1) * 2)
             var index = 0
             for (row in 0..meshHeight) {
                 val v = row.toFloat() / meshHeight
                 for (column in 0..meshWidth) {
                     val u = column.toFloat() / meshWidth
-                    val depth = (sampleDepth(u, v) - 0.42f) * settings.depthStrength * 1.65f
+                    val depth = (sampleDepth(u, v) - 0.42f) * settings.depthStrength * 1.3f
                     val shiftX = -cameraX * depth * maxShiftX
                     val shiftY = -cameraY * depth * maxShiftY
                     verts[index++] = left + u * drawnWidth + shiftX * distanceX(shiftX)

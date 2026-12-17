@@ -150,6 +150,25 @@ object MolaCode {
         }.getOrDefault(false)
     }
 
+    fun removeCode(context: Context, code: String): Boolean {
+        if (!verifyCode(context, code)) return false
+        if (!MolaVault.decryptAllToNormal(context)) return false
+        val removed = prefs(context).edit()
+            .remove(PREF_SALT)
+            .remove(PREF_WRAPPED_KEY)
+            .remove(PREF_ITERATIONS)
+            .putBoolean("mola_code_app", false)
+            .putBoolean("mola_code_hidden", false)
+            .putBoolean("mola_code_trash", false)
+            .putBoolean("mola_code_encrypt", false)
+            .commit()
+        if (removed) {
+            MolaVault.clearDecryptedCache(context)
+            MolaCodeSession.lock()
+        }
+        return removed
+    }
+
     fun changeCode(context: Context, currentCode: String, newCode: String): Boolean {
         if (newCode.length !in 4..6 || !newCode.all { it.isDigit() }) return false
         if (!verifyCode(context, currentCode)) return false
@@ -659,7 +678,45 @@ object MolaVault {
         }
     }
 
+    fun decryptAllToNormal(context: Context): Boolean =
+        decryptToNormal(context, null)
+
+    fun decryptKindToNormal(context: Context, kind: String): Boolean =
+        decryptToNormal(context, kind)
+
+    private fun decryptToNormal(context: Context, kind: String?): Boolean {
+        if (!MolaCodeSession.unlocked) return false
+        val entries = loadEntries(context)
+            .filter { kind == null || it.kind == kind }
+        for (entry in entries) {
+            if (!isEntryActive(context, entry)) {
+                entryFile(context, entry.id).delete()
+                pendingFile(context, entry.id).delete()
+                clearCacheFor(context, entry.id)
+                saveEntries(context, loadEntries(context).filterNot { it.id == entry.id })
+                continue
+            }
+            val normalName = if (entry.kind == "hidden") {
+                molaHideName(entry.name)
+            } else {
+                molaTrashName(entry.name)
+            }
+            if (!restoreEntryAs(context, entry.id, normalName)) return false
+        }
+        if (kind == null) {
+            if (hasEncryptedEntries(context)) return false
+            clearDecryptedCache(context)
+            indexFile(context).delete()
+        }
+        return true
+    }
+
     fun restoreEntry(context: Context, id: String): Boolean {
+        val entry = loadEntries(context).firstOrNull { it.id == id } ?: return false
+        return restoreEntryAs(context, id, entry.name)
+    }
+
+    private fun restoreEntryAs(context: Context, id: String, displayName: String): Boolean {
         if (!MolaCodeSession.unlocked) return false
         val entry = loadEntries(context).firstOrNull { it.id == id } ?: return false
         return runCatching {
@@ -669,7 +726,7 @@ object MolaVault {
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             }
             val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, entry.name)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
                 put(MediaStore.MediaColumns.MIME_TYPE, entry.mimeType)
                 if (entry.dateTakenMillis > 0) {
                     put(MediaStore.MediaColumns.DATE_TAKEN, entry.dateTakenMillis)

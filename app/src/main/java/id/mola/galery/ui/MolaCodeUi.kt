@@ -42,6 +42,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
+import id.mola.galery.data.MolaVault
 import id.mola.galery.ui.glass.LocalGlassBackdrop
 import id.mola.galery.ui.glass.LiquidSwitch
 import id.mola.galery.ui.glass.glassSource
@@ -60,7 +61,11 @@ private enum class MolaCodeMode {
     ConfirmCreate,
     CurrentForChange,
     NewForChange,
-    ConfirmChange
+    ConfirmChange,
+    Remove,
+    DecryptAll,
+    DecryptHidden,
+    DecryptTrash
 }
 
 @Composable
@@ -104,6 +109,10 @@ private fun MolaCodePad(
         MolaCodeMode.CurrentForChange -> "Enter Current Code"
         MolaCodeMode.NewForChange -> "Enter New Code"
         MolaCodeMode.ConfirmChange -> "Confirm New Code"
+        MolaCodeMode.Remove -> "Remove Mola Code"
+        MolaCodeMode.DecryptAll,
+        MolaCodeMode.DecryptHidden,
+        MolaCodeMode.DecryptTrash -> "Enter Mola Code"
     }
 
     fun detail(): String = when (mode) {
@@ -113,12 +122,21 @@ private fun MolaCodePad(
         MolaCodeMode.ConfirmCreate, MolaCodeMode.ConfirmChange ->
             "Enter the same code again."
         MolaCodeMode.CurrentForChange -> "Enter your current Mola Code."
+        MolaCodeMode.Remove ->
+            "Enter your Mola Code to remove it.\nEncrypted files will be decrypted."
+        MolaCodeMode.DecryptAll,
+        MolaCodeMode.DecryptHidden,
+        MolaCodeMode.DecryptTrash ->
+            "Enter your Mola Code.\nEncrypted files will be decrypted."
     }
 
     fun submit() {
         val complete = when (mode) {
-            MolaCodeMode.Unlock, MolaCodeMode.CurrentForChange -> entered.length in 4..6
-            else -> entered.length == 6
+            MolaCodeMode.Create,
+            MolaCodeMode.ConfirmCreate,
+            MolaCodeMode.NewForChange,
+            MolaCodeMode.ConfirmChange -> entered.length == 6
+            else -> entered.length in 4..6
         }
         if (busy || !complete) return
         val code = entered
@@ -165,6 +183,36 @@ private fun MolaCodePad(
                     if (ok) onDone() else error = "Could not change Mola Code."
                 }
             }
+            MolaCodeMode.Remove,
+            MolaCodeMode.DecryptAll,
+            MolaCodeMode.DecryptHidden,
+            MolaCodeMode.DecryptTrash -> {
+                val actionMode = mode
+                busy = true
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        when (actionMode) {
+                            MolaCodeMode.Remove -> MolaCode.removeCode(context, code)
+                            MolaCodeMode.DecryptAll ->
+                                MolaCode.verifyCode(context, code) &&
+                                    MolaVault.decryptAllToNormal(context)
+                            MolaCodeMode.DecryptHidden ->
+                                MolaCode.verifyCode(context, code) &&
+                                    MolaVault.decryptKindToNormal(context, "hidden")
+                            else ->
+                                MolaCode.verifyCode(context, code) &&
+                                    MolaVault.decryptKindToNormal(context, "trash")
+                        }
+                    }
+                    busy = false
+                    if (ok) {
+                        onDone()
+                    } else {
+                        entered = ""
+                        error = "Incorrect code or decryption failed. Try again."
+                    }
+                }
+            }
             MolaCodeMode.Unlock, MolaCodeMode.CurrentForChange -> {
                 busy = true
                 scope.launch {
@@ -197,7 +245,12 @@ private fun MolaCodePad(
 
     LaunchedEffect(entered, mode, busy) {
         if (!busy &&
-            (mode == MolaCodeMode.Unlock || mode == MolaCodeMode.CurrentForChange) &&
+            mode !in listOf(
+                MolaCodeMode.Create,
+                MolaCodeMode.ConfirmCreate,
+                MolaCodeMode.NewForChange,
+                MolaCodeMode.ConfirmChange
+            ) &&
             entered.length in 4..5
         ) {
             delay(900)
@@ -227,12 +280,7 @@ private fun MolaCodePad(
             contentAlignment = Alignment.Center
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(32.dp))
-                    .liquidGlass(RoundedCornerShape(32.dp), useLens = false, tintAlpha = 0.42f, blurDp = 18f)
-                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(32.dp))
-                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -367,6 +415,15 @@ fun MolaCodeSettings() {
 
     fun toggle(key: String, value: Boolean) {
         if (!hasCode) return
+        if (!value && MolaVault.hasEncryptedEntries(context)) {
+            padMode = when (key) {
+                "mola_code_encrypt" -> MolaCodeMode.DecryptAll
+                "mola_code_hidden" -> MolaCodeMode.DecryptHidden
+                "mola_code_trash" -> MolaCodeMode.DecryptTrash
+                else -> null
+            }
+            if (padMode != null) return
+        }
         setSwitch(key, value)
     }
 
@@ -376,7 +433,12 @@ fun MolaCodeSettings() {
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
     )
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(AppTheme.card)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -424,6 +486,30 @@ fun MolaCodeSettings() {
         MolaCodeSwitchRow("Encrypt Hidden & Deleted", encrypt, hasCode) {
             toggle("mola_code_encrypt", it)
         }
+        if (hasCode) {
+            WallpaperDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        padMode = MolaCodeMode.Remove
+                    }
+                    .padding(horizontal = 18.dp, vertical = 15.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Remove Mola Code",
+                    color = Color(0xFFFF453A),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(text = "›", color = GrayColor, fontSize = 24.sp)
+            }
+        }
     }
     Text(
         text = "Only someone who knows the Mola Code can access encrypted files.",
@@ -445,8 +531,17 @@ fun MolaCodeSettings() {
                 title = "Mola Code",
                 message = "Enter your Mola Code.",
                 onDone = {
+                    when (activePad) {
+                        MolaCodeMode.DecryptAll -> setSwitch("mola_code_encrypt", false)
+                        MolaCodeMode.DecryptHidden -> setSwitch("mola_code_hidden", false)
+                        MolaCodeMode.DecryptTrash -> setSwitch("mola_code_trash", false)
+                        else -> Unit
+                    }
                     hasCode = MolaCode.hasCode(context)
                     if (hasCode) {
+                        appLock = prefs.getBoolean("mola_code_app", false)
+                        hiddenLock = prefs.getBoolean("mola_code_hidden", false)
+                        trashLock = prefs.getBoolean("mola_code_trash", false)
                         encrypt = prefs.getBoolean("mola_code_encrypt", true)
                     }
                     padMode = null
