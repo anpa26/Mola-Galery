@@ -509,7 +509,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (denied) {
                             "Access is still off. Tap Continue to try again,\nor open Settings to allow\nit there."
