@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -784,7 +785,22 @@ fun PhotoEditor(
         }
 
         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-            Box(modifier = Modifier.fillMaxWidth().height(if (tab == 4) 134.dp else 154.dp)) {
+            Box(
+                modifier = Modifier.fillMaxWidth().then(
+                    if (tab == 3) {
+                        Modifier.heightIn(min = 112.dp)
+                    } else {
+                        Modifier.height(
+                            when (tab) {
+                                0 -> 126.dp
+                                1 -> 132.dp
+                                4 -> 124.dp
+                                else -> 128.dp
+                            }
+                        )
+                    }
+                )
+            ) {
                 when (tab) {
                     0 -> Column(modifier = Modifier.fillMaxWidth()) {
                         val tools = listOf(
@@ -797,7 +813,7 @@ fun PhotoEditor(
                             draft.sharpness, draft.vignette, draft.bokeh
                         )
                         LazyRow(
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
@@ -860,7 +876,7 @@ fun PhotoEditor(
                     LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 10.dp, bottom = 2.dp),
+                            .padding(top = 6.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp),
                         horizontalArrangement = Arrangement.spacedBy(15.dp)
                     ) {
@@ -926,7 +942,7 @@ fun PhotoEditor(
                     3 -> FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 24.dp, end = 24.dp, top = 22.dp),
+                            .padding(start = 24.dp, end = 24.dp, top = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -968,7 +984,7 @@ fun PhotoEditor(
                         }
                     }
                     4 -> Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 2.dp)
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Enhance", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -1056,7 +1072,7 @@ fun PhotoEditor(
                             }
                         }
                         Box(
-                            modifier = Modifier.fillMaxWidth().height(20.dp).padding(top = 5.dp),
+                            modifier = Modifier.fillMaxWidth().height(18.dp).padding(top = 5.dp),
                             contentAlignment = Alignment.BottomCenter
                         ) {
                             Text(
@@ -1064,7 +1080,7 @@ fun PhotoEditor(
                                 color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
                             )
                         }
-                        Ruler(enhanceDenoise, {}, suffix = "", heightDp = 44) {
+                        Ruler(enhanceDenoise, {}, suffix = "", heightDp = 40) {
                             if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
                         }
                         Row(
@@ -1081,7 +1097,7 @@ fun PhotoEditor(
                     }
                     else -> Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)
                         ) {
                             AxisButton(0, axis) { axis = 0 }
@@ -1103,7 +1119,7 @@ fun PhotoEditor(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center

@@ -943,8 +943,8 @@ fun MolaScreen() {
                                         }
                                     }.fillMaxSize(),
                                     contentPadding = PaddingValues(top = if (searchMode) 177.dp else 119.dp, bottom = 128.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
                                     if (searchMode && searchSegment == 1) {
                                         val matchingAlbums = nonHiddenItems.groupBy { it.album }
