@@ -96,25 +96,29 @@ object StaticWallpaper {
                 WallpaperManager.FLAG_SYSTEM
             }
             if (android.os.Build.VERSION.SDK_INT >= 24) {
+                if (which == WallpaperManager.FLAG_SYSTEM && manager.wallpaperInfo != null) {
+                    manager.clear(WallpaperManager.FLAG_SYSTEM)
+                }
                 manager.setBitmap(cropped, null, true, which)
-                if (manager.wallpaperInfo != null) {
-                    manager.clear(which)
-                    manager.setBitmap(cropped, null, true, which)
+                if (which == WallpaperManager.FLAG_SYSTEM && manager.wallpaperInfo != null) {
+                    error("live wallpaper still active")
                 }
             } else {
                 @Suppress("DEPRECATION")
                 manager.setBitmap(cropped)
             }
-            context.getSharedPreferences("mola", Context.MODE_PRIVATE).edit()
-                .putString("wallpaper_mode", "static")
-                .putLong(
-                    "wallpaper_generation",
-                    maxOf(
-                        System.currentTimeMillis(),
-                        context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-                            .getLong("wallpaper_generation", 0L) + 1L
-                    )
-                ).commit()
+            if (which == WallpaperManager.FLAG_SYSTEM) {
+                context.getSharedPreferences("mola", Context.MODE_PRIVATE).edit()
+                    .putString("wallpaper_mode", "static")
+                    .putLong(
+                        "wallpaper_generation",
+                        maxOf(
+                            System.currentTimeMillis(),
+                            context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+                                .getLong("wallpaper_generation", 0L) + 1L
+                        )
+                    ).commit()
+            }
             if (!cropped.isRecycled) cropped.recycle()
             true
         }.getOrDefault(false)
@@ -218,7 +222,7 @@ class LiveWallpaperService : WallpaperService() {
 
     inner class WallpaperEngine : Engine(), SensorEventListener {
         private var player: ExoPlayer? = null
-        @Volatile private var visible = true
+        @Volatile private var visible = false
         @Volatile private var surfaceValid = false
         @Volatile private var destroyed = false
         private var attachedSurface: Surface? = null
@@ -245,6 +249,7 @@ class LiveWallpaperService : WallpaperService() {
         private var lastGyroTime = 0L
         @Volatile private var photoIndex = 0
         private var currentBitmap: Bitmap? = null
+        @Volatile private var bitmapGeneration = -1L
         private var cameraX = 0f
         private var cameraY = 0f
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -264,6 +269,14 @@ class LiveWallpaperService : WallpaperService() {
         private val playerWatchdog = object : Runnable {
             override fun run() {
                 if (destroyed) return
+                val latest = readSettings()
+                if (latest.generation != settings.generation || latest.mode != settings.mode) {
+                    applySettings()
+                    if (active() && settings.mode == "video") {
+                        mainHandler.postDelayed(this, 2000L)
+                    }
+                    return
+                }
                 if (active() && settings.mode == "video") {
                     ensurePlayerPlaying()
                     mainHandler.postDelayed(this, 2000L)
@@ -361,6 +374,7 @@ class LiveWallpaperService : WallpaperService() {
         private fun applySettings() {
             if (destroyed) return
             val previousMode = settings.mode
+            settings = readSettings()
             val mediaChanged = settings.generation != appliedGeneration
             if (settings.mode != previousMode || mediaChanged) {
                 photoIndex = 0
@@ -430,17 +444,29 @@ class LiveWallpaperService : WallpaperService() {
             surfaceValid = holder.surface.isValid
             applySurfaceFrameRate(holder)
             settings = readSettings()
+            val mediaChanged = settings.generation != appliedGeneration
+            if (mediaChanged) {
+                photoIndex = 0
+                requestRecyclePhotoBitmaps()
+                if (settings.mode == "video") stopPlayer()
+            }
             if (settings.mode == "photo") {
+                stopPlayer()
                 ensureHandler()
                 handler?.post {
                     drawPhotoFrame()
                     scheduleFrames()
                 }
-            } else if (settings.mode == "video" && player == null) {
+            } else if (settings.mode == "video" && (player == null || mediaChanged)) {
+                stopPhoto()
                 if (active()) startPlayer(holder)
             } else if (settings.mode == "video") {
+                stopPhoto()
                 attachPlayerSurface(holder)
                 ensurePlayerPlaying()
+            } else {
+                stopPhoto()
+                stopPlayer()
             }
         }
 
@@ -595,7 +621,7 @@ class LiveWallpaperService : WallpaperService() {
                 return
             }
             surfaceValid = true
-            appliedGeneration = settings.generation
+            val playerGeneration = settings.generation
             stopPlayer()
             val createdPlayer = ExoPlayer.Builder(this@LiveWallpaperService)
                 .setLooper(Looper.getMainLooper())
@@ -613,7 +639,10 @@ class LiveWallpaperService : WallpaperService() {
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (player !== createdPlayer) return
-                        if (playbackState == Player.STATE_READY) playerRetryCount = 0
+                        if (playbackState == Player.STATE_READY) {
+                            playerRetryCount = 0
+                            appliedGeneration = playerGeneration
+                        }
                         if (playbackState == Player.STATE_ENDED && currentLoop() && active()) {
                             createdPlayer.seekTo(0)
                             createdPlayer.play()
@@ -784,10 +813,12 @@ class LiveWallpaperService : WallpaperService() {
 
         private fun ensureCurrentBitmap(files: List<File>) {
             if (files.isEmpty()) return
-            if (currentBitmap == null) {
+            if (currentBitmap == null || bitmapGeneration != settings.generation) {
+                recyclePhotoBitmaps()
                 photoIndex = photoIndex.coerceIn(0, files.lastIndex)
                 val file = files[photoIndex]
                 currentBitmap = decodePhoto(file)
+                bitmapGeneration = settings.generation
             }
         }
 
@@ -903,6 +934,7 @@ class LiveWallpaperService : WallpaperService() {
         private fun recyclePhotoBitmaps() {
             currentBitmap?.recycle()
             currentBitmap = null
+            bitmapGeneration = -1L
         }
     }
 }

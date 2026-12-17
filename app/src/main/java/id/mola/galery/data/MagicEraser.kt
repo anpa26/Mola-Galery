@@ -17,9 +17,11 @@ import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import org.json.JSONObject
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.CompatibilityList
@@ -86,7 +88,14 @@ object MagicEraser {
         val result = base.copy(Bitmap.Config.ARGB_8888, true)
             ?: throw IllegalStateException("Could not read this photo")
         try {
+            val selectedTier = AiEraserModel.selectedTier(context)
             val pipeline: EraserPipeline = when {
+                selectedTier == ModelTier.SMART &&
+                    AiEraserModel.isTierDownloaded(context, ModelTier.SMART) ->
+                    DiffusionPipeline(context, "pintar/", 30, 8f)
+                selectedTier == ModelTier.BALANCED &&
+                    AiEraserModel.isTierDownloaded(context, ModelTier.BALANCED) ->
+                    DiffusionPipeline(context, "", 20, 7.5f)
                 AiEraserModel.isTierDownloaded(context, ModelTier.SMART) ->
                     DiffusionPipeline(context, "pintar/", 30, 8f)
                 AiEraserModel.isTierDownloaded(context, ModelTier.BALANCED) ->
@@ -658,15 +667,142 @@ private class DiffusionPipeline(
     ): FloatArray {
         session.run(inputs).use { result ->
             val tensor = result.get(outputName).get() as OnnxTensor
-            val buffer = tensor.floatBuffer
-            val values = FloatArray(buffer.remaining())
-            buffer.get(values)
-            return values
+            return when (tensor.info.type) {
+                OnnxJavaType.FLOAT16 -> {
+                    val buffer = tensor.shortBuffer
+                    FloatArray(buffer.remaining()) { halfToFloat(buffer.get(it)) }
+                }
+                OnnxJavaType.BFLOAT16 -> {
+                    val buffer = tensor.shortBuffer
+                    FloatArray(buffer.remaining()) {
+                        Float.fromBits((buffer.get(it).toInt() and 0xFFFF) shl 16)
+                    }
+                }
+                OnnxJavaType.DOUBLE -> {
+                    val buffer = tensor.doubleBuffer
+                    FloatArray(buffer.remaining()) { buffer.get(it).toFloat() }
+                }
+                else -> {
+                    val buffer = tensor.floatBuffer
+                    val values = FloatArray(buffer.remaining())
+                    buffer.get(values)
+                    values
+                }
+            }
         }
     }
 
-    private fun floatTensor(values: FloatArray, shape: LongArray): OnnxTensor =
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(values), shape)
+    private fun halfToFloat(bits: Short): Float {
+        val value = bits.toInt() and 0xFFFF
+        val sign = (value ushr 15) and 1
+        val exponent = (value ushr 10) and 0x1F
+        val fraction = value and 0x3FF
+        val result = when {
+            exponent == 0 -> fraction / 1024f * 0.00006103515625f
+            exponent == 31 -> if (fraction == 0) Float.POSITIVE_INFINITY else Float.NaN
+            else -> (1f + fraction / 1024f) * Math.pow(2.0, (exponent - 15).toDouble()).toFloat()
+        }
+        return if (sign == 1) -result else result
+    }
+
+    private fun floatToHalf(value: Float): Short {
+        if (value.isNaN()) return 0x7E00.toShort()
+        val bits = value.toRawBits()
+        val sign = (bits ushr 16) and 0x8000
+        var exponent = ((bits ushr 23) and 0xFF) - 112
+        var fraction = bits and 0x7FFFFF
+        if (exponent >= 31) return (sign or 0x7C00).toShort()
+        if (exponent <= 0) {
+            if (exponent < -10) return sign.toShort()
+            fraction = fraction or 0x800000
+            val shift = 14 - exponent
+            var halfFraction = fraction ushr shift
+            if ((fraction ushr (shift - 1)) and 1 != 0 &&
+                ((halfFraction and 1) != 0 || (fraction and ((1 shl (shift - 1)) - 1)) != 0)
+            ) {
+                halfFraction++
+            }
+            return (sign or halfFraction).toShort()
+        }
+        if ((fraction and 0x1000) != 0 && ((fraction and 0x2000) != 0 || (fraction and 0xFFF) != 0)) {
+            fraction += 0x2000
+            if ((fraction and 0x800000) != 0) {
+                fraction = 0
+                exponent++
+                if (exponent >= 31) return (sign or 0x7C00).toShort()
+            }
+        }
+        return (sign or (exponent shl 10) or (fraction ushr 13)).toShort()
+    }
+
+    private fun floatTensor(
+        session: OrtSession,
+        name: String,
+        values: FloatArray,
+        shape: LongArray
+    ): OnnxTensor {
+        val type = (session.inputInfo[name]?.info as? TensorInfo)?.type
+        return when (type) {
+            OnnxJavaType.FLOAT16 -> {
+                val buffer = ByteBuffer.allocateDirect(values.size * 2)
+                    .order(ByteOrder.nativeOrder())
+                val shorts = buffer.asShortBuffer()
+                for (value in values) shorts.put(floatToHalf(value))
+                buffer.rewind()
+                OnnxTensor.createTensor(env, buffer, shape, OnnxJavaType.FLOAT16)
+            }
+            OnnxJavaType.BFLOAT16 -> {
+                val buffer = ByteBuffer.allocateDirect(values.size * 2)
+                    .order(ByteOrder.nativeOrder())
+                val shorts = buffer.asShortBuffer()
+                for (value in values) shorts.put((value.toRawBits() ushr 16).toShort())
+                buffer.rewind()
+                OnnxTensor.createTensor(env, buffer, shape, OnnxJavaType.BFLOAT16)
+            }
+            OnnxJavaType.DOUBLE -> OnnxTensor.createTensor(
+                env,
+                java.nio.DoubleBuffer.wrap(DoubleArray(values.size) { values[it].toDouble() }),
+                shape
+            )
+            else -> OnnxTensor.createTensor(env, FloatBuffer.wrap(values), shape)
+        }
+    }
+
+    private fun intTensor(
+        session: OrtSession,
+        name: String,
+        values: LongArray,
+        shape: LongArray
+    ): OnnxTensor {
+        val type = (session.inputInfo[name]?.info as? TensorInfo)?.type
+        return if (type == OnnxJavaType.INT32) {
+            OnnxTensor.createTensor(
+                env,
+                java.nio.IntBuffer.wrap(IntArray(values.size) { values[it].toInt() }),
+                shape
+            )
+        } else {
+            OnnxTensor.createTensor(env, LongBuffer.wrap(values), shape)
+        }
+    }
+
+    private fun timestepTensor(session: OrtSession, timestep: Int): OnnxTensor {
+        val info = session.inputInfo["timestep"]?.info as? TensorInfo
+        val shape = info?.shape?.map { if (it <= 0L) 1L else it }?.toLongArray()
+            ?: longArrayOf()
+        val count = shape.fold(1L) { acc, value -> acc * value }.toInt().coerceAtLeast(1)
+        return when (info?.type) {
+            OnnxJavaType.INT64 -> OnnxTensor.createTensor(
+                env, LongBuffer.wrap(LongArray(count) { timestep.toLong() }), shape
+            )
+            OnnxJavaType.INT32 -> OnnxTensor.createTensor(
+                env, java.nio.IntBuffer.wrap(IntArray(count) { timestep }), shape
+            )
+            else -> floatTensor(
+                session, "timestep", FloatArray(count) { timestep.toFloat() }, shape
+            )
+        }
+    }
 
     override suspend fun inpaint(
         crop: Bitmap,
@@ -697,12 +833,12 @@ private class DiffusionPipeline(
                 for (batch in 0 until 2) {
                     val batchOffset = batch * 9 * latentPlane
                     System.arraycopy(latent, 0, input, batchOffset, 4 * latentPlane)
-                    System.arraycopy(maskedLatent, 0, input, batchOffset + 4 * latentPlane, 4 * latentPlane)
-                    System.arraycopy(maskLatent, 0, input, batchOffset + 8 * latentPlane, latentPlane)
+                    System.arraycopy(maskLatent, 0, input, batchOffset + 4 * latentPlane, latentPlane)
+                    System.arraycopy(maskedLatent, 0, input, batchOffset + 5 * latentPlane, 4 * latentPlane)
                 }
-                val sampleTensor = floatTensor(input, longArrayOf(2, 9, 64, 64))
-                val timestepTensor = floatTensor(floatArrayOf(timestep.toFloat()), longArrayOf())
-                val textTensor = floatTensor(textEmbeddings, longArrayOf(2, 77, 768))
+                val sampleTensor = floatTensor(unet, "sample", input, longArrayOf(2, 9, 64, 64))
+                val timestepTensor = timestepTensor(unet, timestep)
+                val textTensor = floatTensor(unet, "encoder_hidden_states", textEmbeddings, longArrayOf(2, 77, 768))
                 val prediction = try {
                     runFloat(
                         unet,
@@ -747,11 +883,22 @@ private class DiffusionPipeline(
             ids[77 + index] = promptIds[index].toLong()
         }
         session(prefix + "text_encoder/model.onnx").use { encoder ->
-            val input = OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(2, 77))
+            val input = intTensor(encoder, "input_ids", ids, longArrayOf(2, 77))
+            val mask = if ("attention_mask" in encoder.inputNames) {
+                intTensor(encoder, "attention_mask", LongArray(2 * 77) { 1L }, longArrayOf(2, 77))
+            } else {
+                null
+            }
             try {
-                return runFloat(encoder, mapOf("input_ids" to input), "last_hidden_state")
+                val inputs = if (mask == null) {
+                    mapOf("input_ids" to input)
+                } else {
+                    mapOf("input_ids" to input, "attention_mask" to mask)
+                }
+                return runFloat(encoder, inputs, "last_hidden_state")
             } finally {
                 input.close()
+                mask?.close()
             }
         }
     }
@@ -772,9 +919,14 @@ private class DiffusionPipeline(
             input[plane * 2 + index] = if (erased) 0f else (pixel and 0xFF) / 127.5f - 1f
         }
         session(prefix + "vae_encoder/model.onnx").use { encoder ->
-            val tensor = floatTensor(input, longArrayOf(1, 3, 512, 512))
+            val tensor = floatTensor(encoder, "sample", input, longArrayOf(1, 3, 512, 512))
             try {
-                val distribution = runFloat(encoder, mapOf("sample" to tensor), "latent_dist")
+                val outputName = if ("latent_dist" in encoder.outputNames) {
+                    "latent_dist"
+                } else {
+                    "latent_sample"
+                }
+                val distribution = runFloat(encoder, mapOf("sample" to tensor), outputName)
                 return FloatArray(4 * latentPlane) { index -> distribution[index] * 0.18215f }
             } finally {
                 tensor.close()
@@ -825,7 +977,7 @@ private class DiffusionPipeline(
     private fun decodeLatent(latent: FloatArray): Bitmap {
         val scaled = FloatArray(latent.size) { index -> latent[index] / 0.18215f }
         session(prefix + "vae_decoder/model.onnx").use { decoder ->
-            val tensor = floatTensor(scaled, longArrayOf(1, 4, 64, 64))
+            val tensor = floatTensor(decoder, "latent_sample", scaled, longArrayOf(1, 4, 64, 64))
             try {
                 val output = runFloat(decoder, mapOf("latent_sample" to tensor), "sample")
                 val size = 512

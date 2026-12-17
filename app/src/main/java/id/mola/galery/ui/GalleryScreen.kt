@@ -201,6 +201,7 @@ import id.mola.galery.ui.glass.LocalGlassBackdrop
 import id.mola.galery.ui.glass.LiquidSwitch
 import id.mola.galery.ui.glass.rememberGlassBackdrop
 import id.mola.galery.ui.glass.liquidGlass
+import id.mola.galery.ui.glass.rememberSolidGlassBackdrop
 import id.mola.galery.ui.glass.glassSource
 import id.mola.galery.ui.glass.LiquidBottomTab
 import id.mola.galery.ui.glass.LiquidBottomTabs
@@ -3663,8 +3664,8 @@ fun CollectionsOverlay(
                 .liquidGlass(
                     RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp),
                     useLens = false,
-                    tintAlpha = 0.58f,
-                    blurDp = 28f
+                    tintAlpha = 0.92f,
+                    blurDp = 32f
                 )
                 .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
                 .verticalScroll(rememberScrollState())
@@ -3917,7 +3918,11 @@ fun CollectionsOverlay(
         }
     }
     if (hiddenSettingsOpen) {
-        HiddenSettingsPage { onHiddenSettingsChange(false) }
+        CompositionLocalProvider(
+            LocalGlassBackdrop provides rememberSolidGlassBackdrop(AppTheme.bg)
+        ) {
+            HiddenSettingsPage { onHiddenSettingsChange(false) }
+        }
     }
     }
 }

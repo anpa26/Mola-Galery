@@ -397,9 +397,15 @@ class MobileClip(context: Context) {
     private val session: OrtSession = ortSession(context, "mobileclip_vision.onnx")
     private val prompts: Array<FloatArray> = run {
         val bytes = context.assets.open("mobileclip_prompts.bin").use { it.readBytes() }
+        require(bytes.size == CLIP_CATEGORIES.size * 512 * 4)
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
         Array(CLIP_CATEGORIES.size) {
-            FloatArray(512) { buffer.get() }
+            val prompt = FloatArray(512) { buffer.get() }
+            var norm = 0f
+            for (value in prompt) norm += value * value
+            norm = sqrt(norm)
+            require(norm in 0.9f..1.1f)
+            FloatArray(512) { prompt[it] / norm }
         }
     }
 
@@ -413,15 +419,13 @@ class MobileClip(context: Context) {
         try {
             val pixels = IntArray(256 * 256)
             scaled.getPixels(pixels, 0, 256, 0, 0, 256, 256)
-            val mean = floatArrayOf(0.48145466f, 0.4578275f, 0.40821073f)
-            val std = floatArrayOf(0.26862954f, 0.26130258f, 0.27577711f)
             val plane = 256 * 256
             val buffer = FloatBuffer.allocate(3 * plane)
             for (i in pixels.indices) {
                 val pixel = pixels[i]
-                buffer.put(i, (((pixel shr 16) and 0xFF) / 255f - mean[0]) / std[0])
-                buffer.put(plane + i, (((pixel shr 8) and 0xFF) / 255f - mean[1]) / std[1])
-                buffer.put(2 * plane + i, ((pixel and 0xFF) / 255f - mean[2]) / std[2])
+                buffer.put(i, ((pixel shr 16) and 0xFF) / 255f)
+                buffer.put(plane + i, ((pixel shr 8) and 0xFF) / 255f)
+                buffer.put(2 * plane + i, (pixel and 0xFF) / 255f)
             }
             buffer.rewind()
             val tensor = OnnxTensor.createTensor(

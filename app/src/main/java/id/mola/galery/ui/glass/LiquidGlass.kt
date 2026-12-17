@@ -29,12 +29,14 @@ import androidx.compose.ui.graphics.Path
 import id.mola.galery.ui.glass.backdrop.internal.clipOutline
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import id.mola.galery.ui.AppTheme
 import id.mola.galery.ui.glass.backdrop.Backdrop
 import id.mola.galery.ui.glass.backdrop.backdrops.LayerBackdrop
 import id.mola.galery.ui.glass.backdrop.backdrops.layerBackdrop
+import id.mola.galery.ui.glass.backdrop.backdrops.rememberCanvasBackdrop
 import id.mola.galery.ui.glass.backdrop.backdrops.rememberLayerBackdrop
 import id.mola.galery.ui.glass.backdrop.drawBackdrop
 import id.mola.galery.ui.glass.backdrop.effects.blur
@@ -58,6 +60,14 @@ fun rememberGlassBackdrop(generation: Int = 0): LayerBackdrop {
         }
     }
     return androidx.compose.runtime.key(generation) { rememberLayerBackdrop(onDraw = drawContentBlock) }
+}
+
+@Composable
+fun rememberSolidGlassBackdrop(color: Color): Backdrop {
+    val draw: DrawScope.() -> Unit = remember(color) {
+        { drawRect(color) }
+    }
+    return rememberCanvasBackdrop(draw)
 }
 
 fun Modifier.glassSource(backdrop: LayerBackdrop): Modifier {
@@ -159,16 +169,16 @@ private fun Modifier.liquidGlassBase(
     val backdrop = backdropOverride ?: LocalGlassBackdrop.current
     val density = LocalDensity.current
     val blurPx = with(density) {
-        (blurDp ?: if (useLens) BLUR_DP else 2.5f).dp.toPx()
+        (blurDp ?: if (useLens) BLUR_DP else 18f).dp.toPx()
     }
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP * lensScale).dp.toPx() }
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP * lensScale).dp.toPx() }
     val glassTint = if (tintColor != null) {
         tintColor.copy(alpha = tintAlpha ?: 0.55f)
     } else if (light) {
-        Color.White.copy(alpha = tintAlpha ?: if (useLens) 0.18f else 0.50f)
+        Color.White.copy(alpha = tintAlpha ?: if (useLens) 0.18f else 0.78f)
     } else {
-        Color(0xFF1C1C1E).copy(alpha = tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.38f)
+        Color(0xFF1C1C1E).copy(alpha = tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.74f)
     }
 
     return drawBackdrop(

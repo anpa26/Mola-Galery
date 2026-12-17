@@ -1624,7 +1624,7 @@ fun PhotoEditor(
                                 }
                             }
                             Box(
-                                modifier = Modifier.fillMaxWidth().height(36.dp).padding(top = 4.dp)
+                                modifier = Modifier.fillMaxWidth().height(36.dp).offset(y = 8.dp)
                                     .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.18f, blurDp = 2f)
                                     .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                                     .padding(horizontal = 14.dp),

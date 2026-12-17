@@ -64,7 +64,7 @@ class PhotoEmbedder(context: Context) {
             null
         }
     private val interpreter: Interpreter? = if (clip == null) {
-        tfliteInterpreter(context, "mobilenet_v3_embedder.tflite")
+        runCatching { tfliteInterpreter(context, "mobilenet_v3_embedder.tflite") }.getOrNull()
     } else {
         null
     }
@@ -73,6 +73,12 @@ class PhotoEmbedder(context: Context) {
 
     val clipScores: (FloatArray) -> Map<String, Float>?
         get() = { embedding -> clip?.scores(embedding) }
+
+    fun clipScoresForBitmap(source: Bitmap): Map<String, Float>? {
+        val active = clip ?: return null
+        val embedding = runCatching { active.embed(source) }.getOrNull() ?: return null
+        return active.scores(embedding)
+    }
 
     fun embed(source: Bitmap): FloatArray? {
         clip?.let { return it.embed(source) }

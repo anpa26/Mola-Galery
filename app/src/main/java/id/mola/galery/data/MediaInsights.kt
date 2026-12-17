@@ -269,16 +269,38 @@ fun loadProfileFaceEmbedding(context: Context): FloatArray? {
     return FloatArray(128) { buffer.getFloat(it * 4) }
 }
 
+private fun profileFaceModelKey(context: Context): String =
+    if (FeatureModel.hasFile(context, "sface_fp32.onnx")) "sface-fp32" else "sface-int8"
+
 fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
     val file = profileFaceFile(context)
     if (embedding == null || embedding.size != 128) {
         runCatching { file.delete() }
+        context.getSharedPreferences("mola", Context.MODE_PRIVATE).edit()
+            .remove("profile_face_model").apply()
         return
     }
     runCatching {
         val buffer = ByteBuffer.allocate(128 * 4).order(ByteOrder.LITTLE_ENDIAN)
         for (value in embedding) buffer.putFloat(value)
         file.writeText(Base64.encodeToString(buffer.array(), Base64.NO_WRAP))
+        context.getSharedPreferences("mola", Context.MODE_PRIVATE).edit()
+            .putString("profile_face_model", profileFaceModelKey(context)).apply()
+    }
+}
+
+private fun ensureProfileFaceEmbedding(context: Context) {
+    if (customProfileName(context) == null || !FeatureModel.isDownloaded(context)) return
+    val marker = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getString("profile_face_model", null)
+    if (marker == profileFaceModelKey(context) && loadProfileFaceEmbedding(context) != null) return
+    val image = profileImageFile(context)
+    if (!image.isFile) return
+    val bitmap = runCatching { BitmapFactory.decodeFile(image.absolutePath) }.getOrNull() ?: return
+    try {
+        saveProfileFaceEmbedding(context, extractProfileFaceEmbedding(context, bitmap))
+    } finally {
+        bitmap.recycle()
     }
 }
 
@@ -291,9 +313,17 @@ fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? {
         return null
     }
     try {
-        val face = yuNet.detect(bitmap, 0.45f)
-            .maxByOrNull { it.score + (it.box.width() * it.box.height()) / (bitmap.width * bitmap.height).coerceAtLeast(1) }
-            ?: return null
+        val faces = yuNet.detect(bitmap, 0.65f)
+            .filter { it.landmarks != null && it.box.width() >= 36f && it.box.height() >= 36f }
+            .sortedByDescending { it.box.width() * it.box.height() }
+        val face = faces.firstOrNull() ?: return null
+        val second = faces.getOrNull(1)
+        if (second != null &&
+            second.box.width() * second.box.height() >
+            face.box.width() * face.box.height() * 0.72f
+        ) {
+            return null
+        }
         return sFace.embed(bitmap, face)
     } finally {
         yuNet.close()
@@ -304,11 +334,23 @@ fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? {
 fun personGroupsFor(
     context: Context,
     embeddings: Map<String, List<FloatArray>>
-): List<PersonGroup> = clusterPeople(
-    embeddings,
-    loadProfileFaceEmbedding(context),
-    customProfileName(context)
-)
+): List<PersonGroup> {
+    ensureProfileFaceEmbedding(context)
+    val groups = clusterPeople(
+        embeddings,
+        loadProfileFaceEmbedding(context),
+        customProfileName(context)
+    )
+    val profileFile = profileImageFile(context).takeIf { it.isFile }
+    if (profileFile == null) return groups
+    return groups.map { group ->
+        if (group.profile) {
+            group.copy(coverUri = android.net.Uri.fromFile(profileFile).toString())
+        } else {
+            group
+        }
+    }
+}
 
 private fun analysisFile(context: Context): File = File(context.filesDir, "photo_analysis.txt")
 private fun photoEmbeddingsFile(context: Context): File = File(context.filesDir, "photo_embeddings.txt")
@@ -460,19 +502,19 @@ fun clusterPeople(
     val profileUris = if (normalizedProfile == null) {
         emptySet()
     } else {
-        unique.filter { dot(it.second, normalizedProfile) >= 0.34f }
+        unique.filter { dot(it.second, normalizedProfile) >= 0.44f }
             .map { it.first }
             .toSet()
     }
     val remaining = if (normalizedProfile == null) {
         unique
     } else {
-        unique.filter { dot(it.second, normalizedProfile) < 0.34f }
+        unique.filter { dot(it.second, normalizedProfile) < 0.44f }
     }
     val clusters = mutableListOf<Cluster>()
     for ((uri, embedding) in remaining) {
         var best: Cluster? = null
-        var bestScore = 0.34f
+        var bestScore = 0.38f
         for (cluster in clusters) {
             val score = dot(embedding, cluster.centroid)
             if (score > bestScore) {
@@ -497,7 +539,7 @@ fun clusterPeople(
     while (merged && clusters.size > 1) {
         merged = false
         var bestPair: Pair<Int, Int>? = null
-        var bestScore = 0.30f
+        var bestScore = 0.38f
         for (i in clusters.indices) {
             for (j in i + 1 until clusters.size) {
                 val score = dot(clusters[i].centroid, clusters[j].centroid)
@@ -526,7 +568,7 @@ fun clusterPeople(
         for (cluster in clusters) cluster.uris.clear()
         for ((uri, embedding) in remaining) {
             var best: Cluster? = null
-            var bestScore = 0.30f
+            var bestScore = 0.38f
             for (cluster in clusters) {
                 val score = dot(embedding, cluster.centroid)
                 if (score > bestScore) {
@@ -539,12 +581,13 @@ fun clusterPeople(
         clusters.removeAll { it.uris.isEmpty() }
     }
     val groups = clusters
+        .filter { it.uris.size >= 2 }
         .sortedByDescending { it.uris.size }
         .mapIndexed { index, cluster ->
             PersonGroup(
                 index + if (normalizedProfile == null) 0 else 1,
                 cluster.uris.toSet(),
-                cluster.uris.firstOrNull()
+                cluster.members.maxByOrNull { dot(it.second, cluster.centroid) }?.first
             )
         }
     return if (normalizedProfile == null) {
@@ -554,7 +597,8 @@ fun clusterPeople(
             PersonGroup(
                 id = 0,
                 uris = profileUris,
-                coverUri = profileUris.firstOrNull(),
+                coverUri = unique.filter { it.first in profileUris }
+                    .maxByOrNull { dot(it.second, normalizedProfile) }?.first,
                 name = profileName,
                 profile = true
             )
@@ -861,7 +905,7 @@ private suspend fun detectVision(
     cachedOcrText: String = ""
 ): VisionResult {
     val bitmap = decodeSmallBitmap(context, item)
-        ?: return VisionResult(false, looksLikePet(item), emptyList(), decodeFailed = true)
+        ?: return VisionResult(false, false, emptyList(), decodeFailed = true)
     try {
         val image = InputImage.fromBitmap(bitmap, 0)
         val labels = mutableMapOf<String, Float>()
@@ -898,7 +942,9 @@ private suspend fun detectVision(
         val clipScreen = max(clipScore("screenshot"), clipScore("document"))
         val clipPhoto = maxOf(
             clipScore("real_person"), clipScore("real_animal"),
-            clipScore("food"), clipScore("landscape")
+            clipScore("food"), clipScore("landscape"),
+            clipScore("anime"), clipScore("illustration"),
+            clipScore("toy"), clipScore("statue")
         )
         val clipAnime = max(clipScore("anime"), clipScore("illustration"))
         val visualScores = screenAndTextScores(bitmap)
@@ -916,9 +962,9 @@ private suspend fun detectVision(
         } else if (ocrWords >= 9 && screenScore >= 0.38f) {
             screenScore = max(screenScore, 0.64f)
         }
-        if (clipScores != null && clipScreen > clipPhoto + 0.012f && screenScore >= 0.30f) {
+        if (clipScores != null && clipScreen > clipPhoto + 0.035f && screenScore >= 0.30f) {
             screenScore = max(screenScore, 0.72f)
-        } else if (clipScores != null && clipScreen > clipPhoto + 0.025f && screenScore >= 0.22f) {
+        } else if (clipScores != null && clipScreen > clipPhoto + 0.055f && screenScore >= 0.22f) {
             screenScore = max(screenScore, 0.64f)
         }
         val screenshotMetadata = looksLikeScreenshotMetadata(item)
@@ -995,6 +1041,10 @@ private suspend fun detectVision(
                 (it.classId in 15..24 && it.score >= 0.28f)
         }
         val subjectHint = labelHint || objectHint
+        val personHint = (labels["person"] ?: 0f) >= 0.38f ||
+            (labels["selfie"] ?: 0f) >= 0.38f ||
+            PERSON_SUPPORT_LABELS.any { (labels[it] ?: 0f) >= 0.42f } ||
+            objects.any { it.classId == 0 && it.score >= 0.32f }
         val aspectRatio = bitmap.width.toFloat() / max(1, bitmap.height)
         if (petDetector != null && (!hasPersonObject() || !hasAnimalObject()) &&
             (subjectHint || aspectRatio !in 0.72f..1.38f)
@@ -1021,12 +1071,12 @@ private suspend fun detectVision(
             }
         }
 
-        val faceHint = subjectHint || hasPersonObject()
+        val faceHint = personHint || hasPersonObject()
         if (faces.isEmpty() && faceHint) {
             val enhanced = enhancedBitmap(bitmap)
             try {
                 if (yuNet != null) {
-                    runCatching { yuNet.detect(enhanced, 0.38f) }.getOrDefault(emptyList())
+                    runCatching { yuNet.detect(enhanced, 0.50f) }.getOrDefault(emptyList())
                         .forEach { addFace(it, strict = true) }
                 }
                 if (faces.isEmpty()) {
@@ -1047,7 +1097,7 @@ private suspend fun detectVision(
                 val crop = squareCrop(bitmap, vertical)
                 try {
                     if (yuNet != null) {
-                        runCatching { yuNet.detect(crop.first, 0.38f) }
+                        runCatching { yuNet.detect(crop.first, 0.50f) }
                             .getOrDefault(emptyList())
                             .forEach { addFace(mapFace(it, crop.second), strict = true) }
                     }
@@ -1099,7 +1149,7 @@ private suspend fun detectVision(
                                     )
                                 }
                                 if (yuNet != null && faces.isEmpty()) {
-                                    val yuFaces = runCatching { yuNet.detect(upscaled, 0.42f) }
+                                    val yuFaces = runCatching { yuNet.detect(upscaled, 0.50f) }
                                         .getOrDefault(emptyList())
                                     for (face in yuFaces) {
                                         val landmarks = face.landmarks?.copyOf()
@@ -1162,59 +1212,138 @@ private suspend fun detectVision(
             }
         }
 
+        val dedupedObjects = mutableListOf<DetectedObject>()
+        for (candidate in objects.sortedByDescending { it.score }) {
+            val duplicate = dedupedObjects.any { kept ->
+                if (kept.classId != candidate.classId) {
+                    false
+                } else {
+                    val overlap = RectF()
+                    if (!overlap.setIntersect(kept.box, candidate.box)) {
+                        false
+                    } else {
+                        val intersection = overlap.width() * overlap.height()
+                        val union = kept.box.width() * kept.box.height() +
+                            candidate.box.width() * candidate.box.height() - intersection
+                        union > 0f && intersection / union > 0.5f
+                    }
+                }
+            }
+            if (!duplicate) dedupedObjects += candidate
+        }
+        objects.clear()
+        objects += dedupedObjects
+
         val fictionLabel = FICTION_LABELS.maxOfOrNull { labels[it] ?: 0f } ?: 0f
         val personSupport = PERSON_SUPPORT_LABELS.maxOfOrNull { labels[it] ?: 0f } ?: 0f
         val toyLabel = max(labels["stuffed toy"] ?: 0f, labels["plush"] ?: 0f)
         val statueLabel = labels["statue"] ?: 0f
         val realPersonEvidence = max(labels["person"] ?: 0f, labels["selfie"] ?: 0f)
-        val clipReal = max(clipScore("real_person"), clipScore("real_animal"))
+        val clipPerson = clipScore("real_person")
+        val clipAnimal = clipScore("real_animal")
+        val clipReal = max(clipPerson, clipAnimal)
         val clipIllustrated = clipScores != null &&
-            clipAnime > clipReal + 0.012f &&
-            clipAnime >= clipScreen - 0.01f
-        val clipToyStatue = clipScores != null &&
-            max(clipScore("toy"), clipScore("statue")) > clipReal + 0.018f
-        val illustrated = fictionLabel >= 0.62f ||
-            (fictionLabel >= 0.42f && screenScore >= 0.32f) ||
-            (fictionLabel >= 0.50f && realPersonEvidence < 0.72f) ||
+            clipAnime > clipReal + 0.02f
+        val personObject = objects.filter {
+            it.classId == 0 && it.score >= 0.52f &&
+                it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.010f &&
+                it.box.width() / max(1f, it.box.height()) in 0.16f..2.4f
+        }.maxByOrNull { it.score }
+        val clipToyStatue = clipScores != null && faces.isEmpty() && personObject == null &&
+            max(clipScore("toy"), clipScore("statue")) > clipReal + 0.025f
+        val illustrated = fictionLabel >= 0.68f ||
+            (fictionLabel >= 0.52f && realPersonEvidence < 0.62f) ||
+            (clipScores == null && fictionLabel >= 0.50f &&
+                !(faces.any { it.score >= 0.75f } && realPersonEvidence >= 0.85f)) ||
             clipIllustrated
-        val nonLiving = illustrated || toyLabel >= 0.72f || statueLabel >= 0.72f || clipToyStatue
+        val nonLiving = illustrated ||
+            (faces.isEmpty() && personObject == null &&
+                (toyLabel >= 0.78f || statueLabel >= 0.78f || clipToyStatue))
         val livingFaces = if (nonLiving) emptyList() else faces
 
         val embeddings = mutableListOf<FloatArray>()
         if (sFace != null && !nonLiving) {
-            for (face in livingFaces.filter { it.landmarks != null && it.score >= 0.55f }.take(8)) {
+            for (face in livingFaces.filter { it.landmarks != null && it.score >= 0.65f }.take(8)) {
                 if (face.box.width() < 36f || face.box.height() < 36f) continue
                 val embedding = runCatching { sFace.embed(bitmap, face) }.getOrNull()
                 if (embedding != null) embeddings += embedding
             }
         }
 
-        val personObject = objects.filter {
-            it.classId == 0 && it.score >= 0.45f &&
-                it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.008f &&
-                it.box.width() / max(1f, it.box.height()) in 0.16f..2.4f
-        }.maxByOrNull { it.score }
-        val labelPerson = (labels["person"] ?: 0f) >= 0.62f ||
-            (labels["selfie"] ?: 0f) >= 0.58f ||
-            ((labels["person"] ?: 0f) >= 0.48f && personSupport >= 0.48f)
-        val hasPerson = !nonLiving && (livingFaces.isNotEmpty() ||
-            personObject != null ||
+        val labelPerson = (labels["person"] ?: 0f) >= 0.72f ||
+            (labels["selfie"] ?: 0f) >= 0.68f ||
+            ((labels["person"] ?: 0f) >= 0.60f && personSupport >= 0.60f)
+        val clipPersonWins = clipScores == null ||
+            (clipPerson >= max(clipAnime, clipScreen) - 0.01f &&
+                clipPerson >= max(clipScore("toy"), clipScore("statue")) - 0.04f)
+        val corroboratedFaces = livingFaces.filter {
+            it.landmarks != null || labelPerson || personObject != null
+        }
+        val hasPerson = !nonLiving && clipPersonWins && (corroboratedFaces.isNotEmpty() ||
+            (personObject != null && (clipScores != null || personObject.score >= 0.62f ||
+                labelPerson)) ||
             labelPerson)
 
-        var isPet = !nonLiving && looksLikePet(item)
-        if (!isPet && !nonLiving) {
-            isPet = hasAnimalObject()
+        fun overlapRatio(a: RectF, b: RectF): Float {
+            val overlap = RectF()
+            if (!overlap.setIntersect(a, b)) return 0f
+            return overlap.width() * overlap.height() /
+                max(1f, min(a.width() * a.height(), b.width() * b.height()))
+        }
+        fun distinctAnimal(animal: DetectedObject): Boolean {
+            if (personObject != null && overlapRatio(animal.box, personObject.box) > 0.35f) {
+                return false
+            }
+            return livingFaces.none { overlapRatio(animal.box, it.box) > 0.20f }
+        }
+        fun clipAnimalWins(scores: Map<String, Float>?): Boolean {
+            if (scores == null) return true
+            val animal = scores["real_animal"] ?: -1f
+            val nonLivingScore = maxOf(
+                scores["anime"] ?: -1f, scores["illustration"] ?: -1f,
+                scores["toy"] ?: -1f, scores["statue"] ?: -1f,
+                scores["screenshot"] ?: -1f, scores["document"] ?: -1f
+            )
+            return animal >= nonLivingScore - 0.01f
+        }
+        fun cropClipAnimalWins(scores: Map<String, Float>?): Boolean {
+            if (scores == null) return true
+            val animal = scores["real_animal"] ?: -1f
+            val other = maxOf(
+                scores["real_person"] ?: -1f, scores["anime"] ?: -1f,
+                scores["illustration"] ?: -1f, scores["toy"] ?: -1f,
+                scores["statue"] ?: -1f, scores["screenshot"] ?: -1f,
+                scores["document"] ?: -1f
+            )
+            return animal > other + 0.01f
+        }
+        var isPet = false
+        if (!nonLiving) {
+            val strongAnimals = objects.filter {
+                it.classId in 15..24 &&
+                    it.score >= (if (it.classId in 16..17) 0.55f else 0.60f) &&
+                    it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f &&
+                    distinctAnimal(it)
+            }
+            isPet = strongAnimals.any { animal ->
+                clipAnimalWins(clipScores) &&
+                    !(clipScores != null && clipPerson > clipAnimal + 0.03f &&
+                        animal.score < 0.55f)
+            }
         }
         if (!isPet && !nonLiving) {
             val lowAnimals = objects.filter {
-                it.classId in 15..24 && it.score >= 0.28f &&
-                    it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f
+                it.classId in 15..24 && it.score >= 0.38f &&
+                    it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f &&
+                    distinctAnimal(it)
             }.sortedByDescending { it.score }.take(3)
             for (animal in lowAnimals) {
-                val left = max(0, animal.box.left.toInt())
-                val top = max(0, animal.box.top.toInt())
-                val right = min(bitmap.width, animal.box.right.toInt())
-                val bottom = min(bitmap.height, animal.box.bottom.toInt())
+                val padX = animal.box.width() * 0.18f
+                val padY = animal.box.height() * 0.18f
+                val left = max(0, (animal.box.left - padX).toInt())
+                val top = max(0, (animal.box.top - padY).toInt())
+                val right = min(bitmap.width, (animal.box.right + padX).toInt())
+                val bottom = min(bitmap.height, (animal.box.bottom + padY).toInt())
                 if (right - left < 32 || bottom - top < 32) continue
                 val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
                 try {
@@ -1225,10 +1354,11 @@ private suspend fun detectVision(
                             labeler.process(InputImage.fromBitmap(crop, 0)).awaitTask()
                         }.getOrDefault(emptyList())
                     )
-                    if (ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
-                            (cropLabels[name] ?: 0f) >= threshold - 0.04f
-                        }
-                    ) {
+                    val cropClip = embedder?.clipScoresForBitmap(crop)
+                    val labelOk = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
+                        (cropLabels[name] ?: 0f) >= threshold
+                    }
+                    if (labelOk && cropClipAnimalWins(cropClip)) {
                         isPet = true
                         break
                     }
@@ -1237,10 +1367,12 @@ private suspend fun detectVision(
                 }
             }
         }
-        if (!isPet && !nonLiving) {
-            isPet = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
-                (labels[name] ?: 0f) >= threshold
+        if (!isPet && !nonLiving && !hasPerson) {
+            val strongAnimalLabel = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
+                (labels[name] ?: 0f) >= max(threshold + 0.12f, 0.72f)
             }
+            isPet = strongAnimalLabel && clipAnimalWins(clipScores) &&
+                (clipScores == null || clipAnimal >= clipPerson - 0.01f)
         }
 
         var analysis: PhotoAnalysis? = null
@@ -1795,7 +1927,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + featureTierKey + "|" + locationGranted + "|vision7"
+        "|" + featureTierKey + "|" + locationGranted + "|vision8"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -1816,6 +1948,7 @@ private suspend fun scanMediaInsightsLocked(
             .putLong("completed_until", nextRetry)
             .apply()
     }
+    ensureProfileFaceEmbedding(context)
     val photoAnalysis = loadPhotoAnalysis(context).toMutableMap()
     val photoEmbeddings = loadPhotoEmbeddings(context).toMutableMap()
     var duplicateGroups = loadDuplicateGroups(context)
@@ -1847,22 +1980,21 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v7" + featureTierKey + ":" + key) in faceScanned
+        val faceCached = ("v8" + featureTierKey + ":" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v7" + featureTierKey + ":" + key &&
-                (it.startsWith("v6") || it.startsWith("v7"))
+            it.endsWith(":" + key) && it != "v8" + featureTierKey + ":" + key &&
+                (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v8"))
         }
         if (staleFaceMarkers.isNotEmpty()) {
             faceScanned.removeAll(staleFaceMarkers.toSet()); dirty = true
         }
         if (locationCached && key !in locationScanned) { locationScanned.add(key); dirty = true }
-        val petMismatch = looksLikePet(item) && item.uriString !in pets
         val analysisRetryAt = analysisFailed[key]?.second ?: 0L
         val cachedAnalysis = photoAnalysis[item.uriString]
         val analysisCached = (cachedAnalysis != null && cachedAnalysis.screenScore >= 0f &&
-            ("analysis-v7" + featureTierKey + ":" + key) in faceScanned) ||
+            ("analysis-v8" + featureTierKey + ":" + key) in faceScanned) ||
             analysisRetryAt > nowMs
         val ocrCached = (if (paddleReady) "ocr7paddle:" + key else "ocr7:" + key) in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
@@ -1870,7 +2002,7 @@ private suspend fun scanMediaInsightsLocked(
         val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned ||
             placeRetryAt > nowMs
         val damagedCached = ("v3:" + key) in damagedScanned
-        if (!faceCached || !locationCached || petMismatch || !analysisCached ||
+        if (!faceCached || !locationCached || !analysisCached ||
             !ocrCached || !placeCached || !damagedCached
         ) {
             pending += Pending(
@@ -2017,20 +2149,17 @@ private suspend fun scanMediaInsightsLocked(
                     embeddings.remove(uri)
                 }
             }
-            faceScanned.add("v7" + featureTierKey + ":" + work.key)
+            faceScanned.add("v8" + featureTierKey + ":" + work.key)
             if (vision.analysis != null) {
                 photoAnalysis[uri] = vision.analysis
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v7" + featureTierKey + ":" + work.key)
+                faceScanned.add("analysis-v8" + featureTierKey + ":" + work.key)
             } else if (work.analysis) {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =
                     count to (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
             }
             if (vision.photoEmbedding != null) photoEmbeddings[uri] = vision.photoEmbedding
-        } else if (!item.video && looksLikePet(item)) {
-            val cachedScreen = photoAnalysis[uri]?.screenScore ?: -1f
-            if (cachedScreen < 0.50f) pets.add(uri) else pets.remove(uri)
         }
         if (work.analysis && !work.face) {
             val analyzed = analyzeOnly(context, item, photoEmbedder, nima)
@@ -2044,7 +2173,7 @@ private suspend fun scanMediaInsightsLocked(
                     textScore = max(analyzed.first!!.textScore, previous?.textScore ?: -1f)
                 )
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v7" + featureTierKey + ":" + work.key)
+                faceScanned.add("analysis-v8" + featureTierKey + ":" + work.key)
             } else {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =
