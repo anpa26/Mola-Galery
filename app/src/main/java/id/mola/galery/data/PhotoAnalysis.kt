@@ -37,12 +37,12 @@ data class TripGroup(
     val endSeconds: Long
 )
 
-private fun tfliteInterpreter(context: Context, asset: String): Interpreter {
+private fun tfliteInterpreter(context: Context, asset: String): TfliteModel {
     val model = FeatureModel.file(context, asset).readBytes()
     val buffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
     buffer.put(model)
     buffer.rewind()
-    return Interpreter(buffer, Interpreter.Options().setNumThreads(2))
+    return createTfliteModel(context, FeatureModel, buffer, threads = 2)
 }
 
 private fun squareBitmap(source: Bitmap, size: Int): Bitmap {
@@ -63,7 +63,7 @@ class PhotoEmbedder(context: Context) {
         } else {
             null
         }
-    private val interpreter: Interpreter? = if (clip == null) {
+    private val interpreter: TfliteModel? = if (clip == null) {
         runCatching { tfliteInterpreter(context, "mobilenet_v3_embedder.tflite") }.getOrNull()
     } else {
         null
@@ -82,7 +82,7 @@ class PhotoEmbedder(context: Context) {
 
     fun embed(source: Bitmap): FloatArray? {
         clip?.let { return it.embed(source) }
-        val active = interpreter ?: return null
+        val active = interpreter?.interpreter ?: return null
         val scaled = squareBitmap(source, 224)
         try {
             val pixels = IntArray(224 * 224)
@@ -110,13 +110,14 @@ class PhotoEmbedder(context: Context) {
     }
 
     fun close() {
-        runCatching { interpreter?.close() }
+        interpreter?.close()
         clip?.close()
     }
 }
 
 class NimaAesthetic(context: Context) {
-    private val interpreter = tfliteInterpreter(context, "nima_aesthetic.tflite")
+    private val model = tfliteInterpreter(context, "nima_aesthetic.tflite")
+    private val interpreter: Interpreter get() = model.interpreter
 
     fun score(source: Bitmap): Float {
         val scaled = squareBitmap(source, 224)
@@ -146,7 +147,7 @@ class NimaAesthetic(context: Context) {
     }
 
     fun close() {
-        runCatching { interpreter.close() }
+        model.close()
     }
 }
 

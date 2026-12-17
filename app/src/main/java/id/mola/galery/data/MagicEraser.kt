@@ -23,9 +23,6 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import org.json.JSONObject
-import org.tensorflow.lite.Interpreter
-import org.tensorflow.lite.gpu.CompatibilityList
-import org.tensorflow.lite.gpu.GpuDelegate
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.io.File
@@ -587,29 +584,13 @@ private class MiGanPipeline(private val context: Context) : EraserPipeline {
         val modelBuffer = ByteBuffer.allocateDirect(modelBytes.size).order(ByteOrder.nativeOrder())
         modelBuffer.put(modelBytes)
         modelBuffer.rewind()
-        var gpuDelegate: GpuDelegate? = null
-        var interpreter: Interpreter? = null
+        var tfliteModel: TfliteModel? = null
         try {
-            interpreter = try {
-                val compat = CompatibilityList()
-                if (compat.isDelegateSupportedOnThisDevice) {
-                    val delegate = GpuDelegate(compat.bestOptionsForThisDevice)
-                    gpuDelegate = delegate
-                    Interpreter(modelBuffer, Interpreter.Options().addDelegate(delegate).setNumThreads(4))
-                } else {
-                    Interpreter(modelBuffer, Interpreter.Options().setNumThreads(4))
-                }
-            } catch (error: Throwable) {
-                gpuDelegate?.close()
-                gpuDelegate = null
-                modelBuffer.rewind()
-                Interpreter(modelBuffer, Interpreter.Options().setNumThreads(4))
-            }
+            tfliteModel = createTfliteModel(context, AiEraserModel, modelBuffer, threads = 4)
             onProgress(0.35f)
-            interpreter.run(input, output)
+            tfliteModel.interpreter.run(input, output)
         } finally {
-            interpreter?.close()
-            gpuDelegate?.close()
+            tfliteModel?.close()
         }
         currentCoroutineContext().ensureActive()
         val pixels = IntArray(plane)
@@ -651,17 +632,10 @@ private class DiffusionPipeline(
         alphas
     }
 
-    private fun session(path: String): OrtSession {
-        val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(2)
-            setInterOpNumThreads(1)
-            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            setMemoryPatternOptimization(false)
-            setCPUArenaAllocator(false)
-        }
-        return env.createSession(AiEraserModel.file(context, path).absolutePath, options)
-    }
+    private fun session(path: String): OrtSession = createOrtSession(
+        context, AiEraserModel, AiEraserModel.file(context, path).absolutePath,
+        threads = 2, lowMemory = true
+    )
 
     private fun runFloat(
         session: OrtSession,

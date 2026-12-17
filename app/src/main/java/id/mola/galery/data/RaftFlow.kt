@@ -14,11 +14,7 @@ class RaftFlow(context: Context) {
     init {
         check(FeatureModel.hasFile(context, "raft_large.onnx"))
         val model = FeatureModel.file(context, "raft_large.onnx").readBytes()
-        val options = OrtSession.SessionOptions()
-        options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        options.setIntraOpNumThreads(4)
-        runCatching { options.addNnapi() }
-        session = environment.createSession(model, options)
+        session = createOrtSession(context, FeatureModel, model, threads = 4)
     }
 
     fun medianMotion(first: Bitmap, second: Bitmap): Pair<Float, Float> {

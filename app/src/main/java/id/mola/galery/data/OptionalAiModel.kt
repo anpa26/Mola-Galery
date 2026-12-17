@@ -115,6 +115,16 @@ abstract class OptionalModelPack(
         refresh(context, tier)
     }
 
+    fun selectedCompute(context: Context): ComputeBackend {
+        val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        return ComputeBackend.fromKey(prefs.getString("model_compute_$packKey", null))
+    }
+
+    fun setSelectedCompute(context: Context, backend: ComputeBackend) {
+        context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+            .edit().putString("model_compute_$packKey", backend.key).apply()
+    }
+
     fun presentBytes(context: Context, tier: ModelTier): Long = filesFor(tier).sumOf { modelFile ->
         val target = file(context, modelFile.path)
         val part = File(target.parentFile, target.name + ".part")

@@ -147,6 +147,7 @@ import coil3.compose.AsyncImage
 import java.io.File
 import id.mola.galery.data.AiEraserModel
 import id.mola.galery.data.FeatureModel
+import id.mola.galery.data.ComputeBackend
 import id.mola.galery.data.ModelTier
 import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.deleteMediaDirectly
@@ -4438,6 +4439,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
     val rowScope = rememberCoroutineScope()
     val modelState by pack.state.collectAsState()
     var tier by remember(pack) { mutableStateOf(pack.selectedTier(context)) }
+    var compute by remember(pack) { mutableStateOf(pack.selectedCompute(context)) }
     LaunchedEffect(pack, tier) { pack.refresh(context, tier) }
     val sizeLabel = formatModelSize(pack.totalBytes(tier))
     Column(
@@ -4560,6 +4562,40 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                         color = if (selected) AppTheme.text else GrayColor,
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(AppTheme.overlay.copy(alpha = 0.10f))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            ComputeBackend.entries.forEach { option ->
+                val selected = compute == option
+                Box(
+                    modifier = Modifier.weight(if (option == ComputeBackend.HETEROGENEOUS) 1.9f else 1f)
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) AppTheme.card else Color.Transparent)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            compute = option
+                            pack.setSelectedCompute(context, option)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = option.label,
+                        color = if (selected) AppTheme.text else GrayColor,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1
                     )
                 }
             }

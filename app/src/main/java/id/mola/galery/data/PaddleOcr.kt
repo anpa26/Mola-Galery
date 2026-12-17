@@ -37,12 +37,10 @@ class PaddleOcr(context: Context) {
     private val dictionary: List<String> =
         FeatureModel.file(context, "ppocr_latin_dict.txt").readLines()
 
-    private fun createSession(context: Context, name: String): OrtSession {
-        val options = OrtSession.SessionOptions()
-        options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        options.setIntraOpNumThreads(2)
-        return environment.createSession(FeatureModel.file(context, name).readBytes(), options)
-    }
+    private fun createSession(context: Context, name: String): OrtSession =
+        createOrtSession(
+            context, FeatureModel, FeatureModel.file(context, name).readBytes(), threads = 2
+        )
 
     fun recognize(source: Bitmap): String {
         val boxes = detectBoxes(source)

@@ -17,9 +17,6 @@ import kotlinx.coroutines.ensureActive
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import org.tensorflow.lite.Interpreter
-import org.tensorflow.lite.gpu.CompatibilityList
-import org.tensorflow.lite.gpu.GpuDelegate
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
@@ -149,27 +146,10 @@ object AiEnhance {
         onProgress: (Float) -> Unit
     ): Bitmap {
         val model = loadModel(context)
-        var gpuDelegate: GpuDelegate? = null
-        var interpreter: Interpreter? = null
+        var tfliteModel: TfliteModel? = null
         try {
-            interpreter = try {
-                val compat = CompatibilityList()
-                if (compat.isDelegateSupportedOnThisDevice) {
-                    val delegate = GpuDelegate(compat.bestOptionsForThisDevice)
-                    gpuDelegate = delegate
-                    Interpreter(
-                        model,
-                        Interpreter.Options().addDelegate(delegate).setNumThreads(4)
-                    )
-                } else {
-                    Interpreter(model, Interpreter.Options().setNumThreads(4))
-                }
-            } catch (error: Throwable) {
-                gpuDelegate?.close()
-                gpuDelegate = null
-                Interpreter(model, Interpreter.Options().setNumThreads(4))
-            }
-            val active = interpreter ?: throw IllegalStateException("AI model unavailable")
+            tfliteModel = createTfliteModel(context, FeatureModel, model, threads = 4)
+            val active = tfliteModel.interpreter
             val inputShape = active.getInputTensor(0).shape()
             val tileSize = if (inputShape.size >= 3 && inputShape[1] > 0) inputShape[1] else TILE
             if (inputShape.any { it <= 0 }) {
@@ -237,8 +217,7 @@ object AiEnhance {
         } catch (error: CancellationException) {
             throw error
         } finally {
-            interpreter?.close()
-            gpuDelegate?.close()
+            tfliteModel?.close()
         }
     }
 
@@ -248,12 +227,10 @@ object AiEnhance {
         onProgress: (Float) -> Unit
     ): Bitmap {
         val environment = OrtEnvironment.getEnvironment()
-        val options = OrtSession.SessionOptions()
-        options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        options.setIntraOpNumThreads(4)
-        runCatching { options.addNnapi() }
-        val session = environment.createSession(
-            FeatureModel.file(context, "realesrgan_x4plus_fp16.onnx").readBytes(), options
+        val session = createOrtSession(
+            context, FeatureModel,
+            FeatureModel.file(context, "realesrgan_x4plus_fp16.onnx").readBytes(),
+            threads = 4
         )
         try {
             val tileSize = 128
