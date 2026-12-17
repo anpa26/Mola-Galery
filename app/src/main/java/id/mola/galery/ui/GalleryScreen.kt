@@ -4133,7 +4133,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     OptionalModelRow(
                         pack = FeatureModel,
                         name = "Mola Galery Feature",
-                        sizeLabel = "160.8 MB"
+                        sizeLabel = "33.1 MB"
                     )
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
@@ -4252,14 +4252,6 @@ fun WallpaperEngineSettings() {
     val prefs = remember {
         context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
     }
-    var threeDPanorama by remember {
-        mutableStateOf(
-            prefs.getBoolean(
-                "wallpaper_3d_panorama",
-                prefs.getBoolean("wallpaper_spatial", true)
-            )
-        )
-    }
     var gyro by remember { mutableStateOf(prefs.getBoolean("wallpaper_gyro", true)) }
     var panorama by remember { mutableStateOf(prefs.getBoolean("wallpaper_panorama", false)) }
     val values = remember {
@@ -4284,11 +4276,6 @@ fun WallpaperEngineSettings() {
         WallpaperToggleRow("Gyro Parallax", gyro) {
             gyro = it
             prefs.edit().putBoolean("wallpaper_gyro", it).apply()
-        }
-        WallpaperDivider()
-        WallpaperToggleRow("3D Panorama", threeDPanorama) {
-            threeDPanorama = it
-            prefs.edit().putBoolean("wallpaper_3d_panorama", it).apply()
         }
         WallpaperDivider()
         WallpaperToggleRow("Panorama Parallax", panorama) {
@@ -4322,7 +4309,7 @@ fun WallpaperEngineSettings() {
         WallpaperValueStepper(values, prefs, "Zoom", "wallpaper_zoom", 50, 160, 5)
     }
     Text(
-        text = "Gyro Parallax moves the whole image as you tilt your phone. 3D Panorama uses segmentation and automatic depth to separate the subject from an inpainted background, so the subject stays intact while the background is revealed behind it. Panorama Parallax gives wider, room-like movement with gyro and home-screen swiping. Distance sets how far the image can move in each direction, Sensitivity sets how strongly tilting or swiping reacts, and Zoom sets the image size. 3D Panorama needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
+        text = "Gyro Parallax moves the whole image as you tilt your phone. Panorama Parallax gives wider, room-like movement with gyro and home-screen swiping. Distance sets how far the image can move in each direction, Sensitivity sets how strongly tilting or swiping reacts, and Zoom sets the image size. Rendering and sensors only run while the wallpaper is visible.",
         color = GrayColor,
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
