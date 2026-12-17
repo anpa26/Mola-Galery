@@ -15,7 +15,8 @@ object AppTheme {
         set(value) {
             forceDarkCount = if (value) forceDarkCount + 1 else maxOf(0, forceDarkCount - 1)
         }
-    val dark: Boolean get() = forceDark || mode == 1 || (mode == 2 && systemDark)
+    val appearanceDark: Boolean get() = mode == 1 || (mode == 2 && systemDark)
+    val dark: Boolean get() = forceDark || appearanceDark
     val bg: Color get() = if (dark) Color.Black else Color(0xFFF2F2F7)
     val card: Color get() = if (dark) Color(0xFF1C1C1E) else Color.White
     val card2: Color get() = if (dark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)

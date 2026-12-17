@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
         }.getOrNull()
         runCatching { MolaVault.clearDecryptedCache(this) }
         val prefs = getSharedPreferences("mola", MODE_PRIVATE)
-        AppTheme.mode = prefs.getInt("theme_mode", 1)
+        AppTheme.mode = prefs.getInt("theme_mode", 0)
         AppTheme.fontId = prefs.getString("font_id", "system") ?: "system"
         SingletonImageLoader.setUnsafe(
             ImageLoader.Builder(this)

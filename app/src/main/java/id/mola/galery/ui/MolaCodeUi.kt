@@ -1,5 +1,7 @@
 package id.mola.galery.ui
 
+import android.app.Activity
+import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
@@ -101,6 +105,26 @@ private fun MolaCodePad(
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val backdrop = rememberGlassBackdrop()
+    val darkAppearance = AppTheme.appearanceDark
+    val backgroundColor = if (darkAppearance) Color.Black else Color(0xFFF2F2F7)
+    val textColor = if (darkAppearance) Color.White else Color(0xFF111114)
+    val secondaryColor = if (darkAppearance) Color(0xFFC7C7CC) else Color(0xFF5A5A60)
+    val overlayColor = if (darkAppearance) Color.White else Color.Black
+
+    DisposableEffect(darkAppearance) {
+        var activityContext: android.content.Context? = context
+        while (activityContext is ContextWrapper && activityContext !is Activity) {
+            activityContext = activityContext.baseContext
+        }
+        val window = (activityContext as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        controller?.isAppearanceLightStatusBars = !darkAppearance
+        controller?.isAppearanceLightNavigationBars = !darkAppearance
+        onDispose {
+            controller?.isAppearanceLightStatusBars = !AppTheme.dark
+            controller?.isAppearanceLightNavigationBars = !AppTheme.dark
+        }
+    }
 
     fun heading(): String = when (mode) {
         MolaCodeMode.Unlock -> title
@@ -263,7 +287,7 @@ private fun MolaCodePad(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(AppTheme.bg)
+            .background(backgroundColor)
             .glassSource(backdrop)
     )
     CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
@@ -285,7 +309,7 @@ private fun MolaCodePad(
             ) {
                 Text(
                     text = heading(),
-                    color = AppTheme.text,
+                    color = textColor,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
@@ -293,7 +317,7 @@ private fun MolaCodePad(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = error ?: detail(),
-                    color = if (error != null) Color(0xFFFF453A) else GrayColor,
+                    color = if (error != null) Color(0xFFFF453A) else secondaryColor,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center
                 )
@@ -305,8 +329,8 @@ private fun MolaCodePad(
                                 .size(13.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (index < entered.length) AppTheme.text
-                                    else AppTheme.overlay.copy(alpha = 0.22f)
+                                    if (index < entered.length) textColor
+                                    else overlayColor.copy(alpha = 0.22f)
                                 )
                         )
                     }
@@ -326,8 +350,8 @@ private fun MolaCodePad(
                                 modifier = Modifier
                                     .size(72.dp)
                                     .clip(CircleShape)
-                                    .liquidGlass(CircleShape, tintAlpha = 0.16f, blurDp = 2f)
-                                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.20f), CircleShape)
+                                    .liquidGlass(CircleShape, light = !darkAppearance, tintAlpha = 0.16f, blurDp = 2f)
+                                    .border(0.5.dp, overlayColor.copy(alpha = 0.20f), CircleShape)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
@@ -350,9 +374,9 @@ private fun MolaCodePad(
                                         else -> label
                                     },
                                     color = if (label == "Cancel" && onCancel == null) {
-                                        GrayColor.copy(alpha = 0.35f)
+                                        secondaryColor.copy(alpha = 0.35f)
                                     } else {
-                                        AppTheme.text
+                                        textColor
                                     },
                                     fontSize = if (isAction) 14.sp else 28.sp,
                                     fontWeight = if (isAction) FontWeight.SemiBold else FontWeight.Medium

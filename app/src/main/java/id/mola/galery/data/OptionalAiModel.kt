@@ -24,9 +24,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class ModelTier(val key: String, val label: String) {
-    LIGHT("ringan", "Ringan"),
-    BALANCED("lumayan", "Lumayan"),
-    SMART("pintar", "Pintar");
+    LIGHT("ringan", "Light"),
+    BALANCED("lumayan", "Balanced"),
+    SMART("pintar", "Smart");
 
     companion object {
         fun fromKey(key: String?): ModelTier =
