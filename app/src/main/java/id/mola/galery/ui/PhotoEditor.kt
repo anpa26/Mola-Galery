@@ -1248,7 +1248,7 @@ fun PhotoEditor(
                                             enhanceJob?.cancel()
                                         } else if (!FeatureModel.isDownloaded(context)) {
                                             enhanceMessage =
-                                                "Mola Galery Feature model not downloaded yet. Download it in profile settings under Optional Model."
+                                                "Mola Galery Feature model not downloaded yet."
                                         } else {
                                             enhanceMessage = null
                                             enhanceProgress = 0f
@@ -1374,7 +1374,7 @@ fun PhotoEditor(
                                             enhanceJob?.cancel()
                                         } else if (aiMode == 1 && !AiEraserModel.isDownloaded(context)) {
                                             enhanceMessage =
-                                                "AI Eraser model not downloaded yet. Download it in profile settings under Optional Model."
+                                                "AI Eraser model not downloaded yet."
                                         } else if (aiMode == 1 && eraserStrokes.isEmpty()) {
                                             enhanceMessage = "Paint over what you want to erase first."
                                         } else if (aiMode == 1) {
@@ -1422,7 +1422,7 @@ fun PhotoEditor(
                                             }
                                         } else if (!FeatureModel.isDownloaded(context)) {
                                             enhanceMessage =
-                                                "Mola Galery Feature model not downloaded yet. Download it in profile settings under Optional Model."
+                                                "Mola Galery Feature model not downloaded yet."
                                         } else {
                                             enhanceMessage = null
                                             enhanceProgress = 0f

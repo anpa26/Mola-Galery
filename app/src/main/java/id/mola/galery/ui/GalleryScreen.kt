@@ -3381,20 +3381,6 @@ fun CollectionsOverlay(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
             )
             Spacer(modifier = Modifier.height(18.dp))
-            OptionalModelSection()
-            Spacer(modifier = Modifier.height(10.dp))
-            OptionalModelRow(
-                pack = FeatureModel,
-                name = "Mola Galery Feature",
-                sizeLabel = "33.1 MB"
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            OptionalModelRow(
-                pack = AiEraserModel,
-                name = "AI Eraser",
-                sizeLabel = "1.32 GB"
-            )
-            Spacer(modifier = Modifier.height(18.dp))
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
@@ -3618,6 +3604,20 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     color = GrayColor,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                OptionalModelSection()
+                Spacer(modifier = Modifier.height(10.dp))
+                OptionalModelRow(
+                    pack = FeatureModel,
+                    name = "Mola Galery Feature",
+                    sizeLabel = "33.1 MB"
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OptionalModelRow(
+                    pack = AiEraserModel,
+                    name = "AI Eraser",
+                    sizeLabel = "1.32 GB"
                 )
             }
         }

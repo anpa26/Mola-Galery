@@ -68,7 +68,7 @@ object MagicEraser {
     ): Bitmap {
         if (!AiEraserModel.isDownloaded(context)) {
             throw IllegalStateException(
-                "AI Eraser model not downloaded yet. Download it in profile settings under Optional Model."
+                "AI Eraser model not downloaded yet."
             )
         }
         if (strokes.isEmpty()) throw IllegalStateException("Paint over what you want to erase first")

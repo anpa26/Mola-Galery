@@ -43,8 +43,7 @@ object AiEnhance {
     ): Bitmap {
         if (!FeatureModel.isDownloaded(context)) {
             throw IllegalStateException(
-                "Mola Galery Feature model not downloaded yet. " +
-                    "Download it in profile settings under Optional Model."
+                "Mola Galery Feature model not downloaded yet."
             )
         }
         val source = decodeCapped(context, uri, outScale)

@@ -48,8 +48,7 @@ object VideoStabilize {
     ): File {
         if (!FeatureModel.isDownloaded(context)) {
             throw IllegalStateException(
-                "Mola Galery Feature model not downloaded yet. " +
-                    "Download it in profile settings under Optional Model."
+                "Mola Galery Feature model not downloaded yet."
             )
         }
         val retriever = MediaMetadataRetriever()
