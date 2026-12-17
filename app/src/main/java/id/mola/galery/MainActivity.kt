@@ -35,6 +35,9 @@ import coil3.disk.DiskCache
 import okio.Path.Companion.toOkioPath
 import id.mola.galery.ui.CrashScreen
 import id.mola.galery.ui.MolaScreen
+import id.mola.galery.ui.MolaCodeLockScreen
+import id.mola.galery.data.MolaCode
+import id.mola.galery.data.MolaVault
 import id.mola.galery.util.crashFile
 import id.mola.galery.util.installCrashHandler
 
@@ -71,6 +74,7 @@ class MainActivity : ComponentActivity() {
             if (file.exists()) file.delete()
             text
         }.getOrNull()
+        runCatching { MolaVault.clearDecryptedCache(this) }
         val prefs = getSharedPreferences("mola", MODE_PRIVATE)
         AppTheme.mode = prefs.getInt("theme_mode", 1)
         AppTheme.fontId = prefs.getString("font_id", "system") ?: "system"
@@ -139,12 +143,21 @@ class MainActivity : ComponentActivity() {
                 ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = AppTheme.bg) {
                     var crashText by remember { mutableStateOf(initialCrashText) }
+                    var appUnlocked by remember {
+                        mutableStateOf(!MolaCode.appLockEnabled(this@MainActivity))
+                    }
                     val currentCrash = crashText
                     if (currentCrash != null) {
                         CrashScreen(crashText = currentCrash) {
                             crashFile(this@MainActivity).delete()
                             crashText = null
                         }
+                    } else if (!appUnlocked) {
+                        MolaCodeLockScreen(
+                            title = "Mola Code",
+                            message = "Enter your Mola Code to open Mola Galery.",
+                            onUnlocked = { appUnlocked = true }
+                        )
                     } else {
                         LaunchedEffect(Unit) {
                             Log.d(

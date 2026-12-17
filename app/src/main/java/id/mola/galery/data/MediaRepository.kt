@@ -149,6 +149,10 @@ fun loadFromCollection(context: Context, collectionUri: Uri, video: Boolean, lim
 fun deleteMediaDirectly(context: Context, items: List<MediaItem>): List<Uri> {
     val remaining = mutableListOf<Uri>()
     for (item in items) {
+        if (item.vaultId != null) {
+            if (!MolaVault.deleteEntry(context, item.vaultId)) remaining += item.uri
+            continue
+        }
         val owned = Build.VERSION.SDK_INT < 30 || item.ownerPackage == context.packageName || canManageMedia(context)
         val deleted = owned && runCatching {
             context.contentResolver.delete(item.uri, null, null) > 0
@@ -246,8 +250,15 @@ private fun renameMedia(context: Context, item: MediaItem, wanted: String): Bool
 fun moveToMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
     val remaining = mutableListOf<Uri>()
     for (item in items) {
-        if (isMolaTrashName(item.name)) continue
-        if (!renameMedia(context, item, molaTrashName(item.name))) {
+        if (item.vaultId != null || isMolaTrashName(item.name)) continue
+        if (MolaCode.encryptionEnabled(context)) {
+            val result = MolaVault.encryptItem(context, item, "trash")
+            if (result == null) {
+                remaining += item.uri
+            } else if (result.second != null) {
+                remaining += result.second!!
+            }
+        } else if (!renameMedia(context, item, molaTrashName(item.name))) {
             remaining += item.uri
         }
     }
@@ -255,9 +266,13 @@ fun moveToMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
 }
 
 fun restoreFromMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
-    val renamed = items.filter { isMolaTrashName(it.name) }
-    val systemTrashed = items.filterNot { isMolaTrashName(it.name) }
+    val vaultItems = items.filter { it.vaultId != null }
+    val renamed = items.filter { it.vaultId == null && isMolaTrashName(it.name) }
+    val systemTrashed = items.filter { it.vaultId == null && !isMolaTrashName(it.name) }
     val remaining = mutableListOf<Uri>()
+    for (item in vaultItems) {
+        if (!MolaVault.restoreEntry(context, item.vaultId!!)) remaining += item.uri
+    }
     for (item in renamed) {
         if (!renameMedia(context, item, restoredMolaName(item.name))) {
             remaining += item.uri
@@ -267,8 +282,16 @@ fun restoreFromMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
     return remaining
 }
 
-fun hideMedia(context: Context, item: MediaItem): Boolean =
-    isMolaHideName(item.name) || renameMedia(context, item, molaHideName(item.name))
+fun hideMedia(context: Context, item: MediaItem, allowEncryption: Boolean = true): Boolean {
+    if (item.vaultId != null || isMolaHideName(item.name)) return true
+    if (allowEncryption && MolaCode.encryptionEnabled(context)) {
+        val result = MolaVault.encryptItem(context, item, "hidden") ?: return false
+        return result.second == null
+    }
+    return renameMedia(context, item, molaHideName(item.name))
+}
 
-fun unhideMedia(context: Context, item: MediaItem): Boolean =
-    !isMolaHideName(item.name) || renameMedia(context, item, unhiddenMolaName(item.name))
+fun unhideMedia(context: Context, item: MediaItem): Boolean {
+    if (item.vaultId != null) return MolaVault.restoreEntry(context, item.vaultId)
+    return !isMolaHideName(item.name) || renameMedia(context, item, unhiddenMolaName(item.name))
+}

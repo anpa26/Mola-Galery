@@ -17,7 +17,8 @@ data class MediaItem(
     val lng: Double = 0.0,
     val modifiedSeconds: Long = 0L,
     val sizeBytes: Long = 0L,
-    val trashed: Boolean = false
+    val trashed: Boolean = false,
+    val vaultId: String? = null
 ) {
     val uriString: String = uri.toString()
 }

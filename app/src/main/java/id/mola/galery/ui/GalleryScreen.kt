@@ -156,6 +156,9 @@ import id.mola.galery.data.thumbUri
 import id.mola.galery.data.ThumbnailWorker
 import id.mola.galery.data.prefetchThumbnails
 import id.mola.galery.data.loadTrash
+import id.mola.galery.data.MolaCode
+import id.mola.galery.data.MolaCodeSession
+import id.mola.galery.data.MolaVault
 import id.mola.galery.data.canManageMedia
 import id.mola.galery.data.moveToMolaTrash
 import id.mola.galery.data.restoreFromMolaTrash
@@ -402,6 +405,10 @@ fun MolaScreen() {
     var backdropGeneration by remember { mutableIntStateOf(0) }
     var pendingConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
     var showAbout by remember { mutableStateOf(false) }
+    var vaultHiddenItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var vaultTrashItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var codePrompt by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var pendingVaultIds by remember { mutableStateOf<List<String>>(emptyList()) }
     val gridState = rememberLazyGridState()
     val collectionsListState = rememberLazyListState()
     var collectionsComposed by remember { mutableStateOf(false) }
@@ -428,27 +435,6 @@ fun MolaScreen() {
     }
     fun saveHiddenPrefs() {
         preferences.edit().putStringSet("hidden", hiddenUris.map { it.toString() }.toSet()).apply()
-    }
-    fun toggleHide(item: MediaItem) {
-        val currentlyHidden = item.uri in hiddenUris || isMolaHideName(item.name)
-        refreshScope.launch {
-            if (currentlyHidden) {
-                val renamed = withContext(Dispatchers.IO) { unhideMedia(context, item) }
-                if (renamed) {
-                    hiddenUris = hiddenUris - item.uri
-                    saveHiddenPrefs()
-                    reloadToken++
-                }
-            } else {
-                val renamed = withContext(Dispatchers.IO) { hideMedia(context, item) }
-                if (renamed) {
-                    reloadToken++
-                } else {
-                    hiddenUris = hiddenUris + item.uri
-                    saveHiddenPrefs()
-                }
-            }
-        }
     }
     fun maybeOfferManageMedia(systemAction: () -> Unit) {
         if (Build.VERSION.SDK_INT >= 31 && !canManageMedia(context)) {
@@ -503,13 +489,150 @@ fun MolaScreen() {
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
+        val pendingIds = pendingVaultIds
+        pendingVaultIds = emptyList()
+        if (pendingIds.isNotEmpty()) {
+            refreshScope.launch {
+                withContext(Dispatchers.IO) {
+                    if (result.resultCode == Activity.RESULT_OK) {
+                        MolaVault.activatePending(context, pendingIds)
+                    } else {
+                        MolaVault.rollbackPending(context, pendingIds)
+                    }
+                }
+                reloadToken++
+            }
+        }
         if (result.resultCode == Activity.RESULT_OK) {
             selectMode = false
             selectedUris = emptySet()
             reloadToken++
         }
     }
+    fun launchSystemDelete(remaining: List<Uri>, permanent: Boolean) {
+        if (remaining.isEmpty() || Build.VERSION.SDK_INT < 30) return
+        pendingVaultIds = MolaVault.pendingIdsForUris(context, remaining)
+        val request = if (permanent || pendingVaultIds.isNotEmpty()) {
+            MediaStore.createDeleteRequest(context.contentResolver, remaining)
+        } else {
+            MediaStore.createTrashRequest(context.contentResolver, remaining, true)
+        }
+        maybeOfferManageMedia {
+            deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        }
+    }
 
+
+    fun requireMolaCode(title: String, message: String, action: () -> Unit) {
+        if (MolaCodeSession.unlocked) action()
+        else codePrompt = title to action
+    }
+    fun toggleHide(item: MediaItem) {
+        val currentlyHidden = item.vaultId != null || item.uri in hiddenUris || isMolaHideName(item.name)
+        if (!currentlyHidden && MolaCode.encryptionEnabled(context) && !MolaCodeSession.unlocked) {
+            requireMolaCode(
+                "Mola Code",
+                "Enter your Mola Code to encrypt this file."
+            ) { toggleHide(item) }
+            return
+        }
+        if (item.vaultId != null && !MolaCodeSession.unlocked) {
+            requireMolaCode(
+                "Mola Code",
+                "Enter your Mola Code to unhide this file."
+            ) { toggleHide(item) }
+            return
+        }
+        refreshScope.launch {
+            if (currentlyHidden) {
+                val renamed = withContext(Dispatchers.IO) { unhideMedia(context, item) }
+                if (renamed) {
+                    hiddenUris = hiddenUris - item.uri
+                    saveHiddenPrefs()
+                    reloadToken++
+                }
+            } else {
+                val renamed = withContext(Dispatchers.IO) { hideMedia(context, item) }
+                if (renamed) {
+                    reloadToken++
+                } else if (MolaCode.encryptionEnabled(context)) {
+                    val pending = withContext(Dispatchers.IO) {
+                        MolaVault.pendingIdsForUris(context, listOf(item.uri))
+                    }
+                    if (pending.isNotEmpty()) {
+                        launchSystemDelete(listOf(item.uri), permanent = true)
+                    } else {
+                        pendingConfirm = GlassConfirm(
+                            title = "Could Not Hide File",
+                            message = "The file was not hidden or encrypted. It remains in your library.",
+                            confirmLabel = "OK",
+                            destructive = false
+                        ) {}
+                    }
+                } else {
+                    hiddenUris = hiddenUris + item.uri
+                    saveHiddenPrefs()
+                }
+            }
+        }
+    }
+    fun deleteItemsWithCode(
+        items: List<MediaItem>,
+        permanent: Boolean,
+        onDone: () -> Unit
+    ) {
+        if (!permanent && MolaCode.encryptionEnabled(context) && !MolaCodeSession.unlocked) {
+            requireMolaCode(
+                "Mola Code",
+                "Enter your Mola Code to encrypt deleted files."
+            ) { deleteItemsWithCode(items, permanent, onDone) }
+            return
+        }
+        if (permanent && items.any { it.vaultId != null } && !MolaCodeSession.unlocked) {
+            requireMolaCode(
+                "Mola Code",
+                "Enter your Mola Code to delete encrypted files."
+            ) { deleteItemsWithCode(items, permanent, onDone) }
+            return
+        }
+        refreshScope.launch {
+            val remaining = withContext(Dispatchers.IO) {
+                if (permanent) deleteMediaDirectly(context, items)
+                else moveToMolaTrash(context, items)
+            }
+            if (remaining.isEmpty()) {
+                onDone()
+                reloadToken++
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                launchSystemDelete(remaining, permanent)
+            }
+        }
+    }
+    fun restoreItemsWithCode(items: List<MediaItem>, onDone: () -> Unit) {
+        if (items.any { it.vaultId != null } && !MolaCodeSession.unlocked) {
+            requireMolaCode(
+                "Mola Code",
+                "Enter your Mola Code to restore encrypted files."
+            ) { restoreItemsWithCode(items, onDone) }
+            return
+        }
+        refreshScope.launch {
+            val remaining = withContext(Dispatchers.IO) {
+                restoreFromMolaTrash(context, items)
+            }
+            if (remaining.isEmpty()) {
+                onDone()
+                reloadToken++
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                val request = MediaStore.createTrashRequest(
+                    context.contentResolver, remaining, false
+                )
+                maybeOfferManageMedia {
+                    deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                }
+            }
+        }
+    }
     LaunchedEffect(hasPermission, reloadToken) {
         if (hasPermission) {
             if (allItems.isEmpty()) {
@@ -575,7 +698,28 @@ fun MolaScreen() {
     LaunchedEffect(showTrash, reloadToken) {
         if (showTrash) {
             val loaded = withContext(Dispatchers.IO) { loadTrash(context) }
-            if (loaded != null && loaded != trashItems) trashItems = loaded
+            val vaultLoaded = withContext(Dispatchers.IO) {
+                MolaVault.materializeItems(context, "trash")
+            }
+            if (vaultLoaded != vaultTrashItems) vaultTrashItems = vaultLoaded
+            val merged = ((loaded ?: emptyList()) + vaultLoaded)
+                .sortedByDescending { it.timestampSeconds }
+            if (merged != trashItems) trashItems = merged
+        }
+    }
+    LaunchedEffect(showHidden, reloadToken) {
+        if (showHidden) {
+            val vaultLoaded = withContext(Dispatchers.IO) {
+                MolaVault.materializeItems(context, "hidden")
+            }
+            if (vaultLoaded != vaultHiddenItems) vaultHiddenItems = vaultLoaded
+        }
+    }
+    LaunchedEffect(showHidden, showTrash) {
+        if (!showHidden && !showTrash) {
+            vaultHiddenItems = emptyList()
+            vaultTrashItems = emptyList()
+            withContext(Dispatchers.IO) { MolaVault.clearDecryptedCache(context) }
         }
     }
 
@@ -591,7 +735,7 @@ fun MolaScreen() {
         if (legacy.isNotEmpty()) {
             hideMigrationAttempted = hideMigrationAttempted + legacy.map { it.uri }
             val migrated = withContext(Dispatchers.IO) {
-                legacy.filter { hideMedia(context, it) }.map { it.uri }
+                legacy.filter { hideMedia(context, it, allowEncryption = false) }.map { it.uri }
             }
             if (migrated.isNotEmpty()) {
                 hiddenUris = hiddenUris - migrated.toSet()
@@ -737,7 +881,7 @@ fun MolaScreen() {
         favorites, filter, sortByAdded, hiddenUris, showHidden, showDuplicates,
         showTrash, trashItems, specialFilter, dateFilter, nonHiddenItems, hiddenKeys,
         insights, memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems,
-        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras, searchIndex
+        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras, searchIndex, vaultHiddenItems
     ) {
         visibleItems = withContext(Dispatchers.Default) {
         val duplicateUris = duplicateRanked.map { it.uriString }.toSet()
@@ -745,7 +889,8 @@ fun MolaScreen() {
         val wallpaperUris = wallpaperRanked.map { it.uriString }.toSet()
         val tripUris = tripItems.map { it.uriString }.toSet()
         if (showHidden && !showTrash) {
-            return@withContext allItems.filter { it.uriString in hiddenKeys }
+            return@withContext (allItems.filter { it.uriString in hiddenKeys } + vaultHiddenItems)
+                .sortedByDescending { it.timestampSeconds }
         }
         val sourceItems = if (showTrash) trashItems else allItems
         val searching = searchMode && debouncedSearchQuery.isNotBlank()
@@ -1250,7 +1395,25 @@ fun MolaScreen() {
                                         collectionsCardSize = collectionsCardSize,
                                         featuredContent = featuredContent,
                                         onUtilityClick = { utilityName ->
-                                            when (utilityName) {
+                                            val needsCode = when (utilityName) {
+                                                "Hidden" -> MolaCode.hiddenLockEnabled(context) ||
+                                                    MolaVault.hasEncryptedEntries(context)
+                                                "Recently Deleted" -> MolaCode.trashLockEnabled(context) ||
+                                                    MolaVault.hasEncryptedEntries(context)
+                                                else -> false
+                                            }
+                                            if (needsCode && !MolaCodeSession.unlocked) {
+                                                requireMolaCode(
+                                                    "Mola Code",
+                                                    "Enter your Mola Code to open " + utilityName + "."
+                                                ) {
+                                                    when (utilityName) {
+                                                        "Hidden" -> { showHidden = true; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
+                                                        "Recently Deleted" -> { showTrash = true; showHidden = false; showDuplicates = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
+                                                    }
+                                                    reloadToken++
+                                                }
+                                            } else when (utilityName) {
                                                 "Hidden" -> { showHidden = true; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                                 "Duplicates" -> { showDuplicates = true; showHidden = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                                 "Recently Deleted" -> { showTrash = true; showHidden = false; showDuplicates = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
@@ -1499,20 +1662,9 @@ fun MolaScreen() {
                                     destructive = false
                                 ) {
                                     val restoreItems = visibleItems.filter { it.uri in restoreUris }
-                                    refreshScope.launch {
-                                        val remaining = withContext(Dispatchers.IO) {
-                                            restoreFromMolaTrash(context, restoreItems)
-                                        }
-                                        if (remaining.isEmpty()) {
-                                            selectMode = false
-                                            selectedUris = emptySet()
-                                            reloadToken++
-                                        } else if (Build.VERSION.SDK_INT >= 30) {
-                                            val request = MediaStore.createTrashRequest(
-                                                context.contentResolver, remaining, false
-                                            )
-                                            maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
-                                        }
+                                    restoreItemsWithCode(restoreItems) {
+                                        selectMode = false
+                                        selectedUris = emptySet()
                                     }
                                 }
                             }
@@ -1833,30 +1985,9 @@ fun MolaScreen() {
                                     ) {
                                         val deleteItems = visibleItems.filter { it.uri in deleteUris }
                                         val permanent = showTrash
-                                        refreshScope.launch {
-                                            val remaining = withContext(Dispatchers.IO) {
-                                                if (permanent) deleteMediaDirectly(context, deleteItems)
-                                                else moveToMolaTrash(context, deleteItems)
-                                            }
-                                            if (remaining.isEmpty()) {
-                                                selectMode = false
-                                                selectedUris = emptySet()
-                                                reloadToken++
-                                            } else if (Build.VERSION.SDK_INT >= 30) {
-                                                val request = if (permanent) {
-                                                    MediaStore.createDeleteRequest(
-                                                        context.contentResolver,
-                                                        remaining
-                                                    )
-                                                } else {
-                                                    MediaStore.createTrashRequest(
-                                                        context.contentResolver,
-                                                        remaining,
-                                                        true
-                                                    )
-                                                }
-                                                maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
-                                            }
+                                        deleteItemsWithCode(deleteItems, permanent) {
+                                            selectMode = false
+                                            selectedUris = emptySet()
                                         }
                                     }
                                 },
@@ -2057,7 +2188,7 @@ fun MolaScreen() {
                             }
                             ContextMenuDivider()
                             ContextMenuRow("Show in All Photos", false, { LibraryIcon(AppTheme.text, Modifier.size(20.dp)) }) {
-                                if (menuItem.uri.toString() in hiddenKeys) {
+                                if (menuItem.vaultId != null || menuItem.uri.toString() in hiddenKeys) {
                                     toggleHide(menuItem)
                                 }
                                 selectedAlbum = null
@@ -2076,7 +2207,7 @@ fun MolaScreen() {
                                 contextItem = null
                             }
                             ContextMenuDivider()
-                            val isHidden = menuItem.uri.toString() in hiddenKeys
+                            val isHidden = menuItem.vaultId != null || menuItem.uri.toString() in hiddenKeys
                             ContextMenuRow(
                                 if (isHidden) "Unhide" else "Hide",
                                 false,
@@ -2152,21 +2283,7 @@ fun MolaScreen() {
                                     message = "\"" + displayMolaName(menuItem.name) + "\" will be moved to Recently Deleted.",
                                     confirmLabel = "Delete"
                                 ) {
-                                    refreshScope.launch {
-                                        val remaining = withContext(Dispatchers.IO) {
-                                            moveToMolaTrash(context, listOf(menuItem))
-                                        }
-                                        if (remaining.isEmpty()) {
-                                            reloadToken++
-                                        } else if (Build.VERSION.SDK_INT >= 30) {
-                                            val request = MediaStore.createTrashRequest(
-                                                context.contentResolver,
-                                                remaining,
-                                                true
-                                            )
-                                            maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
-                                        }
-                                    }
+                                    deleteItemsWithCode(listOf(menuItem), permanent = false) {}
                                 }
                             }
                         }
@@ -2238,6 +2355,18 @@ fun MolaScreen() {
             }
             GlassConfirmPopup(pendingConfirm) { pendingConfirm = null }
             AboutMolaPopup(showAbout) { showAbout = false }
+            val activeCodePrompt = codePrompt
+            if (activeCodePrompt != null) {
+                MolaCodeLockScreen(
+                    title = activeCodePrompt.first,
+                    message = "Enter your Mola Code to continue.",
+                    onUnlocked = {
+                        codePrompt = null
+                        activeCodePrompt.second()
+                    },
+                    onCancel = { codePrompt = null }
+                )
+            }
             PermissionSheet(
                 visible = !hasPermission,
                 denied = permissionDenied,
@@ -3668,6 +3797,8 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
                 Spacer(modifier = Modifier.height(14.dp))
+                MolaCodeSettings()
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(text = "Optional Model", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)
@@ -3794,19 +3925,29 @@ fun WallpaperEngineSettings() {
     val prefs = remember {
         context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
     }
-    var intensity by remember { mutableIntStateOf(prefs.getInt("wallpaper_intensity", 70)) }
     var spatial by remember { mutableStateOf(prefs.getBoolean("wallpaper_spatial", true)) }
     var gyro by remember { mutableStateOf(prefs.getBoolean("wallpaper_gyro", true)) }
     var panorama by remember { mutableStateOf(prefs.getBoolean("wallpaper_panorama", false)) }
+    val values = remember {
+        androidx.compose.runtime.mutableStateMapOf<String, Int>().apply {
+            put("wallpaper_intensity", prefs.getInt("wallpaper_intensity", 70))
+            put("wallpaper_left_sensitivity", prefs.getInt("wallpaper_left_sensitivity", 100))
+            put("wallpaper_right_sensitivity", prefs.getInt("wallpaper_right_sensitivity", 100))
+            put("wallpaper_up_sensitivity", prefs.getInt("wallpaper_up_sensitivity", 100))
+            put("wallpaper_down_sensitivity", prefs.getInt("wallpaper_down_sensitivity", 100))
+            put("wallpaper_left_distance", prefs.getInt("wallpaper_left_distance", 100))
+            put("wallpaper_right_distance", prefs.getInt("wallpaper_right_distance", 100))
+            put("wallpaper_up_distance", prefs.getInt("wallpaper_up_distance", 100))
+            put("wallpaper_down_distance", prefs.getInt("wallpaper_down_distance", 100))
+            put("wallpaper_gyro_sensitivity", prefs.getInt("wallpaper_gyro_sensitivity", 100))
+            put("wallpaper_zoom", prefs.getInt("wallpaper_zoom", 100))
+            put("wallpaper_depth_strength", prefs.getInt("wallpaper_depth_strength", 100))
+        }
+    }
     Text(text = "Wallpaper Engine", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
     Column(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)
     ) {
-        WallpaperStepperRow("Parallax Intensity", "$intensity%") { delta ->
-            intensity = (intensity + delta * 10).coerceIn(0, 100)
-            prefs.edit().putInt("wallpaper_intensity", intensity).apply()
-        }
-        WallpaperDivider()
         WallpaperToggleRow("Gyro Parallax", gyro) {
             gyro = it
             prefs.edit().putBoolean("wallpaper_gyro", it).apply()
@@ -3821,12 +3962,68 @@ fun WallpaperEngineSettings() {
             panorama = it
             prefs.edit().putBoolean("wallpaper_panorama", it).apply()
         }
+        WallpaperDivider()
+        WallpaperSectionLabel("Movement")
+        WallpaperValueStepper(values, prefs, "Parallax Intensity", "wallpaper_intensity", 0, 100)
+        WallpaperDivider()
+        WallpaperValueStepper(values, prefs, "Left Distance", "wallpaper_left_distance", 0, 200)
+        WallpaperDivider()
+        WallpaperValueStepper(values, prefs, "Right Distance", "wallpaper_right_distance", 0, 200)
+        WallpaperDivider()
+        WallpaperValueStepper(values, prefs, "Up Distance", "wallpaper_up_distance", 0, 200)
+        WallpaperDivider()
+        WallpaperValueStepper(values, prefs, "Down Distance", "wallpaper_down_distance", 0, 200)
+        WallpaperDivider()
+        WallpaperSectionLabel("Sensitivity")
+        WallpaperValueStepper(values, prefs, "Left Sensitivity", "wallpaper_left_sensitivity", 0, 200)
+        WallpaperDivider()
+        WallpaperValueStepper(values, prefs, "Right Sensitivity", "wallpaper_right_sensitivity", 0, 200)
+        WallpaperDivider()
+        WallpaperValueStepper(values, prefs, "Up Sensitivity", "wallpaper_up_sensitivity", 0, 200)
+        WallpaperDivider()
+        WallpaperValueStepper(values, prefs, "Down Sensitivity", "wallpaper_down_sensitivity", 0, 200)
+        WallpaperDivider()
+        WallpaperValueStepper(values, prefs, "Gyro Sensitivity", "wallpaper_gyro_sensitivity", 0, 200)
+        WallpaperDivider()
+        WallpaperSectionLabel("Image")
+        WallpaperValueStepper(values, prefs, "Zoom", "wallpaper_zoom", 100, 160, 5)
+        WallpaperDivider()
+        WallpaperValueStepper(values, prefs, "Depth Strength", "wallpaper_depth_strength", 0, 200)
     }
     Text(
-        text = "Spatial Depth warps the whole photo by its depth map, so tilting the phone looks like moving a camera left, right, up, and down through the scene. Needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
+        text = "Distance sets how far the image can move in each direction. Sensitivity sets how strongly tilting, swiping, or touching reacts in each direction. Spatial Depth warps the whole photo by its depth map and needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
         color = GrayColor,
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+    )
+}
+
+@Composable
+fun WallpaperValueStepper(
+    values: androidx.compose.runtime.snapshots.SnapshotStateMap<String, Int>,
+    prefs: android.content.SharedPreferences,
+    name: String,
+    key: String,
+    min: Int,
+    max: Int,
+    step: Int = 10
+) {
+    val value = values[key] ?: min
+    WallpaperStepperRow(name, "$value%") { delta ->
+        val next = (value + delta * step).coerceIn(min, max)
+        values[key] = next
+        prefs.edit().putInt(key, next).apply()
+    }
+}
+
+@Composable
+fun WallpaperSectionLabel(name: String) {
+    Text(
+        text = name,
+        color = GrayColor,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 18.dp, top = 14.dp, bottom = 2.dp)
     )
 }
 
@@ -3849,7 +4046,7 @@ fun WallpaperToggleRow(name: String, checked: Boolean, onCheckedChange: (Boolean
 @Composable
 fun WallpaperStepperRow(name: String, value: String, onDelta: (Int) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 15.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(text = name, color = AppTheme.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))

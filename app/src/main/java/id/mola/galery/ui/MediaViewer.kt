@@ -144,6 +144,9 @@ import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedLocation
 import id.mola.galery.data.readMediaLocation
 import id.mola.galery.data.thumbUri
+import id.mola.galery.data.MolaCode
+import id.mola.galery.data.MolaCodeSession
+import id.mola.galery.data.MolaVault
 import android.provider.Settings
 import id.mola.galery.model.MediaItem
 import id.mola.galery.ui.glass.LocalGlassBackdrop
@@ -227,6 +230,8 @@ fun MediaViewer(
     var editorOpen by remember { mutableStateOf(false) }
     var editorItem by remember { mutableStateOf<MediaItem?>(null) }
     var pendingConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
+    var codePrompt by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingVaultIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var extractingText by remember { mutableStateOf(false) }
     var extractedText by remember { mutableStateOf<String?>(null) }
     var extractedCopied by remember { mutableStateOf(false) }
@@ -391,7 +396,73 @@ fun MediaViewer(
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) onBack()
+        val pendingIds = pendingVaultIds
+        pendingVaultIds = emptyList()
+        if (pendingIds.isNotEmpty()) {
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    if (result.resultCode == Activity.RESULT_OK) {
+                        MolaVault.activatePending(context, pendingIds)
+                    } else {
+                        MolaVault.rollbackPending(context, pendingIds)
+                    }
+                }
+                if (result.resultCode == Activity.RESULT_OK) onBack()
+            }
+        } else if (result.resultCode == Activity.RESULT_OK) {
+            onBack()
+        }
+    }
+    fun launchSystemDelete(remaining: List<Uri>, permanent: Boolean) {
+        if (remaining.isEmpty() || Build.VERSION.SDK_INT < 30) return
+        pendingVaultIds = MolaVault.pendingIdsForUris(context, remaining)
+        val request = if (permanent || pendingVaultIds.isNotEmpty()) {
+            MediaStore.createDeleteRequest(context.contentResolver, remaining)
+        } else {
+            MediaStore.createTrashRequest(context.contentResolver, remaining, true)
+        }
+        maybeOfferManageMedia {
+            deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        }
+    }
+    fun deleteWithCode(item: MediaItem, permanent: Boolean) {
+        val needsCode = (!permanent && MolaCode.encryptionEnabled(context)) ||
+            (permanent && item.vaultId != null)
+        if (needsCode && !MolaCodeSession.unlocked) {
+            codePrompt = { deleteWithCode(item, permanent) }
+            return
+        }
+        scope.launch {
+            val remaining = withContext(Dispatchers.IO) {
+                if (permanent) deleteMediaDirectly(context, listOf(item))
+                else moveToMolaTrash(context, listOf(item))
+            }
+            if (remaining.isEmpty()) onBack()
+            else launchSystemDelete(remaining, permanent)
+        }
+    }
+    fun restoreWithCode(item: MediaItem) {
+        if (item.vaultId != null && !MolaCodeSession.unlocked) {
+            codePrompt = { restoreWithCode(item) }
+            return
+        }
+        scope.launch {
+            val remaining = withContext(Dispatchers.IO) {
+                restoreFromMolaTrash(context, listOf(item))
+            }
+            if (remaining.isEmpty()) {
+                onBack()
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                val request = MediaStore.createTrashRequest(
+                    context.contentResolver,
+                    remaining,
+                    false
+                                    )
+                maybeOfferManageMedia {
+                    deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                }
+            }
+        }
     }
 
     Box(
@@ -1014,22 +1085,7 @@ fun MediaViewer(
                                         confirmLabel = "Restore",
                                         destructive = false
                                     ) {
-                                        val targetItem = currentItem
-                                        scope.launch {
-                                            val remaining = withContext(Dispatchers.IO) {
-                                                restoreFromMolaTrash(context, listOf(targetItem))
-                                            }
-                                            if (remaining.isEmpty()) {
-                                                onBack()
-                                            } else if (Build.VERSION.SDK_INT >= 30) {
-                                                val request = MediaStore.createTrashRequest(
-                                                    context.contentResolver,
-                                                    remaining,
-                                                    false
-                                                )
-                                                maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
-                                            }
-                                        }
+                                        restoreWithCode(currentItem)
                                     }
                                 } else {
                                     GlassConfirm(
@@ -1037,22 +1093,7 @@ fun MediaViewer(
                                         message = "\"" + displayMolaName(currentItem.name) + "\" will be moved to Recently Deleted.",
                                         confirmLabel = "Delete"
                                     ) {
-                                        val targetItem = currentItem
-                                        scope.launch {
-                                            val remaining = withContext(Dispatchers.IO) {
-                                                moveToMolaTrash(context, listOf(targetItem))
-                                            }
-                                            if (remaining.isEmpty()) {
-                                                onBack()
-                                            } else if (Build.VERSION.SDK_INT >= 30) {
-                                                val request = MediaStore.createTrashRequest(
-                                                    context.contentResolver,
-                                                    remaining,
-                                                    true
-                                                )
-                                                maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
-                                            }
-                                        }
+                                        deleteWithCode(currentItem, permanent = false)
                                     }
                                 }
                             },
@@ -1094,7 +1135,7 @@ fun MediaViewer(
                         .padding(14.dp)
                 ) {
                     Row(modifier = Modifier.fillMaxWidth()) {
-                        listOf("Copy", "Duplicate", if (inTrash) "Delete Permanently" else if (currentItem.uri in hiddenUris) "Unhide" else "Hide").forEach { menuLabel ->
+                        listOf("Copy", "Duplicate", if (inTrash) "Delete Permanently" else if (currentItem.vaultId != null || currentItem.uri in hiddenUris) "Unhide" else "Hide").forEach { menuLabel ->
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1130,21 +1171,7 @@ fun MediaViewer(
                                                     message = "\"" + displayMolaName(currentItem.name) + "\" will be permanently deleted. This cannot be undone.",
                                                     confirmLabel = "Delete Permanently"
                                                 ) {
-                                                    val targetItem = currentItem
-                                                    scope.launch {
-                                                        val remaining = withContext(Dispatchers.IO) {
-                                                            deleteMediaDirectly(context, listOf(targetItem))
-                                                        }
-                                                        if (remaining.isEmpty()) {
-                                                            onBack()
-                                                        } else if (Build.VERSION.SDK_INT >= 30) {
-                                                            val request = MediaStore.createDeleteRequest(
-                                                                context.contentResolver,
-                                                                remaining
-                                                            )
-                                                            maybeOfferManageMedia { deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build()) }
-                                                        }
-                                                    }
+                                                    deleteWithCode(currentItem, permanent = true)
                                                 }
                                             }
                                             else -> {
@@ -1302,6 +1329,18 @@ fun MediaViewer(
                 }
             }
             GlassConfirmPopup(pendingConfirm) { pendingConfirm = null }
+            val activeCodePrompt = codePrompt
+            if (activeCodePrompt != null) {
+                MolaCodeLockScreen(
+                    title = "Mola Code",
+                    message = "Enter your Mola Code to continue.",
+                    onUnlocked = {
+                        codePrompt = null
+                        activeCodePrompt()
+                    },
+                    onCancel = { codePrompt = null }
+                )
+            }
             ExtractedTextPopup(
                 visible = extractingText || extractedText != null,
                 extracting = extractingText,
