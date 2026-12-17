@@ -35,12 +35,15 @@ object ModelCdn {
 abstract class OptionalModelPack(
     private val dirName: String,
     private val baseUrl: String,
-    val files: List<Pair<String, Long>>
+    val files: List<Pair<String, Long>>,
+    private val displayName: String,
+    private val notificationId: Int
 ) {
     val totalBytes: Long = files.sumOf { it.second }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var downloadJob: Job? = null
+    private var notifier: MolaProgressNotifier? = null
     private val mutableState = MutableStateFlow(OptionalModelState())
     val state: StateFlow<OptionalModelState> = mutableState
 
@@ -77,6 +80,17 @@ abstract class OptionalModelPack(
             refresh(appContext)
             return
         }
+        val activeNotifier = MolaProgressNotifier(
+            appContext,
+            notificationId,
+            "Downloading $displayName",
+            onCancel = { cancelDownload(appContext) }
+        )
+        notifier = activeNotifier
+        activeNotifier.update(
+            (mutableState.value.progress * 100).toInt(),
+            "Keep Mola open or leave it in the background, the download continues"
+        )
         downloadJob = scope.launch {
             mutableState.value = mutableState.value.copy(downloading = true, error = null)
             try {
@@ -86,7 +100,12 @@ abstract class OptionalModelPack(
                     progress = 1f,
                     downloadedBytes = totalBytes
                 )
+                activeNotifier.finish(
+                    "$displayName downloaded",
+                    "The model is ready to use on this device"
+                )
             } catch (error: CancellationException) {
+                activeNotifier.finish()
                 refresh(appContext)
             } catch (error: Throwable) {
                 val present = mutableState.value.downloadedBytes
@@ -96,7 +115,12 @@ abstract class OptionalModelPack(
                     downloadedBytes = present,
                     error = error.message ?: "Download failed"
                 )
+                activeNotifier.finish(
+                    "$displayName download paused",
+                    "Tap Download in Mola to resume where it stopped"
+                )
             } finally {
+                if (notifier === activeNotifier) notifier = null
                 downloadJob = null
             }
         }
@@ -175,11 +199,16 @@ abstract class OptionalModelPack(
 
     private fun publish(bytes: Long) {
         val clamped = bytes.coerceIn(0L, totalBytes)
+        val progress = clamped.toFloat() / totalBytes.toFloat()
         mutableState.value = OptionalModelState(
             downloaded = false,
             downloading = true,
-            progress = clamped.toFloat() / totalBytes.toFloat(),
+            progress = progress,
             downloadedBytes = clamped
+        )
+        notifier?.update(
+            (progress * 100).toInt(),
+            "Keep Mola open or leave it in the background, the download continues"
         )
     }
 }
@@ -188,6 +217,8 @@ abstract class OptionalModelPack(
 object FeatureModel : OptionalModelPack(
     dirName = "feature",
     baseUrl = ModelCdn.FEATURE_BASE_URL,
+    displayName = "Mola Galery Feature",
+    notificationId = MolaNotifications.FEATURE_DOWNLOAD_ID,
     files = listOf(
         "efficientdet_lite0.tflite" to 4563519L,
         "mobilenet_v3_embedder.tflite" to 4117670L,
@@ -203,6 +234,8 @@ object FeatureModel : OptionalModelPack(
 object AiEraserModel : OptionalModelPack(
     dirName = "ai-eraser",
     baseUrl = ModelCdn.AI_ERASER_BASE_URL,
+    displayName = "AI Eraser",
+    notificationId = MolaNotifications.ERASER_DOWNLOAD_ID,
     files = listOf(
         "text_encoder/model.onnx" to 419223L,
         "text_encoder/model_int8.onnx.data" to 123424512L,

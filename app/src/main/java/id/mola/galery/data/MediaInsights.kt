@@ -1689,15 +1689,17 @@ suspend fun scanMediaInsights(
     context: Context,
     items: List<MediaItem>,
     shouldPause: () -> Boolean = { false },
+    onScanActive: (Boolean, Float) -> Unit = { _, _ -> },
     onProgress: (MediaInsights) -> Unit
 ): MediaInsights = scanMutex.withLock {
-    scanMediaInsightsLocked(context, items, shouldPause, onProgress)
+    scanMediaInsightsLocked(context, items, shouldPause, onScanActive, onProgress)
 }
 
 private suspend fun scanMediaInsightsLocked(
     context: Context,
     items: List<MediaItem>,
     shouldPause: () -> Boolean = { false },
+    onScanActive: (Boolean, Float) -> Unit = { _, _ -> },
     onProgress: (MediaInsights) -> Unit
 ): MediaInsights {
     val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
@@ -1881,6 +1883,7 @@ private suspend fun scanMediaInsightsLocked(
         )
         Log.d("MolaInsights", "publish scanning=" + scanning + " progress=" + (progress * 100).toInt() + "%")
         MediaInsightsState.publish(value)
+        onScanActive(scanning, progress)
         onProgress(value)
     }
 
@@ -2111,6 +2114,7 @@ private suspend fun scanMediaInsightsLocked(
             damagedUris = damaged.toSet()
     )
     MediaInsightsState.publish(result)
+    onScanActive(false, 1f)
     onProgress(result)
     return result
 }

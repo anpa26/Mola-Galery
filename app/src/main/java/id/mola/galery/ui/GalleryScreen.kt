@@ -176,6 +176,8 @@ import id.mola.galery.data.parseSearchQuery
 import id.mola.galery.data.searchScore
 import id.mola.galery.data.scanMediaInsights
 import id.mola.galery.data.IndexingWorker
+import id.mola.galery.data.MolaNotifications
+import id.mola.galery.data.MolaProgressNotifier
 import id.mola.galery.data.MediaInsightsState
 import id.mola.galery.data.resetPeoplePetsData
 import id.mola.galery.data.PersonGroup
@@ -223,12 +225,14 @@ fun MolaScreen() {
                 Manifest.permission.READ_MEDIA_IMAGES,
                 Manifest.permission.READ_MEDIA_VIDEO,
                 Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-                Manifest.permission.ACCESS_MEDIA_LOCATION
+                Manifest.permission.ACCESS_MEDIA_LOCATION,
+                Manifest.permission.POST_NOTIFICATIONS
             )
             Build.VERSION.SDK_INT >= 33 -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
                 Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.ACCESS_MEDIA_LOCATION
+                Manifest.permission.ACCESS_MEDIA_LOCATION,
+                Manifest.permission.POST_NOTIFICATIONS
             )
             else -> arrayOf(
                 Manifest.permission.READ_EXTERNAL_STORAGE,
@@ -258,6 +262,9 @@ fun MolaScreen() {
     ) { granted ->
         locationPermissionGranted = granted
     }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
@@ -769,6 +776,18 @@ fun MolaScreen() {
         }
         hash
     }
+    LaunchedEffect(hasPermission, fullMediaLoaded) {
+        if (hasPermission && fullMediaLoaded && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED &&
+            !preferences.getBoolean("notification_offered", false)
+        ) {
+            delay(1200)
+            preferences.edit().putBoolean("notification_offered", true).apply()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     LaunchedEffect(insightsSignature, hasPermission, locationPermissionGranted, collectionsOpened, fullMediaLoaded) {
         if (hasPermission && fullMediaLoaded && nonHiddenItems.isNotEmpty()) {
             if (collectionsOpened) {
@@ -779,14 +798,45 @@ fun MolaScreen() {
                 while (gridState.isScrollInProgress) delay(300)
                 IndexingWorker.schedule(context)
             }
-            withContext(Dispatchers.IO) {
-                scanMediaInsights(
-                    context,
-                    nonHiddenItems,
-                    shouldPause = { gridState.isScrollInProgress || collectionsListState.isScrollInProgress }
-                ) { updated ->
-                    refreshScope.launch { insights = updated }
+            val scanJob = coroutineContext[kotlinx.coroutines.Job]
+            val notifier = MolaProgressNotifier(
+                context.applicationContext,
+                MolaNotifications.INDEXING_ID,
+                "Indexing your media",
+                delayMs = 1500,
+                onCancel = { scanJob?.cancel() }
+            )
+            try {
+                withContext(Dispatchers.IO) {
+                    scanMediaInsights(
+                        context,
+                        nonHiddenItems,
+                        shouldPause = {
+                            gridState.isScrollInProgress || collectionsListState.isScrollInProgress
+                        },
+                        onScanActive = { scanning, progress ->
+                            if (scanning) {
+                                notifier.update(
+                                    (progress * 100).toInt(),
+                                    "Mola is recognizing people, pets, and places on this device"
+                                )
+                            }
+                        }
+                    ) { updated ->
+                        refreshScope.launch { insights = updated }
+                    }
                 }
+                if (notifier.elapsedMs() >= 15000) {
+                    notifier.finish(
+                        "Indexing complete",
+                        "People, pets, places, and search are up to date"
+                    )
+                } else {
+                    notifier.finish()
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                notifier.finish()
+                throw error
             }
         }
     }
@@ -3644,7 +3694,7 @@ fun CollectionsOverlay(
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 if (profileName.equals("Mola Galery", true)) {
                                     profileNameDraft = ""
-                                    profileNameError = "Change your name first. The default name cannot be used."
+                                    profileNameError = "Change your name first before set profile icon"
                                     editProfileNameOpen = true
                                 } else {
                                     profileImageLauncher.launch(arrayOf("image/*"))
@@ -3693,9 +3743,9 @@ fun CollectionsOverlay(
                         }
                     }
                     Spacer(modifier = Modifier.height(14.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                    Box(
+                        modifier = Modifier.widthIn(max = 260.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = profileName,
@@ -3704,11 +3754,12 @@ fun CollectionsOverlay(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .offset(x = 38.dp)
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
