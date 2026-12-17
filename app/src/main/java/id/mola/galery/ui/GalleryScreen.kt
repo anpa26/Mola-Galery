@@ -247,6 +247,7 @@ fun MolaScreen() {
     var openedIndex by remember { mutableStateOf<Int?>(null) }
     var openedItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var contextItem by remember { mutableStateOf<MediaItem?>(null) }
+    var contextWallpaperOpen by remember { mutableStateOf(false) }
     var inCollections by remember { mutableStateOf(false) }
     var collectionsDetail by remember { mutableStateOf(false) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
@@ -1936,6 +1937,28 @@ fun MolaScreen() {
                                 toggleHide(menuItem)
                                 contextItem = null
                             }
+                            if (menuItem.video) {
+                                ContextMenuDivider()
+                                ContextMenuRow("Set Live Wallpaper", false, { PlayIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                    contextWallpaperOpen = !contextWallpaperOpen
+                                }
+                                if (contextWallpaperOpen) {
+                                    listOf("Loop" to true, "Play Once" to false).forEach { (label, loop) ->
+                                        ContextMenuDivider()
+                                        ContextMenuRow(label, false, { CheckIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                            contextWallpaperOpen = false
+                                            contextItem = null
+                                            val targetUri = menuItem.uri
+                                            refreshScope.launch {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    id.mola.galery.data.LiveWallpaper.prepare(context, targetUri, loop)
+                                                }
+                                                if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             ContextMenuDivider()
                             ContextMenuRow("Remove", true, { TrashIcon(Color(0xFFFF6B61), Modifier.size(20.dp)) }) {
                                 contextItem = null
@@ -3342,14 +3365,14 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                         text = importError.orEmpty(),
                         color = Color(0xFFFF453A),
                         fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                     )
                 }
                 Text(
                     text = "The selected font is used across the whole app and saved on this device. Tap + to import a .ttf or .otf font.",
                     color = GrayColor,
                     fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
             }
         }
@@ -3559,7 +3582,7 @@ fun MediaCell(
     onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .aspectRatio(1f)
             .background(AppTheme.card2)
@@ -3570,6 +3593,7 @@ fun MediaCell(
                 onLongClick = onLongClick
             )
     ) {
+        val badgeScale = (maxWidth.value / 130f).coerceIn(0.62f, 1.15f)
         val cellContext = LocalContext.current
         var thumbRetry by remember(item.uriString) { mutableIntStateOf(0) }
         AsyncImage(
@@ -3601,7 +3625,7 @@ fun MediaCell(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(30.dp)
+                    .height((30f * badgeScale).dp)
                     .background(
                         Brush.verticalGradient(
                             listOf(Color.Transparent, Color.Black.copy(alpha = 0.38f))
@@ -3613,24 +3637,25 @@ fun MediaCell(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 6.dp, bottom = 5.dp)
-                    .size(16.dp)
+                    .padding(start = (6f * badgeScale).dp, bottom = (5f * badgeScale).dp)
+                    .size((16f * badgeScale).dp)
             ) {
                 HeartIcon(
                     Color.Black.copy(alpha = 0.65f),
                     Modifier
                         .offset(x = 0.5.dp, y = 1.dp)
-                        .size(16.dp),
+                        .size((16f * badgeScale).dp),
                     filled = true
                 )
-                HeartIcon(Color.White, Modifier.size(16.dp), filled = true)
+                HeartIcon(Color.White, Modifier.size((16f * badgeScale).dp), filled = true)
             }
         }
         if (item.video) {
             Text(
                 text = "${formatDuration(item.durationMs)}",
                 color = Color.White,
-                fontSize = 11.sp,
+                fontSize = (11f * badgeScale).sp,
+                lineHeight = (13f * badgeScale).sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TextStyle(
                     shadow = Shadow(
@@ -3641,7 +3666,7 @@ fun MediaCell(
                 ),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = if (selectMode) 38.dp else 6.dp, bottom = 5.dp)
+                    .padding(end = if (selectMode) 38.dp else (6f * badgeScale).dp, bottom = (5f * badgeScale).dp)
             )
         }
         if (selectMode) {

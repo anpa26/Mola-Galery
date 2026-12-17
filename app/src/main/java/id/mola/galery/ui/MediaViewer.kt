@@ -215,6 +215,7 @@ fun MediaViewer(
     var ellipsisMenuOpen by remember { mutableStateOf(false) }
     var slideshowPlaying by remember { mutableStateOf(false) }
     var addToSubmenuOpen by remember { mutableStateOf(false) }
+    var wallpaperSubmenuOpen by remember { mutableStateOf(false) }
     var adjustOpen by remember { mutableStateOf(false) }
     var editorOpen by remember { mutableStateOf(false) }
     var editorItem by remember { mutableStateOf<MediaItem?>(null) }
@@ -1155,6 +1156,27 @@ fun MediaViewer(
                     }) {
                         ellipsisMenuOpen = false
                         slideshowPlaying = true
+                    }
+                    if (currentItem.video) {
+                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                        MenuRow("Set Live Wallpaper", false, panah = true, icon = {
+                            PlayIcon(Color.White, Modifier.size(19.dp))
+                        }) { wallpaperSubmenuOpen = !wallpaperSubmenuOpen }
+                        if (wallpaperSubmenuOpen) {
+                            listOf("Loop" to true, "Play Once" to false).forEach { (label, loop) ->
+                                MenuRow(label, false) {
+                                    wallpaperSubmenuOpen = false
+                                    ellipsisMenuOpen = false
+                                    val targetUri = currentItem.uri
+                                    scope.launch {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            id.mola.galery.data.LiveWallpaper.prepare(context, targetUri, loop)
+                                        }
+                                        if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (!currentItem.video) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))

@@ -495,6 +495,7 @@ fun PhotoEditor(
     var stabilizeQuality by remember { mutableStateOf(50f) }
     var stabilizedFile by remember(item.uri) { mutableStateOf<java.io.File?>(null) }
     var showBefore by remember(item.uri) { mutableStateOf(false) }
+    var videoPlaying by remember(item.uri) { mutableStateOf(true) }
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
     var future by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
 
@@ -648,18 +649,29 @@ fun PhotoEditor(
                 val stabilized = stabilizedFile
                 if (stabilized != null && enhanceProgress == null) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        EditorVideoPreview(Uri.fromFile(stabilized), item.widthPx, item.heightPx, Modifier.fillMaxSize().graphicsLayer {
-                            alpha = if (showBefore) 0f else 1f
-                        })
-                        if (showBefore) {
-                            EditorVideoPreview(item.uri, item.widthPx, item.heightPx, Modifier.fillMaxSize())
-                        }
+                        EditorVideoPreview(
+                            Uri.fromFile(stabilized), item.widthPx, item.heightPx,
+                            playing = videoPlaying,
+                            onTogglePlay = { videoPlaying = !videoPlaying },
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                alpha = if (showBefore) 0f else 1f
+                            }
+                        )
+                        EditorVideoPreview(
+                            item.uri, item.widthPx, item.heightPx,
+                            playing = videoPlaying,
+                            onTogglePlay = { videoPlaying = !videoPlaying },
+                            showPlayIcon = false,
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                alpha = if (showBefore) 1f else 0f
+                            }
+                        )
                     }
                 } else {
-                    AsyncImage(
-                        model = item.uri,
-                        contentDescription = item.name,
-                        contentScale = ContentScale.Fit,
+                    EditorVideoPreview(
+                        item.uri, item.widthPx, item.heightPx,
+                        playing = videoPlaying && enhanceProgress == null,
+                        onTogglePlay = { videoPlaying = !videoPlaying },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1880,34 +1892,78 @@ private fun androidx.compose.foundation.layout.BoxScope.EdgeHandle(
 }
 
 @Composable
-private fun EditorVideoPreview(uri: Uri, widthPx: Int, heightPx: Int, modifier: Modifier = Modifier) {
+private fun EditorVideoPreview(
+    uri: Uri,
+    widthPx: Int,
+    heightPx: Int,
+    playing: Boolean = true,
+    onTogglePlay: () -> Unit = {},
+    showPlayIcon: Boolean = true,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
+    var videoRatio by remember(uri) {
+        mutableStateOf(if (widthPx > 0 && heightPx > 0) widthPx.toFloat() / heightPx.toFloat() else 16f / 9f)
+    }
     val player = remember(uri) {
         androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
             volume = 0f
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
             setVideoScalingMode(androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            addListener(object : androidx.media3.common.Player.Listener {
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        val displayRatio = videoSize.width.toFloat() / videoSize.height.toFloat() *
+                            videoSize.pixelWidthHeightRatio
+                        videoRatio = if (videoSize.unappliedRotationDegrees % 180 != 0) {
+                            1f / displayRatio
+                        } else {
+                            displayRatio
+                        }
+                    }
+                }
+            })
             setMediaItem(androidx.media3.common.MediaItem.fromUri(uri))
             prepare()
-            play()
         }
+    }
+    LaunchedEffect(player, playing) {
+        if (playing) player.play() else player.pause()
     }
     DisposableEffect(player) {
         onDispose { player.release() }
     }
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
-        val ratio = if (widthPx > 0 && heightPx > 0) widthPx.toFloat() / heightPx.toFloat() else 16f / 9f
+        val ratio = videoRatio
         val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else ratio
         val viewWidth = if (ratio > boxRatio) maxWidth else maxHeight * ratio
         val viewHeight = if (ratio > boxRatio) maxWidth / ratio else maxHeight
-        AndroidView(
-            factory = { viewContext ->
-                android.view.TextureView(viewContext).also { textureView ->
-                    textureView.isOpaque = false
-                    player.setVideoTextureView(textureView)
-                }
-            },
+        Box(
             modifier = Modifier.size(viewWidth, viewHeight)
-        )
+                .pointerInput(uri) {
+                    detectTapGestures(onTap = { onTogglePlay() })
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AndroidView(
+                factory = { viewContext ->
+                    android.view.TextureView(viewContext).also { textureView ->
+                        textureView.isOpaque = false
+                        player.setVideoTextureView(textureView)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!playing && showPlayIcon) {
+                Box(
+                    modifier = Modifier.size(56.dp)
+                        .liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f)
+                        .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PlayIcon(Color.White, Modifier.size(24.dp))
+                }
+            }
+        }
     }
 }
