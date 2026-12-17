@@ -205,6 +205,7 @@ import id.mola.galery.ui.glass.rememberSolidGlassBackdrop
 import id.mola.galery.ui.glass.glassSource
 import id.mola.galery.ui.glass.LiquidBottomTab
 import id.mola.galery.ui.glass.LiquidBottomTabs
+import id.mola.galery.ui.glass.backdrop.Backdrop
 import id.mola.galery.ui.glass.backdrop.backdrops.rememberCombinedBackdrop
 import id.mola.galery.util.formatDuration
 import kotlinx.coroutines.Dispatchers
@@ -3478,6 +3479,7 @@ fun CollectionsOverlay(
     onAboutClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val profileSheetBackdrop = rememberGlassBackdrop()
     val profilePreferences = remember(context) {
         context.getSharedPreferences("mola", Context.MODE_PRIVATE)
     }
@@ -3664,8 +3666,9 @@ fun CollectionsOverlay(
                 .liquidGlass(
                     RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp),
                     useLens = false,
-                    tintAlpha = 0.92f,
-                    blurDp = 32f
+                    tintAlpha = 0.58f,
+                    blurDp = 28f,
+                    exportedBackdrop = profileSheetBackdrop
                 )
                 .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
                 .verticalScroll(rememberScrollState())
@@ -3785,34 +3788,34 @@ fun CollectionsOverlay(
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            SettingsRow("View Full HDR", fullHdr, onFullHdrChange)
+            SettingsRow("View Full HDR", fullHdr, onFullHdrChange, profileSheetBackdrop)
             Text(
                 text = "Automatically adjust the display to show the full dynamic range (HDR) of photos.",
                 color = GrayColor,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
             )
-            SettingsRow("Zoom to Fill Screen", zoomToFill, onZoomToFillChange)
+            SettingsRow("Zoom to Fill Screen", zoomToFill, onZoomToFillChange, profileSheetBackdrop)
             Text(
                 text = "When viewing a photo, hide everything else and focus on the image.",
                 color = GrayColor,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
             )
-            SettingsRow("Show Featured Content", featuredContent, onFeaturedContentChange)
+            SettingsRow("Show Featured Content", featuredContent, onFeaturedContentChange, profileSheetBackdrop)
             Spacer(modifier = Modifier.height(10.dp))
-            SettingsRow("Autoplay Motion", autoplayMotion, onAutoplayMotionChange)
+            SettingsRow("Autoplay Motion", autoplayMotion, onAutoplayMotionChange, profileSheetBackdrop)
             Spacer(modifier = Modifier.height(10.dp))
-            SettingsRow("Loop Video", loopVideo, onLoopVideoChange)
+            SettingsRow("Loop Video", loopVideo, onLoopVideoChange, profileSheetBackdrop)
             Spacer(modifier = Modifier.height(10.dp))
-            SettingsRow("Hide Damaged Files", hideDamagedFiles, onHideDamagedFilesChange)
+            SettingsRow("Hide Damaged Files", hideDamagedFiles, onHideDamagedFilesChange, profileSheetBackdrop)
             Text(
                 text = "Hide photos and videos that could not be read from Library, Search, and Collections. They stay listed under Utilities, Damaged Files.",
                 color = GrayColor,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
             )
-            SettingsRow("Hide Duplicate Files", hideDuplicateFiles, onHideDuplicateFilesChange)
+            SettingsRow("Hide Duplicate Files", hideDuplicateFiles, onHideDuplicateFilesChange, profileSheetBackdrop)
             Text(
                 text = "Keep only the best copy of each duplicate group in Library, Search, and Collections. All copies stay listed under Utilities, Duplicates.",
                 color = GrayColor,
@@ -3918,11 +3921,7 @@ fun CollectionsOverlay(
         }
     }
     if (hiddenSettingsOpen) {
-        CompositionLocalProvider(
-            LocalGlassBackdrop provides rememberSolidGlassBackdrop(AppTheme.bg)
-        ) {
-            HiddenSettingsPage { onHiddenSettingsChange(false) }
-        }
+        HiddenSettingsPage { onHiddenSettingsChange(false) }
     }
     }
 }
@@ -4025,14 +4024,18 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
         context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
             .edit().putString("font_id", importedId).apply()
     }
+    val settingsBackdrop = rememberGlassBackdrop()
+    val inlineBackdrop = rememberSolidGlassBackdrop(AppTheme.card)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AppTheme.bg)
     ) {
+        CompositionLocalProvider(LocalGlassBackdrop provides inlineBackdrop) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .glassSource(settingsBackdrop)
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -4040,13 +4043,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .liquidGlass(CircleShape)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClose() },
-                    contentAlignment = Alignment.Center
-                ) { BackIcon(AppTheme.text, Modifier.size(21.dp)) }
+                Spacer(modifier = Modifier.size(44.dp))
                 Spacer(modifier = Modifier.width(14.dp))
                 Text(text = "Settings", color = AppTheme.text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             }
@@ -4180,20 +4177,33 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                 WallpaperEngineSettings()
             }
         }
-        GlassConfirmPopup(resetConfirm) { resetConfirm = null }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 14.dp)
-                .size(57.dp)
-                .liquidGlass(CircleShape, tintAlpha = 0.10f)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    importLauncher.launch(arrayOf("*/*"))
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(text = "+", color = AppTheme.text, fontSize = 30.sp, fontWeight = FontWeight.Light)
+        }
+        CompositionLocalProvider(LocalGlassBackdrop provides settingsBackdrop) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, top = 10.dp)
+                    .size(44.dp)
+                    .liquidGlass(CircleShape)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClose() },
+                contentAlignment = Alignment.Center
+            ) { BackIcon(AppTheme.text, Modifier.size(21.dp)) }
+            GlassConfirmPopup(resetConfirm) { resetConfirm = null }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 16.dp, bottom = 14.dp)
+                    .size(57.dp)
+                    .liquidGlass(CircleShape, tintAlpha = 0.10f)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        importLauncher.launch(arrayOf("*/*"))
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(text = "+", color = AppTheme.text, fontSize = 30.sp, fontWeight = FontWeight.Light)
+            }
         }
     }
 }
@@ -4584,7 +4594,7 @@ fun formatModelSize(bytes: Long): String {
 }
 
 @Composable
-fun SettingsRow(name: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun SettingsRow(name: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, backdrop: Backdrop? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4595,7 +4605,7 @@ fun SettingsRow(name: String, checked: Boolean, onCheckedChange: (Boolean) -> Un
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(text = name, color = AppTheme.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
-        LiquidSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        LiquidSwitch(checked = checked, onCheckedChange = onCheckedChange, backdropOverride = backdrop)
     }
 }
 

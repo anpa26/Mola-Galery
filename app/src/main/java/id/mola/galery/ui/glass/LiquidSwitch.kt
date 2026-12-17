@@ -56,6 +56,7 @@ import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastFirstOrNull
 import androidx.compose.ui.util.lerp
 import id.mola.galery.ui.AppTheme
+import id.mola.galery.ui.glass.backdrop.Backdrop
 import id.mola.galery.ui.glass.backdrop.backdrops.layerBackdrop
 import id.mola.galery.ui.glass.backdrop.backdrops.rememberBackdrop
 import id.mola.galery.ui.glass.backdrop.backdrops.rememberCombinedBackdrop
@@ -78,9 +79,10 @@ fun LiquidSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    backdropOverride: Backdrop? = null
 ) {
-    val backdrop = LocalGlassBackdrop.current
+    val backdrop = backdropOverride ?: LocalGlassBackdrop.current
     val accentColor = if (AppTheme.dark) Color(0xFF30D158) else Color(0xFF34C759)
     val trackColor =
         if (AppTheme.dark) Color(0xFF787880).copy(0.36f)

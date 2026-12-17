@@ -93,12 +93,13 @@ fun Modifier.liquidGlass(
     saturationBoost: Float = 0.5f,
     backdropOverride: Backdrop? = null,
     tintColor: Color? = null,
-    highlightAlpha: Float = 1f
+    highlightAlpha: Float = 1f,
+    exportedBackdrop: LayerBackdrop? = null
 ): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     var touchPosition by remember { mutableStateOf(Offset.Zero) }
     val glow by animateFloatAsState(if (pressed) 1f else 0f, label = "glassGlow")
-    val base = liquidGlassBase(shape, light, useLens, tintAlpha, blurDp, lensScale, brightness, saturationBoost, backdropOverride, tintColor, highlightAlpha)
+    val base = liquidGlassBase(shape, light, useLens, tintAlpha, blurDp, lensScale, brightness, saturationBoost, backdropOverride, tintColor, highlightAlpha, exportedBackdrop)
     Modifier
         .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -150,7 +151,8 @@ private fun Modifier.liquidGlassBase(
     saturationBoost: Float = 0.5f,
     backdropOverride: Backdrop? = null,
     tintColor: Color? = null,
-    highlightAlpha: Float = 1f
+    highlightAlpha: Float = 1f,
+    exportedBackdrop: LayerBackdrop? = null
 ): Modifier {
     val light = light || !AppTheme.dark
     if (!glassSupported()) {
@@ -169,16 +171,16 @@ private fun Modifier.liquidGlassBase(
     val backdrop = backdropOverride ?: LocalGlassBackdrop.current
     val density = LocalDensity.current
     val blurPx = with(density) {
-        (blurDp ?: if (useLens) BLUR_DP else 18f).dp.toPx()
+        (blurDp ?: if (useLens) BLUR_DP else 2.5f).dp.toPx()
     }
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP * lensScale).dp.toPx() }
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP * lensScale).dp.toPx() }
     val glassTint = if (tintColor != null) {
         tintColor.copy(alpha = tintAlpha ?: 0.55f)
     } else if (light) {
-        Color.White.copy(alpha = tintAlpha ?: if (useLens) 0.18f else 0.78f)
+        Color.White.copy(alpha = tintAlpha ?: if (useLens) 0.18f else 0.50f)
     } else {
-        Color(0xFF1C1C1E).copy(alpha = tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.74f)
+        Color(0xFF1C1C1E).copy(alpha = tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.38f)
     }
 
     return drawBackdrop(
@@ -206,6 +208,7 @@ private fun Modifier.liquidGlassBase(
         } else {
             null
         },
+        exportedBackdrop = exportedBackdrop,
         onDrawSurface = {
             drawRect(color = glassTint, size = size)
         }
