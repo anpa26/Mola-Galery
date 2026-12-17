@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,11 +48,11 @@ import id.mola.galery.ui.glass.glassSource
 import id.mola.galery.ui.glass.liquidGlass
 import id.mola.galery.ui.glass.rememberGlassBackdrop
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val GrayColor: Color get() = AppTheme.secondary
-private val BlueColor = Color(0xFF409CFF)
 
 private enum class MolaCodeMode {
     Unlock,
@@ -108,14 +109,18 @@ private fun MolaCodePad(
     fun detail(): String = when (mode) {
         MolaCodeMode.Unlock -> message
         MolaCodeMode.Create, MolaCodeMode.NewForChange ->
-            "Choose a 4 to 6 digit code. Tap Done when finished."
+            "Your Mola Code is required\nto use some features."
         MolaCodeMode.ConfirmCreate, MolaCodeMode.ConfirmChange ->
             "Enter the same code again."
         MolaCodeMode.CurrentForChange -> "Enter your current Mola Code."
     }
 
     fun submit() {
-        if (busy || entered.length !in 4..6) return
+        val complete = when (mode) {
+            MolaCodeMode.Unlock, MolaCodeMode.CurrentForChange -> entered.length in 4..6
+            else -> entered.length == 6
+        }
+        if (busy || !complete) return
         val code = entered
         when (mode) {
             MolaCodeMode.Create -> {
@@ -188,6 +193,16 @@ private fun MolaCodePad(
         error = null
         entered += digit
         if (entered.length == 6) submit()
+    }
+
+    LaunchedEffect(entered, mode, busy) {
+        if (!busy &&
+            (mode == MolaCodeMode.Unlock || mode == MolaCodeMode.CurrentForChange) &&
+            entered.length in 4..5
+        ) {
+            delay(900)
+            submit()
+        }
     }
 
     BackHandler(enabled = onCancel != null) { onCancel?.invoke() }
@@ -299,32 +314,6 @@ private fun MolaCodePad(
                     }
                     Spacer(modifier = Modifier.height(14.dp))
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .clip(RoundedCornerShape(50))
-                        .liquidGlass(
-                            RoundedCornerShape(50),
-                            tintAlpha = if (entered.length in 4..6 && !busy) 0.72f else 0.20f,
-                            tintColor = BlueColor,
-                            blurDp = 2f
-                        )
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.25f), RoundedCornerShape(50))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            enabled = entered.length in 4..6 && !busy
-                        ) { submit() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (busy) "Checking..." else "Done",
-                        color = Color.White,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
             }
         }
     }
@@ -337,12 +326,34 @@ fun MolaCodeSettings() {
         context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
     }
     var hasCode by remember { mutableStateOf(MolaCode.hasCode(context)) }
-    var appLock by remember { mutableStateOf(prefs.getBoolean("mola_code_app", false)) }
-    var hiddenLock by remember { mutableStateOf(prefs.getBoolean("mola_code_hidden", false)) }
-    var trashLock by remember { mutableStateOf(prefs.getBoolean("mola_code_trash", false)) }
-    var encrypt by remember { mutableStateOf(prefs.getBoolean("mola_code_encrypt", true)) }
+    var appLock by remember {
+        mutableStateOf(hasCode && prefs.getBoolean("mola_code_app", false))
+    }
+    var hiddenLock by remember {
+        mutableStateOf(hasCode && prefs.getBoolean("mola_code_hidden", false))
+    }
+    var trashLock by remember {
+        mutableStateOf(hasCode && prefs.getBoolean("mola_code_trash", false))
+    }
+    var encrypt by remember {
+        mutableStateOf(hasCode && prefs.getBoolean("mola_code_encrypt", true))
+    }
     var padMode by remember { mutableStateOf<MolaCodeMode?>(null) }
-    var pendingSwitch by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(hasCode) {
+        if (!hasCode) {
+            appLock = false
+            hiddenLock = false
+            trashLock = false
+            encrypt = false
+            prefs.edit()
+                .putBoolean("mola_code_app", false)
+                .putBoolean("mola_code_hidden", false)
+                .putBoolean("mola_code_trash", false)
+                .putBoolean("mola_code_encrypt", false)
+                .apply()
+        }
+    }
 
     fun setSwitch(key: String, value: Boolean) {
         when (key) {
@@ -355,12 +366,8 @@ fun MolaCodeSettings() {
     }
 
     fun toggle(key: String, value: Boolean) {
-        if (value && !hasCode) {
-            pendingSwitch = key
-            padMode = MolaCodeMode.Create
-        } else {
-            setSwitch(key, value)
-        }
+        if (!hasCode) return
+        setSwitch(key, value)
     }
 
     Text(
@@ -369,12 +376,7 @@ fun MolaCodeSettings() {
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
     )
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(AppTheme.card)
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -407,24 +409,24 @@ fun MolaCodeSettings() {
             Text(text = "›", color = GrayColor, fontSize = 24.sp)
         }
         WallpaperDivider()
-        MolaCodeSwitchRow("Require Code at App Start", appLock) {
+        MolaCodeSwitchRow("Require Code at App Start", appLock, hasCode) {
             toggle("mola_code_app", it)
         }
         WallpaperDivider()
-        MolaCodeSwitchRow("Require Code for Hidden", hiddenLock) {
+        MolaCodeSwitchRow("Require Code for Hidden", hiddenLock, hasCode) {
             toggle("mola_code_hidden", it)
         }
         WallpaperDivider()
-        MolaCodeSwitchRow("Require Code for Recently Deleted", trashLock) {
+        MolaCodeSwitchRow("Require Code for Recently Deleted", trashLock, hasCode) {
             toggle("mola_code_trash", it)
         }
         WallpaperDivider()
-        MolaCodeSwitchRow("Encrypt Hidden & Deleted", encrypt) {
+        MolaCodeSwitchRow("Encrypt Hidden & Deleted", encrypt, hasCode) {
             toggle("mola_code_encrypt", it)
         }
     }
     Text(
-        text = "Newly hidden or deleted files are encrypted with AES-256-GCM using a random vault key wrapped by your Mola Code. Only someone with the code can open, restore, or unhide them. Files hidden or deleted before this was turned on are not changed. If you forget the code, encrypted files cannot be recovered.",
+        text = "Only someone who knows the Mola Code can access encrypted files.",
         color = GrayColor,
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
@@ -434,7 +436,6 @@ fun MolaCodeSettings() {
     if (activePad != null) {
         Dialog(
             onDismissRequest = {
-                pendingSwitch = null
                 padMode = null
             },
             properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -445,12 +446,12 @@ fun MolaCodeSettings() {
                 message = "Enter your Mola Code.",
                 onDone = {
                     hasCode = MolaCode.hasCode(context)
-                    pendingSwitch?.let { setSwitch(it, true) }
-                    pendingSwitch = null
+                    if (hasCode) {
+                        encrypt = prefs.getBoolean("mola_code_encrypt", true)
+                    }
                     padMode = null
                 },
                 onCancel = {
-                    pendingSwitch = null
                     padMode = null
                 }
             )
@@ -462,6 +463,7 @@ fun MolaCodeSettings() {
 private fun MolaCodeSwitchRow(
     name: String,
     checked: Boolean,
+    enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -478,6 +480,6 @@ private fun MolaCodeSwitchRow(
             modifier = Modifier.weight(1f)
         )
         Spacer(modifier = Modifier.width(12.dp))
-        LiquidSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        LiquidSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }

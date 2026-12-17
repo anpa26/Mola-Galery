@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -76,7 +77,8 @@ import kotlin.math.abs
 fun LiquidSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     val backdrop = LocalGlassBackdrop.current
     val accentColor = if (AppTheme.dark) Color(0xFF30D158) else Color(0xFF34C759)
@@ -128,7 +130,7 @@ fun LiquidSwitch(
         }
     }
     val trackBackdrop = rememberLayerBackdrop()
-    Box(modifier, contentAlignment = Alignment.CenterStart) {
+    Box(modifier.alpha(if (enabled) 1f else 0.4f), contentAlignment = Alignment.CenterStart) {
         Box(
             Modifier
                 .layerBackdrop(trackBackdrop)
@@ -147,7 +149,7 @@ fun LiquidSwitch(
                         else lerp(-padding, -(padding + dragWidth), dampedDragAnimation.value)
                 }
                 .semantics { role = Role.Switch }
-                .then(dampedDragAnimation.modifier)
+                .then(if (enabled) dampedDragAnimation.modifier else Modifier)
                 .drawBackdrop(
                     backdrop = rememberCombinedBackdrop(
                         backdrop,

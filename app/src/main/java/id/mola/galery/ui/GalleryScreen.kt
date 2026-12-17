@@ -3986,7 +3986,7 @@ fun WallpaperEngineSettings() {
         WallpaperValueStepper(values, prefs, "Gyro Sensitivity", "wallpaper_gyro_sensitivity", 0, 200)
         WallpaperDivider()
         WallpaperSectionLabel("Image")
-        WallpaperValueStepper(values, prefs, "Zoom", "wallpaper_zoom", 100, 160, 5)
+        WallpaperValueStepper(values, prefs, "Zoom", "wallpaper_zoom", 50, 160, 5)
         WallpaperDivider()
         WallpaperValueStepper(values, prefs, "Depth Strength", "wallpaper_depth_strength", 0, 200)
     }

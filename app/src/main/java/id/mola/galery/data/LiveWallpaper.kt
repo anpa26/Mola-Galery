@@ -250,6 +250,7 @@ class LiveWallpaperService : WallpaperService() {
         private var depthMap: FloatArray? = null
         private var depthWidth = 0
         private var depthHeight = 0
+        private var lastDepthAttemptMs = 0L
         private var cameraX = 0f
         private var cameraY = 0f
         private var ortSession: OrtSession? = null
@@ -288,7 +289,7 @@ class LiveWallpaperService : WallpaperService() {
                 upDistance = prefs.getInt("wallpaper_up_distance", 100).coerceIn(0, 200) / 100f,
                 downDistance = prefs.getInt("wallpaper_down_distance", 100).coerceIn(0, 200) / 100f,
                 gyroSensitivity = prefs.getInt("wallpaper_gyro_sensitivity", 100).coerceIn(0, 200) / 100f,
-                zoom = prefs.getInt("wallpaper_zoom", 100).coerceIn(100, 160) / 100f,
+                zoom = prefs.getInt("wallpaper_zoom", 100).coerceIn(50, 160) / 100f,
                 depthStrength = prefs.getInt("wallpaper_depth_strength", 100).coerceIn(0, 200) / 100f
             )
         }
@@ -594,8 +595,8 @@ class LiveWallpaperService : WallpaperService() {
                 }
                 val deltaX = gravity[0] - (baseGravityX ?: gravity[0])
                 val deltaZ = gravity[2] - (baseGravityZ ?: gravity[2])
-                val targetX = (-deltaX / 2.2f * settings.gyroSensitivity).coerceIn(-1f, 1f)
-                val targetY = (-deltaZ / 2.2f * settings.gyroSensitivity).coerceIn(-1f, 1f)
+                val targetX = (-deltaX / 1.85f * settings.gyroSensitivity).coerceIn(-1f, 1f)
+                val targetY = (-deltaZ / 1.45f * settings.gyroSensitivity).coerceIn(-1f, 1f)
                 gyroX += (targetX - gyroX) * 0.45f
                 gyroY += (targetY - gyroY) * 0.45f
                 baseGravityX = (baseGravityX ?: gravity[0]) + deltaX * 0.00005f
@@ -608,8 +609,8 @@ class LiveWallpaperService : WallpaperService() {
             }
             val dt = ((event.timestamp - lastGyroTime) / 1_000_000_000f).coerceIn(0f, 0.1f)
             lastGyroTime = event.timestamp
-            gyroX = (gyroX * 0.995f - event.values[1] * dt * 2.4f * settings.gyroSensitivity).coerceIn(-1f, 1f)
-            gyroY = (gyroY * 0.995f - event.values[0] * dt * 2.4f * settings.gyroSensitivity).coerceIn(-1f, 1f)
+            gyroX = (gyroX * 0.995f - event.values[1] * dt * 2.9f * settings.gyroSensitivity).coerceIn(-1f, 1f)
+            gyroY = (gyroY * 0.995f - event.values[0] * dt * 3.8f * settings.gyroSensitivity).coerceIn(-1f, 1f)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -653,7 +654,7 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         private fun estimateDepth(bitmap: Bitmap): FloatArray? {
-            if (!settings.spatial || settings.panorama) return null
+            if (!settings.spatial) return null
             val model = FeatureModel.file(
                 this@LiveWallpaperService,
                 "depth_anything_v2_small_q8.onnx"
@@ -698,17 +699,18 @@ class LiveWallpaperService : WallpaperService() {
                 val range = (high - low).coerceAtLeast(0.0001f)
                 var depth = FloatArray(output.size) { index ->
                     val normalized = ((output[index] - low) / range).coerceIn(0f, 1f)
-                    Math.pow(normalized.toDouble(), 0.85).toFloat()
+                    val stretched = ((normalized - 0.5f) * 1.7f + 0.5f).coerceIn(0f, 1f)
+                    Math.pow(stretched.toDouble(), 0.78).toFloat()
                 }
-                repeat(2) {
+                repeat(1) {
                     val blurred = FloatArray(depth.size)
                     for (y in 0 until size) {
                         for (x in 0 until size) {
                             var sum = 0f
                             var count = 0
-                            for (dy in -2..2) {
+                            for (dy in -1..1) {
                                 val yy = (y + dy).coerceIn(0, size - 1)
-                                for (dx in -2..2) {
+                                for (dx in -1..1) {
                                     val xx = (x + dx).coerceIn(0, size - 1)
                                     sum += depth[yy * size + xx]
                                     count++
@@ -731,15 +733,23 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         private fun ensureCurrentBitmap(files: List<File>) {
-            if (currentBitmap != null || files.isEmpty()) return
-            photoIndex = photoIndex.coerceIn(0, files.lastIndex)
-            currentBitmap = decodePhoto(files[photoIndex])
-            currentBitmap?.let { buildDepthMap(it) }
+            if (files.isEmpty()) return
+            if (currentBitmap == null) {
+                photoIndex = photoIndex.coerceIn(0, files.lastIndex)
+                currentBitmap = decodePhoto(files[photoIndex])
+                lastDepthAttemptMs = System.currentTimeMillis()
+                currentBitmap?.let { buildDepthMap(it) }
+            } else if (settings.spatial && depthMap == null &&
+                System.currentTimeMillis() - lastDepthAttemptMs > 5000L
+            ) {
+                lastDepthAttemptMs = System.currentTimeMillis()
+                currentBitmap?.let { buildDepthMap(it) }
+            }
         }
 
         private fun updateCamera() {
-            val rawX = gyroX + swipeX * 0.55f + touchX * 0.45f
-            val rawY = gyroY + swipeY * 0.45f + touchY * 0.45f
+            val rawX = gyroX + swipeX * 0.75f + touchX * 0.6f
+            val rawY = gyroY + swipeY * 0.65f + touchY * 0.6f
             val targetX = (rawX * if (rawX >= 0f) settings.rightSensitivity else settings.leftSensitivity)
                 .coerceIn(-1f, 1f)
             val targetY = (rawY * if (rawY >= 0f) settings.downSensitivity else settings.upSensitivity)
@@ -759,17 +769,22 @@ class LiveWallpaperService : WallpaperService() {
             val height = canvas.height.toFloat()
             val coverScale = maxOf(width / bitmap.width, height / bitmap.height)
             val excessX = bitmap.width * coverScale - width
-            val neededZoom = if (excessX < width * 0.12f) 1.12f else 1f
-            val scale = coverScale * maxOf(neededZoom, settings.zoom)
+            val excessY = bitmap.height * coverScale - height
+            val neededZoom = if (excessX < width * 0.18f || excessY < height * 0.18f) 1.22f else 1f
+            val scale = coverScale * neededZoom * settings.zoom
             val drawnWidth = bitmap.width * scale
             val drawnHeight = bitmap.height * scale
             val maxOffsetX = maxOf(0f, (drawnWidth - width) / 2f)
             val maxOffsetY = maxOf(0f, (drawnHeight - height) / 2f)
-            val range = 0.25f + settings.intensity * 0.75f
-            val rawOffsetX = -cameraX * range * maxOffsetX
-            val rawOffsetY = -cameraY * range * maxOffsetY * 0.5f
-            val offsetX = (rawOffsetX * distanceX(rawOffsetX)).coerceIn(-maxOffsetX, maxOffsetX)
-            val offsetY = (rawOffsetY * distanceY(rawOffsetY)).coerceIn(-maxOffsetY, maxOffsetY)
+            val range = 0.45f + settings.intensity * 1.05f
+            val travelX = maxOf(maxOffsetX, width * 0.09f)
+            val travelY = maxOf(maxOffsetY, height * 0.07f)
+            val limitX = if (drawnWidth >= width) maxOffsetX else travelX
+            val limitY = if (drawnHeight >= height) maxOffsetY else travelY
+            val rawOffsetX = -cameraX * range * travelX
+            val rawOffsetY = -cameraY * range * travelY
+            val offsetX = (rawOffsetX * distanceX(rawOffsetX)).coerceIn(-limitX, limitX)
+            val offsetY = (rawOffsetY * distanceY(rawOffsetY)).coerceIn(-limitY, limitY)
             val left = (width - drawnWidth) / 2f + offsetX
             val top = (height - drawnHeight) / 2f + offsetY
             paint.alpha = 255
@@ -788,16 +803,20 @@ class LiveWallpaperService : WallpaperService() {
                 settings.leftDistance, settings.rightDistance,
                 settings.upDistance, settings.downDistance
             )
-            val zoom = (1.04f + settings.intensity * 0.04f * maxDistance) * settings.zoom
+            val zoom = (1.07f + settings.intensity * 0.07f * maxDistance) * settings.zoom
             val scale = maxOf(width / bitmap.width, height / bitmap.height) * zoom
             val drawnWidth = bitmap.width * scale
             val drawnHeight = bitmap.height * scale
             val maxOffsetX = maxOf(0f, (drawnWidth - width) / 2f)
             val maxOffsetY = maxOf(0f, (drawnHeight - height) / 2f)
-            val rawOffsetX = -cameraX * settings.intensity * maxOffsetX
-            val rawOffsetY = -cameraY * settings.intensity * maxOffsetY
-            val offsetX = (rawOffsetX * distanceX(rawOffsetX)).coerceIn(-maxOffsetX, maxOffsetX)
-            val offsetY = (rawOffsetY * distanceY(rawOffsetY)).coerceIn(-maxOffsetY, maxOffsetY)
+            val travelX = maxOf(maxOffsetX, width * 0.09f)
+            val travelY = maxOf(maxOffsetY, height * 0.07f)
+            val limitX = if (drawnWidth >= width) maxOffsetX else travelX
+            val limitY = if (drawnHeight >= height) maxOffsetY else travelY
+            val rawOffsetX = -cameraX * settings.intensity * travelX * 1.35f
+            val rawOffsetY = -cameraY * settings.intensity * travelY * 1.55f
+            val offsetX = (rawOffsetX * distanceX(rawOffsetX)).coerceIn(-limitX, limitX)
+            val offsetY = (rawOffsetY * distanceY(rawOffsetY)).coerceIn(-limitY, limitY)
             val left = (width - drawnWidth) / 2f + offsetX
             val top = (height - drawnHeight) / 2f + offsetY
             paint.alpha = 255
@@ -830,14 +849,14 @@ class LiveWallpaperService : WallpaperService() {
             val width = canvas.width.toFloat()
             val height = canvas.height.toFloat()
             val strength = 0.35f + settings.intensity
-            val maxShiftX = width * 0.055f * strength
-            val maxShiftY = height * 0.042f * strength
+            val maxShiftX = width * (if (settings.panorama) 0.09f else 0.07f) * strength
+            val maxShiftY = height * (if (settings.panorama) 0.075f else 0.064f) * strength
             val coverScale = maxOf(width / bitmap.width, height / bitmap.height)
             val coverWidth = bitmap.width * coverScale
             val coverHeight = bitmap.height * coverScale
-            val marginX = 0.62f * maxShiftX * settings.depthStrength *
+            val marginX = 1.0f * maxShiftX * settings.depthStrength *
                 maxOf(settings.leftDistance, settings.rightDistance)
-            val marginY = 0.62f * maxShiftY * settings.depthStrength *
+            val marginY = 1.0f * maxShiftY * settings.depthStrength *
                 maxOf(settings.upDistance, settings.downDistance)
             val zoomX = (width + marginX * 2f) / coverWidth
             val zoomY = (height + marginY * 2f) / coverHeight
@@ -855,7 +874,7 @@ class LiveWallpaperService : WallpaperService() {
                 val v = row.toFloat() / meshHeight
                 for (column in 0..meshWidth) {
                     val u = column.toFloat() / meshWidth
-                    val depth = (sampleDepth(u, v) - 0.38f) * settings.depthStrength
+                    val depth = (sampleDepth(u, v) - 0.42f) * settings.depthStrength * 1.65f
                     val shiftX = -cameraX * depth * maxShiftX
                     val shiftY = -cameraY * depth * maxShiftY
                     verts[index++] = left + u * drawnWidth + shiftX * distanceX(shiftX)
@@ -878,8 +897,8 @@ class LiveWallpaperService : WallpaperService() {
                 updateCamera()
                 val current = currentBitmap
                 if (current != null) {
-                    if (settings.panorama) drawPanorama(canvas, current)
-                    else if (depthMap != null) drawWarped(canvas, current)
+                    if (depthMap != null) drawWarped(canvas, current)
+                    else if (settings.panorama) drawPanorama(canvas, current)
                     else drawCover(canvas, current)
                 }
             } finally {
