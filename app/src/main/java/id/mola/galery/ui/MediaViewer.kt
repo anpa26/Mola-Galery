@@ -139,7 +139,7 @@ import id.mola.galery.data.canManageMedia
 import id.mola.galery.data.moveToMolaTrash
 import id.mola.galery.data.restoreFromMolaTrash
 import id.mola.galery.data.displayMolaName
-import id.mola.galery.data.loadCachedInsights
+import id.mola.galery.data.loadCachedLocation
 import id.mola.galery.data.readMediaLocation
 import id.mola.galery.data.thumbUri
 import android.provider.Settings
@@ -297,27 +297,41 @@ fun MediaViewer(
             pagerState.animateScrollToPage(next)
         }
     }
-    val details = remember(currentItem.uri) {
-        var ukuran = 0L
-        var widthPx = 0
-        var heightPx = 0
-        var jinis = ""
-        context.contentResolver.query(
-            currentItem.uri,
-            arrayOf(MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.MIME_TYPE),
-            null, null, null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                ukuran = cursor.getLong(0)
-                widthPx = cursor.getInt(1)
-                heightPx = cursor.getInt(2)
-                jinis = cursor.getString(3).orEmpty()
+    var details by remember(currentItem.uri) {
+        mutableStateOf(
+            Triple(
+                currentItem.sizeBytes,
+                currentItem.widthPx to currentItem.heightPx,
+                ""
+            )
+        )
+    }
+    LaunchedEffect(currentItem.uri) {
+        val loaded = withContext(Dispatchers.IO) {
+            var ukuran = currentItem.sizeBytes
+            var widthPx = currentItem.widthPx
+            var heightPx = currentItem.heightPx
+            var jinis = ""
+            runCatching {
+                context.contentResolver.query(
+                    currentItem.uri,
+                    arrayOf(MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.MIME_TYPE),
+                    null, null, null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        ukuran = cursor.getLong(0)
+                        widthPx = cursor.getInt(1)
+                        heightPx = cursor.getInt(2)
+                        jinis = cursor.getString(3).orEmpty()
+                    }
+                }
             }
+            Triple(ukuran, widthPx to heightPx, jinis)
         }
-        Triple(ukuran, widthPx to heightPx, jinis)
+        details = loaded
     }
     var infoLocation by remember(currentItem.uri) {
-        mutableStateOf(loadCachedInsights(context, includeSearchIndex = false).locations[currentItem.uri.toString()])
+        mutableStateOf<Pair<Double, Double>?>(null)
     }
     var infoPlaceName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
     var showLocationInPill by remember(currentItem.uri) { mutableStateOf(false) }
@@ -331,7 +345,8 @@ fun MediaViewer(
     }
     LaunchedEffect(currentItem.uri) {
         val point = infoLocation ?: withContext(Dispatchers.IO) {
-            readMediaLocation(context, currentItem)
+            loadCachedLocation(context, currentItem.uri.toString())
+                ?: readMediaLocation(context, currentItem)
         }
         infoLocation = point
         if (point != null && infoPlaceName == null) {
@@ -403,7 +418,10 @@ fun MediaViewer(
                 when {
                     item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress && kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f, { videoView = it }, { if (videoView == it) videoView = null }) { hdr -> if (item.uri == currentItem.uri) currentVideoHdr = hdr }
                     item.video -> AsyncImage(
-                        model = item.uri,
+                        model = remember(item.uri) {
+                            coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
+                                .crossfade(false).build()
+                        },
                         contentDescription = item.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
@@ -874,7 +892,7 @@ fun MediaViewer(
                         val checked = index == pagerState.currentPage
                         AsyncImage(
                             model = remember(item.uri) {
-                                coil3.request.ImageRequest.Builder(context).data(item.uri).size(144)
+                                coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(144)
                                     .crossfade(false).build()
                             },
                             contentDescription = item.name,
@@ -1198,6 +1216,22 @@ fun MediaViewer(
                             }
                         }
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                        MenuRow("Set Live Wallpaper", false, icon = {
+                            PlayIcon(Color.White, Modifier.size(19.dp))
+                        }) {
+                            ellipsisMenuOpen = false
+                            val targetItem = currentItem
+                            val albumPhotos = items.filter { !it.video && it.album == targetItem.album }
+                            val uris = (listOf(targetItem) + albumPhotos.filter { it.uri != targetItem.uri })
+                                .take(20).map { it.uri }
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    id.mola.galery.data.LiveWallpaper.preparePhoto(context, uris)
+                                }
+                                if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                            }
+                        }
+                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Extract Text", false, icon = {
                             TextIcon(Color.White, Modifier.size(19.dp))
                         }) {
@@ -1390,7 +1424,10 @@ fun ZoomableImage(
             )
         } else {
             AsyncImage(
-                model = item.uri,
+                model = remember(item.uri) {
+                    coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
+                        .crossfade(false).build()
+                },
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
                 colorFilter = ColorFilter.colorMatrix(
@@ -1796,7 +1833,29 @@ class VideoController(private val context: Context, private val uri: Uri, val pr
 @Composable
 fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, scrolling: Boolean, onReady: (VideoController) -> Unit, onRelease: (VideoController) -> Unit, onHdrChanged: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
-    val probe = remember(item.uri) { probeVideo(context, item.uri) }
+    var probe by remember(item.uri) { mutableStateOf<VideoProbe?>(null) }
+    LaunchedEffect(item.uri) {
+        probe = withContext(Dispatchers.IO) { probeVideo(context, item.uri) }
+    }
+    val readyProbe = probe
+    if (readyProbe == null) {
+        AsyncImage(
+            model = remember(item.uri) {
+                coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
+                    .crossfade(false).build()
+            },
+            contentDescription = item.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
+        )
+        return
+    }
+    VideoPlayerReady(item, readyProbe, autoplayMotion, loopVideo, muted, scrolling, onReady, onRelease, onHdrChanged)
+}
+
+@Composable
+private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, scrolling: Boolean, onReady: (VideoController) -> Unit, onRelease: (VideoController) -> Unit, onHdrChanged: (Boolean) -> Unit = {}) {
+    val context = LocalContext.current
     val controller = remember(item.uri) { VideoController(context, item.uri, probe) }
     var rendering by remember(item.uri) { mutableStateOf(false) }
     var posterRetry by remember(item.uri) { mutableIntStateOf(0) }
@@ -1845,7 +1904,10 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         androidx.compose.runtime.key(posterRetry) {
         AsyncImage(
-            model = item.uri,
+            model = remember(item.uri, posterRetry) {
+                coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
+                    .crossfade(false).build()
+            },
             onError = { if (posterRetry < 3) posterRetry++ },
             contentDescription = null,
             contentScale = ContentScale.Fit,
@@ -1883,7 +1945,10 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
         }
         if (!rendering) {
             AsyncImage(
-                model = item.uri,
+                model = remember(item.uri, posterRetry) {
+                    coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
+                        .crossfade(false).build()
+                },
                 onError = { if (posterRetry < 3) posterRetry++ },
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,

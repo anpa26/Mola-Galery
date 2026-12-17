@@ -15,8 +15,12 @@ class IndexingWorker(
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val items = loadMedia(applicationContext) ?: return Result.retry()
+        val hidden = applicationContext
+            .getSharedPreferences("mola", Context.MODE_PRIVATE)
+            .getStringSet("hidden", emptySet()).orEmpty()
         val visible = items.filter {
-            !it.name.startsWith(".hide-mola.") && !it.name.startsWith(".trash-mola.")
+            !it.name.startsWith(".hide-mola.") && !it.name.startsWith(".trash-mola.") &&
+                it.uriString !in hidden
         }
         Log.d("MolaInsights", "worker start items=" + visible.size)
         scanMediaInsights(applicationContext, visible) { updated ->

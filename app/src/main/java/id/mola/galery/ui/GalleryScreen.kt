@@ -2096,6 +2096,22 @@ fun MolaScreen() {
                                     }
                                 }
                             }
+                            if (!menuItem.video) {
+                                ContextMenuDivider()
+                                ContextMenuRow("Set Live Wallpaper", false, { PlayIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                    contextItem = null
+                                    val targetItem = menuItem
+                                    val albumPhotos = allItems.filter { !it.video && it.album == targetItem.album }
+                                    val uris = (listOf(targetItem) + albumPhotos.filter { it.uri != targetItem.uri })
+                                        .take(20).map { it.uri }
+                                    refreshScope.launch {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            id.mola.galery.data.LiveWallpaper.preparePhoto(context, uris)
+                                        }
+                                        if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                    }
+                                }
+                            }
                             if (menuItem.video) {
                                 ContextMenuDivider()
                                 ContextMenuRow("Set Live Wallpaper", false, { PlayIcon(AppTheme.text, Modifier.size(20.dp)) }) {
@@ -3606,19 +3622,24 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
                 Spacer(modifier = Modifier.height(14.dp))
-                OptionalModelSection()
-                Spacer(modifier = Modifier.height(10.dp))
-                OptionalModelRow(
-                    pack = FeatureModel,
-                    name = "Mola Galery Feature",
-                    sizeLabel = "33.1 MB"
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                OptionalModelRow(
-                    pack = AiEraserModel,
-                    name = "AI Eraser",
-                    sizeLabel = "1.32 GB"
-                )
+                Text(text = "Optional Model", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)
+                ) {
+                    OptionalModelRow(
+                        pack = FeatureModel,
+                        name = "Mola Galery Feature",
+                        sizeLabel = "33.1 MB"
+                    )
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    OptionalModelRow(
+                        pack = AiEraserModel,
+                        name = "AI Eraser",
+                        sizeLabel = "1.32 GB"
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                WallpaperEngineSettings()
             }
         }
         GlassConfirmPopup(resetConfirm) { resetConfirm = null }
@@ -3722,13 +3743,106 @@ fun UtilityCard(
 }
 
 @Composable
-fun OptionalModelSection() {
+fun WallpaperEngineSettings() {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
+    }
+    var intensity by remember { mutableIntStateOf(prefs.getInt("wallpaper_intensity", 50)) }
+    var slideshow by remember { mutableStateOf(prefs.getBoolean("wallpaper_slideshow", true)) }
+    var interval by remember { mutableIntStateOf(prefs.getInt("wallpaper_interval", 15)) }
+    var fps by remember { mutableIntStateOf(prefs.getInt("wallpaper_fps", 30)) }
+    var blur by remember { mutableStateOf(prefs.getBoolean("wallpaper_blur", true)) }
+    var particles by remember { mutableStateOf(prefs.getBoolean("wallpaper_particles", true)) }
+    var gyro by remember { mutableStateOf(prefs.getBoolean("wallpaper_gyro", true)) }
+    Text(text = "Wallpaper Engine", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)
+    ) {
+        WallpaperStepperRow("Parallax Intensity", "$intensity%") { delta ->
+            intensity = (intensity + delta * 10).coerceIn(0, 100)
+            prefs.edit().putInt("wallpaper_intensity", intensity).apply()
+        }
+        WallpaperDivider()
+        WallpaperToggleRow("Slideshow", slideshow) {
+            slideshow = it
+            prefs.edit().putBoolean("wallpaper_slideshow", it).apply()
+        }
+        WallpaperDivider()
+        WallpaperStepperRow("Slideshow Interval", "${interval}s") { delta ->
+            interval = (interval + delta * 5).coerceIn(5, 120)
+            prefs.edit().putInt("wallpaper_interval", interval).apply()
+        }
+        WallpaperDivider()
+        WallpaperStepperRow("Frame Rate", "$fps FPS") { delta ->
+            fps = (fps + delta * 5).coerceIn(10, 60)
+            prefs.edit().putInt("wallpaper_fps", fps).apply()
+        }
+        WallpaperDivider()
+        WallpaperToggleRow("Blur Background", blur) {
+            blur = it
+            prefs.edit().putBoolean("wallpaper_blur", it).apply()
+        }
+        WallpaperDivider()
+        WallpaperToggleRow("Particles", particles) {
+            particles = it
+            prefs.edit().putBoolean("wallpaper_particles", it).apply()
+        }
+        WallpaperDivider()
+        WallpaperToggleRow("Gyro Parallax", gyro) {
+            gyro = it
+            prefs.edit().putBoolean("wallpaper_gyro", it).apply()
+        }
+    }
     Text(
-        text = "Optional Model",
+        text = "Photo live wallpaper moves with swipe and gyro. Rendering and sensors only run while the wallpaper is visible.",
         color = GrayColor,
         fontSize = 13.sp,
-        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
     )
+}
+
+@Composable
+fun WallpaperDivider() {
+    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+}
+
+@Composable
+fun WallpaperToggleRow(name: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = name, color = AppTheme.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        LiquidSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+fun WallpaperStepperRow(name: String, value: String, onDelta: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = name, color = AppTheme.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text(
+            text = "-",
+            color = BlueColor,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDelta(-1) }
+                .padding(horizontal = 10.dp)
+        )
+        Text(text = value, color = GrayColor, fontSize = 15.sp)
+        Text(
+            text = "+",
+            color = BlueColor,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDelta(1) }
+                .padding(horizontal = 10.dp)
+        )
+    }
 }
 
 @Composable
@@ -3739,13 +3853,11 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, sizeLabel: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(27.dp))
-            .background(AppTheme.overlay.copy(alpha = 0.08f))
-            .padding(horizontal = 18.dp, vertical = 14.dp)
+            .padding(horizontal = 18.dp, vertical = 15.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = name, color = AppTheme.text, fontSize = 16.sp)
+                Text(text = name, color = AppTheme.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     text = when {
                         modelState.downloaded -> "$sizeLabel, downloaded"

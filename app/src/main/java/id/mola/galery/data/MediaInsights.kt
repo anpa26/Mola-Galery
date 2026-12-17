@@ -113,6 +113,20 @@ fun loadCachedInsights(context: Context, includeSearchIndex: Boolean = true): Me
     )
 }
 
+fun loadCachedLocation(context: Context, uri: String): Pair<Double, Double>? {
+    val entries = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+        .getStringSet("locations", emptySet()).orEmpty()
+    for (entry in entries) {
+        val parts = entry.split("|")
+        if (parts.size == 3 && parts[0] == uri) {
+            val lat = parts[1].toDoubleOrNull() ?: return null
+            val lng = parts[2].toDoubleOrNull() ?: return null
+            return lat to lng
+        }
+    }
+    return null
+}
+
 fun loadDamagedUris(context: Context): Set<String> =
     context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
         .getStringSet("damaged", emptySet()).orEmpty().toSet()
@@ -442,7 +456,8 @@ fun clusterPeople(embeddings: Map<String, List<FloatArray>>): List<PersonGroup> 
 
 fun resetPeoplePetsData(context: Context) {
     context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE).edit()
-        .remove("people").remove("pets").remove("face_scanned").commit()
+        .remove("people").remove("pets").remove("face_scanned")
+        .remove("completed_signature").remove("completed_until").commit()
     runCatching { embeddingsFile(context).delete() }
     val cached = loadCachedInsights(context)
     MediaInsightsState.publish(cached)
@@ -458,7 +473,9 @@ private fun saveInsights(
     ocrScanned: Set<String> = emptySet(),
     placeScanned: Set<String> = emptySet(),
     damaged: Set<String> = emptySet(),
-    damagedScanned: Set<String> = emptySet()
+    damagedScanned: Set<String> = emptySet(),
+    analysisFailed: Map<String, Pair<Int, Long>> = emptyMap(),
+    placeFailed: Map<String, Pair<Int, Long>> = emptyMap()
 ) {
     context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE).edit()
         .putStringSet("people", people)
@@ -472,7 +489,24 @@ private fun saveInsights(
         .putStringSet("place_scanned", placeScanned)
         .putStringSet("damaged", damaged)
         .putStringSet("damaged_scanned", damagedScanned)
+        .putStringSet("analysis_failed", encodeFailedMarkers(analysisFailed))
+        .putStringSet("place_failed", encodeFailedMarkers(placeFailed))
         .commit()
+}
+
+private fun encodeFailedMarkers(failed: Map<String, Pair<Int, Long>>): Set<String> =
+    failed.map { (key, value) -> value.first.toString() + "\t" + value.second + "\t" + key }.toSet()
+
+private fun decodeFailedMarkers(stored: Set<String>): MutableMap<String, Pair<Int, Long>> {
+    val result = mutableMapOf<String, Pair<Int, Long>>()
+    for (entry in stored) {
+        val parts = entry.split("\t", limit = 3)
+        if (parts.size != 3) continue
+        val count = parts[0].toIntOrNull() ?: continue
+        val retryAt = parts[1].toLongOrNull() ?: continue
+        result[parts[2]] = count to retryAt
+    }
+    return result
 }
 
 private fun looksLikePet(item: MediaItem): Boolean {
@@ -1195,6 +1229,46 @@ private suspend fun scanMediaInsightsLocked(
     }.toMap().toMutableMap()
     val photos = items.filter { !it.video }.take(1500)
     val videos = items.filter { it.video }.take(1500)
+    val analysisFailed = decodeFailedMarkers(
+        prefs.getStringSet("analysis_failed", emptySet()).orEmpty()
+    )
+    val placeFailed = decodeFailedMarkers(
+        prefs.getStringSet("place_failed", emptySet()).orEmpty()
+    )
+    val photoKeys = photos.map { scanKey(it) }.toSet()
+    analysisFailed.keys.retainAll(photoKeys)
+    placeFailed.keys.retainAll(photoKeys)
+    val featureModelReady = FeatureModel.isDownloaded(context)
+    val locationGranted = Build.VERSION.SDK_INT < 29 ||
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_MEDIA_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+    var signatureHash = 1125899906842597L
+    for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
+    for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
+    val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
+        "|" + featureModelReady + "|" + locationGranted
+    val nowMs = System.currentTimeMillis()
+    if (prefs.getString("completed_signature", null) == librarySignature &&
+        nowMs < prefs.getLong("completed_until", 0L)
+    ) {
+        Log.d("MolaInsights", "scan skipped, library signature already indexed")
+        val cachedResult = loadCachedInsights(context)
+        if (MediaInsightsState.state.value?.scanning == true) {
+            MediaInsightsState.publish(cachedResult)
+            onProgress(cachedResult)
+        }
+        return cachedResult
+    }
+    fun storeCompletedGate() {
+        val nextRetry = (analysisFailed.values + placeFailed.values)
+            .minOfOrNull { it.second } ?: Long.MAX_VALUE
+        prefs.edit()
+            .putString("completed_signature", librarySignature)
+            .putLong("completed_until", nextRetry)
+            .apply()
+    }
     val photoAnalysis = loadPhotoAnalysis(context).toMutableMap()
     val photoEmbeddings = loadPhotoEmbeddings(context).toMutableMap()
     var duplicateGroups = loadDuplicateGroups(context)
@@ -1207,11 +1281,6 @@ private suspend fun scanMediaInsightsLocked(
     val damagedScanned = prefs.getStringSet("damaged_scanned", emptySet()).orEmpty().toMutableSet()
 
     var dirty = false
-    val locationGranted = Build.VERSION.SDK_INT < 29 ||
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_MEDIA_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
     val scannedWithPermission = prefs.getBoolean("location_scanned_with_permission", false)
     if (locationGranted && !scannedWithPermission) {
         if (locations.isEmpty() && locationScanned.isNotEmpty()) {
@@ -1229,7 +1298,6 @@ private suspend fun scanMediaInsightsLocked(
         val ocr: Boolean, val place: Boolean, val damaged: Boolean
     )
     val pending = mutableListOf<Pending>()
-    val featureModelReady = FeatureModel.isDownloaded(context)
     for (item in photos) {
         val key = scanKey(item)
         val faceCached = if (featureModelReady) {
@@ -1243,12 +1311,16 @@ private suspend fun scanMediaInsightsLocked(
             ("v3nomodel:" + key) in faceScanned
         ) { faceScanned.remove("v3nomodel:" + key); dirty = true }
         if (locationCached && key !in locationScanned) { locationScanned.add(key); dirty = true }
-        val petMismatch = looksLikePet(item) != (item.uriString in pets)
-        val analysisCached = item.uriString in photoAnalysis &&
-            !(featureModelReady && ("analysis-nomodel:" + key) in faceScanned)
+        val petMismatch = looksLikePet(item) && item.uriString !in pets
+        val analysisRetryAt = analysisFailed[key]?.second ?: 0L
+        val analysisCached = (item.uriString in photoAnalysis &&
+            !(featureModelReady && ("analysis-nomodel:" + key) in faceScanned)) ||
+            analysisRetryAt > nowMs
         val ocrCached = key in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
-        val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned
+        val placeRetryAt = placeFailed[key]?.second ?: 0L
+        val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned ||
+            placeRetryAt > nowMs
         val damagedCached = ("v3:" + key) in damagedScanned
         if (!faceCached || !locationCached || petMismatch || !analysisCached ||
             !ocrCached || !placeCached || !damagedCached
@@ -1283,7 +1355,7 @@ private suspend fun scanMediaInsightsLocked(
     if (pending.isEmpty()) {
         if (dirty) saveInsights(
             context, people, pets, locations, faceScanned, locationScanned,
-            ocrScanned, placeScanned, damaged, damagedScanned
+            ocrScanned, placeScanned, damaged, damagedScanned, analysisFailed, placeFailed
         )
         val cachedResult = MediaInsights(
             people.toSet(), pets.toSet(), locations.toMap(), scanning = false,
@@ -1299,6 +1371,7 @@ private suspend fun scanMediaInsightsLocked(
             MediaInsightsState.publish(cachedResult)
             onProgress(cachedResult)
         }
+        storeCompletedGate()
         return cachedResult
     }
 
@@ -1374,38 +1447,50 @@ private suspend fun scanMediaInsightsLocked(
             )
             visionOcr = vision.ocrText
             visionDecodeFailed = vision.decodeFailed
-            if (vision.hasFace) people.add(uri) else people.remove(uri)
-            if (vision.isPet) pets.add(uri) else pets.remove(uri)
-            if (vision.embeddings.isNotEmpty()) {
-                embeddings[uri] = vision.embeddings.toMutableList()
+            if (vision.decodeFailed) {
+                if (vision.isPet) pets.add(uri)
             } else {
-                embeddings.remove(uri)
+                if (vision.hasFace) people.add(uri) else people.remove(uri)
+                if (vision.isPet) pets.add(uri) else pets.remove(uri)
+                if (vision.embeddings.isNotEmpty()) {
+                    embeddings[uri] = vision.embeddings.toMutableList()
+                } else {
+                    embeddings.remove(uri)
+                }
             }
             faceScanned.add((if (featureModelReady) "v4:" else "v3nomodel:") + work.key)
             if (vision.analysis != null) {
                 photoAnalysis[uri] = vision.analysis
+                analysisFailed.remove(work.key)
                 if (featureModelReady) {
                     faceScanned.remove("analysis-nomodel:" + work.key)
                 } else {
                     faceScanned.add("analysis-nomodel:" + work.key)
                 }
+            } else if (work.analysis) {
+                val count = (analysisFailed[work.key]?.first ?: 0) + 1
+                analysisFailed[work.key] =
+                    count to (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
             }
             if (vision.photoEmbedding != null) photoEmbeddings[uri] = vision.photoEmbedding
         } else if (!item.video && looksLikePet(item)) {
             pets.add(uri)
-        } else if (!item.video) {
-            pets.remove(uri)
         }
         if (work.analysis && !work.face) {
             val analyzed = analyzeOnly(context, item, photoEmbedder, nima)
             if (analyzed.first != null) {
                 val previousFaceY = photoAnalysis[uri]?.faceCenterY ?: -1f
                 photoAnalysis[uri] = analyzed.first!!.copy(faceCenterY = previousFaceY)
+                analysisFailed.remove(work.key)
                 if (featureModelReady) {
                     faceScanned.remove("analysis-nomodel:" + work.key)
                 } else {
                     faceScanned.add("analysis-nomodel:" + work.key)
                 }
+            } else {
+                val count = (analysisFailed[work.key]?.first ?: 0) + 1
+                analysisFailed[work.key] =
+                    count to (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
             }
             if (analyzed.second != null) photoEmbeddings[uri] = analyzed.second!!
         }
@@ -1429,23 +1514,40 @@ private suspend fun scanMediaInsightsLocked(
         } else {
             null
         }
-        if (placePoint != null && uri !in placeNames && work.key !in placeScanned) {
+        val placeRetryAt = placeFailed[work.key]?.second ?: 0L
+        if (placePoint != null && uri !in placeNames && work.key !in placeScanned &&
+            placeRetryAt <= System.currentTimeMillis()
+        ) {
             val coordKey = String.format(
                 Locale.US, "%.3f,%.3f", placePoint.first, placePoint.second
             )
             val cachedName = geocodeCache[coordKey]
             if (cachedName != null) {
+                placeFailed.remove(work.key)
                 if (cachedName.isNotBlank()) placeNames[uri] = cachedName
                 else placeScanned.add(work.key)
             } else if (geocodeFailures < 3) {
                 val name = reverseGeocodePlace(context, placePoint.first, placePoint.second)
                 if (name == null) {
                     geocodeFailures++
+                    val count = (placeFailed[work.key]?.first ?: 0) + 1
+                    val backoffDays = when (count) {
+                        1 -> 1L
+                        2 -> 3L
+                        else -> 7L
+                    }
+                    placeFailed[work.key] = count to
+                        (System.currentTimeMillis() + backoffDays * 24 * 60 * 60 * 1000)
                 } else {
+                    placeFailed.remove(work.key)
                     geocodeCache[coordKey] = name
                     if (name.isNotBlank()) placeNames[uri] = name
                     else placeScanned.add(work.key)
                 }
+            } else {
+                val count = placeFailed[work.key]?.first ?: 0
+                placeFailed[work.key] =
+                    count to (System.currentTimeMillis() + 12L * 60 * 60 * 1000)
             }
         }
         if (work.damaged) {
@@ -1468,7 +1570,7 @@ private suspend fun scanMediaInsightsLocked(
         if (changedSincePublish >= 50) {
             saveInsights(
                 context, people, pets, locations, faceScanned, locationScanned,
-                ocrScanned, placeScanned, damaged, damagedScanned
+                ocrScanned, placeScanned, damaged, damagedScanned, analysisFailed, placeFailed
             )
             saveFaceEmbeddings(context, embeddings)
             savePhotoAnalysis(context, photoAnalysis)
@@ -1490,7 +1592,7 @@ private suspend fun scanMediaInsightsLocked(
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 saveInsights(
                     context, people, pets, locations, faceScanned, locationScanned,
-                    ocrScanned, placeScanned, damaged, damagedScanned
+                    ocrScanned, placeScanned, damaged, damagedScanned, analysisFailed, placeFailed
                 )
                 saveFaceEmbeddings(context, embeddings)
                 savePhotoAnalysis(context, photoAnalysis)
@@ -1503,6 +1605,7 @@ private suspend fun scanMediaInsightsLocked(
         duplicateGroups = groupDuplicates(photos, photoAnalysis, photoEmbeddings)
         saveDuplicateGroups(context, duplicateGroups)
     }
+    storeCompletedGate()
     val result = MediaInsights(
         people.toSet(), pets.toSet(), locations.toMap(),
         scanning = false, progress = 1f, personGroups = clusterPeople(embeddings),
