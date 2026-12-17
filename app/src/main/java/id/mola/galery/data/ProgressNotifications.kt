@@ -64,7 +64,7 @@ object MolaNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_mola)
             .setContentTitle(title)
         if (text.isNotBlank()) builder.setContentText(text)
         return builder
@@ -99,7 +99,7 @@ object MolaNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_mola)
             .setContentTitle(title)
             .setContentText(text)
             .setAutoCancel(true)

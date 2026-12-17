@@ -44,6 +44,15 @@ fun loadMedia(context: Context): List<MediaItem>? {
         .sortedByDescending { it.timestampSeconds }
 }
 
+fun specificMediaStoreUris(uris: List<Uri>): List<Uri> = uris.mapNotNull { uri ->
+    val id = uri.lastPathSegment?.toLongOrNull()
+    if (uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY && id != null && id > 0) {
+        uri.buildUpon().clearQuery().fragment(null).build()
+    } else {
+        null
+    }
+}
+
 fun canManageMedia(context: Context): Boolean =
     Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(context)
 
@@ -150,7 +159,7 @@ fun deleteMediaDirectly(context: Context, items: List<MediaItem>): List<Uri> {
     val remaining = mutableListOf<Uri>()
     for (item in items) {
         if (item.vaultId != null) {
-            if (!MolaVault.deleteEntry(context, item.vaultId)) remaining += item.uri
+            MolaVault.deleteEntry(context, item.vaultId)
             continue
         }
         val owned = Build.VERSION.SDK_INT < 30 || item.ownerPackage == context.packageName || canManageMedia(context)
@@ -271,12 +280,10 @@ fun restoreFromMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
     val systemTrashed = items.filter { it.vaultId == null && !isMolaTrashName(it.name) }
     val remaining = mutableListOf<Uri>()
     for (item in vaultItems) {
-        if (!MolaVault.restoreEntry(context, item.vaultId!!)) remaining += item.uri
+        MolaVault.restoreEntry(context, item.vaultId!!)
     }
     for (item in renamed) {
-        if (!renameMedia(context, item, restoredMolaName(item.name))) {
-            remaining += item.uri
-        }
+        renameMedia(context, item, restoredMolaName(item.name))
     }
     remaining += trashMediaDirectly(context, systemTrashed, false)
     return remaining

@@ -140,6 +140,7 @@ import id.mola.galery.data.deleteMediaDirectly
 import id.mola.galery.data.canManageMedia
 import id.mola.galery.data.moveToMolaTrash
 import id.mola.galery.data.restoreFromMolaTrash
+import id.mola.galery.data.specificMediaStoreUris
 import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedLocation
 import id.mola.galery.data.readMediaLocation
@@ -414,13 +415,16 @@ fun MediaViewer(
         }
     }
     fun launchSystemDelete(remaining: List<Uri>, permanent: Boolean) {
-        if (remaining.isEmpty() || Build.VERSION.SDK_INT < 30) return
-        pendingVaultIds = MolaVault.pendingIdsForUris(context, remaining)
-        val request = if (permanent || pendingVaultIds.isNotEmpty()) {
-            MediaStore.createDeleteRequest(context.contentResolver, remaining)
-        } else {
-            MediaStore.createTrashRequest(context.contentResolver, remaining, true)
-        }
+        val specific = specificMediaStoreUris(remaining)
+        if (specific.isEmpty() || Build.VERSION.SDK_INT < 30) return
+        pendingVaultIds = MolaVault.pendingIdsForUris(context, specific)
+        val request = runCatching {
+            if (permanent || pendingVaultIds.isNotEmpty()) {
+                MediaStore.createDeleteRequest(context.contentResolver, specific)
+            } else {
+                MediaStore.createTrashRequest(context.contentResolver, specific, true)
+            }
+        }.getOrNull() ?: return
         maybeOfferManageMedia {
             deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
         }
@@ -453,13 +457,14 @@ fun MediaViewer(
             if (remaining.isEmpty()) {
                 onBack()
             } else if (Build.VERSION.SDK_INT >= 30) {
-                val request = MediaStore.createTrashRequest(
-                    context.contentResolver,
-                    remaining,
-                    false
-                                    )
-                maybeOfferManageMedia {
-                    deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                val specific = specificMediaStoreUris(remaining)
+                val request = if (specific.isEmpty()) null else runCatching {
+                    MediaStore.createTrashRequest(context.contentResolver, specific, false)
+                }.getOrNull()
+                if (request != null) {
+                    maybeOfferManageMedia {
+                        deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                    }
                 }
             }
         }
