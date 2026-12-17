@@ -1,6 +1,5 @@
 package id.mola.galery.data
 
-import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -9,6 +8,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
@@ -26,8 +26,8 @@ class IndexingWorker(
         val notification = MolaNotifications.buildProgress(
             applicationContext,
             MolaNotifications.INDEXING_ID,
-            "Indexing your media",
-            "Mola is recognizing people, pets, and places on this device",
+            "Mola is recognizing your media",
+            "",
             0
         )
         return if (Build.VERSION.SDK_INT >= 29) {
@@ -71,10 +71,8 @@ class IndexingWorker(
                             foregroundJob = scope.launch {
                                 delay(1500)
                                 runCatching { setForeground(getForegroundInfo()) }
-                                    .onSuccess {
-                                        foregroundStarted = true
-                                        notifyProgress(latestPercent)
-                                    }
+                                foregroundStarted = true
+                                notifyProgress(latestPercent)
                             }
                         } else if (foregroundStarted) {
                             notifyProgress(latestPercent)
@@ -108,24 +106,21 @@ class IndexingWorker(
     }
 
     private fun notifyProgress(percent: Int) {
-        runCatching {
-            applicationContext.getSystemService(NotificationManager::class.java)?.notify(
-                MolaNotifications.INDEXING_ID,
-                MolaNotifications.buildProgress(
-                    applicationContext,
-                    MolaNotifications.INDEXING_ID,
-                    "Indexing your media",
-                    "Mola is recognizing people, pets, and places on this device",
-                    percent
-                )
-            )
-        }
+        MolaNotifications.notifyProgress(
+            applicationContext,
+            MolaNotifications.INDEXING_ID,
+            "Mola is recognizing your media",
+            "",
+            percent
+        )
     }
 
     companion object {
         fun schedule(context: Context) {
             Log.d("MolaInsights", "worker schedule requested")
-            val request = OneTimeWorkRequestBuilder<IndexingWorker>().build()
+            val request = OneTimeWorkRequestBuilder<IndexingWorker>()
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "mola-indexing",
                 ExistingWorkPolicy.KEEP,

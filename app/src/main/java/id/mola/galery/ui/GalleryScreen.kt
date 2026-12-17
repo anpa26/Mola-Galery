@@ -174,10 +174,7 @@ import id.mola.galery.data.SearchIndexEntry
 import id.mola.galery.data.buildSearchIndexEntry
 import id.mola.galery.data.parseSearchQuery
 import id.mola.galery.data.searchScore
-import id.mola.galery.data.scanMediaInsights
 import id.mola.galery.data.IndexingWorker
-import id.mola.galery.data.MolaNotifications
-import id.mola.galery.data.MolaProgressNotifier
 import id.mola.galery.data.MediaInsightsState
 import id.mola.galery.data.resetPeoplePetsData
 import id.mola.galery.data.PersonGroup
@@ -797,46 +794,6 @@ fun MolaScreen() {
                 delay(8000)
                 while (gridState.isScrollInProgress) delay(300)
                 IndexingWorker.schedule(context)
-            }
-            val scanJob = coroutineContext[kotlinx.coroutines.Job]
-            val notifier = MolaProgressNotifier(
-                context.applicationContext,
-                MolaNotifications.INDEXING_ID,
-                "Indexing your media",
-                delayMs = 1500,
-                onCancel = { scanJob?.cancel() }
-            )
-            try {
-                withContext(Dispatchers.IO) {
-                    scanMediaInsights(
-                        context,
-                        nonHiddenItems,
-                        shouldPause = {
-                            gridState.isScrollInProgress || collectionsListState.isScrollInProgress
-                        },
-                        onScanActive = { scanning, progress ->
-                            if (scanning) {
-                                notifier.update(
-                                    (progress * 100).toInt(),
-                                    "Mola is recognizing people, pets, and places on this device"
-                                )
-                            }
-                        }
-                    ) { updated ->
-                        refreshScope.launch { insights = updated }
-                    }
-                }
-                if (notifier.elapsedMs() >= 15000) {
-                    notifier.finish(
-                        "Indexing complete",
-                        "People, pets, places, and search are up to date"
-                    )
-                } else {
-                    notifier.finish()
-                }
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                notifier.finish()
-                throw error
             }
         }
     }
@@ -4120,6 +4077,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                                     destructive = true
                                 ) {
                                     resetPeoplePetsData(context)
+                                    IndexingWorker.schedule(context)
                                 }
                             }
                             .padding(horizontal = 18.dp, vertical = 15.dp),

@@ -1,16 +1,23 @@
 package id.mola.galery.data
 
 import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -33,17 +40,18 @@ object ModelCdn {
 }
 
 abstract class OptionalModelPack(
+    val packKey: String,
     private val dirName: String,
     private val baseUrl: String,
     val files: List<Pair<String, Long>>,
-    private val displayName: String,
-    private val notificationId: Int
+    val displayName: String,
+    val notificationId: Int
 ) {
     val totalBytes: Long = files.sumOf { it.second }
+    val uniqueWorkName: String get() = "mola-model-download-$packKey"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var downloadJob: Job? = null
-    private var notifier: MolaProgressNotifier? = null
+    @Volatile
+    private var downloadActive = false
     private val mutableState = MutableStateFlow(OptionalModelState())
     val state: StateFlow<OptionalModelState> = mutableState
 
@@ -54,92 +62,107 @@ abstract class OptionalModelPack(
     fun isDownloaded(context: Context): Boolean =
         files.all { (path, size) -> file(context, path).let { it.isFile && it.length() == size } }
 
-    fun refresh(context: Context) {
-        if (downloadJob?.isActive == true) return
-        val done = isDownloaded(context)
-        val present = files.sumOf { (path, size) ->
-            val target = file(context, path)
-            val part = File(target.parentFile, target.name + ".part")
-            when {
-                target.isFile && target.length() == size -> size
-                part.isFile -> minOf(part.length(), size)
-                else -> 0L
-            }
+    fun presentBytes(context: Context): Long = files.sumOf { (path, size) ->
+        val target = file(context, path)
+        val part = File(target.parentFile, target.name + ".part")
+        when {
+            target.isFile && target.length() == size -> size
+            part.isFile -> minOf(part.length(), size)
+            else -> 0L
         }
+    }
+
+    fun currentPercent(context: Context): Int {
+        val present = if (isDownloaded(context)) totalBytes else presentBytes(context)
+        return (present.toFloat() / totalBytes.toFloat() * 100).toInt().coerceIn(0, 100)
+    }
+
+    fun refresh(context: Context) {
+        if (downloadActive) return
+        val done = isDownloaded(context)
+        val present = if (done) totalBytes else presentBytes(context)
         mutableState.value = OptionalModelState(
             downloaded = done,
             progress = if (done) 1f else present.toFloat() / totalBytes.toFloat(),
-            downloadedBytes = if (done) totalBytes else present
+            downloadedBytes = present
         )
     }
 
     fun startDownload(context: Context) {
-        if (downloadJob?.isActive == true) return
         val appContext = context.applicationContext
         if (isDownloaded(appContext)) {
             refresh(appContext)
             return
         }
-        val activeNotifier = MolaProgressNotifier(
-            appContext,
-            notificationId,
-            "Downloading $displayName",
-            onCancel = { cancelDownload(appContext) }
+        val present = presentBytes(appContext)
+        mutableState.value = OptionalModelState(
+            downloaded = false,
+            downloading = true,
+            progress = present.toFloat() / totalBytes.toFloat(),
+            downloadedBytes = present
         )
-        notifier = activeNotifier
-        activeNotifier.update(
-            (mutableState.value.progress * 100).toInt(),
-            "Keep Mola open or leave it in the background, the download continues"
+        val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+            .setInputData(workDataOf(ModelDownloadWorker.KEY_PACK to packKey))
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .build()
+        WorkManager.getInstance(appContext).enqueueUniqueWork(
+            uniqueWorkName,
+            ExistingWorkPolicy.KEEP,
+            request
         )
-        downloadJob = scope.launch {
-            mutableState.value = mutableState.value.copy(downloading = true, error = null)
-            try {
-                downloadAll(appContext)
-                mutableState.value = OptionalModelState(
-                    downloaded = true,
-                    progress = 1f,
-                    downloadedBytes = totalBytes
-                )
-                activeNotifier.finish(
-                    "$displayName downloaded",
-                    "The model is ready to use on this device"
-                )
-            } catch (error: CancellationException) {
-                activeNotifier.finish()
-                refresh(appContext)
-            } catch (error: Throwable) {
-                val present = mutableState.value.downloadedBytes
-                mutableState.value = OptionalModelState(
-                    downloaded = false,
-                    progress = present.toFloat() / totalBytes.toFloat(),
-                    downloadedBytes = present,
-                    error = error.message ?: "Download failed"
-                )
-                activeNotifier.finish(
-                    "$displayName download paused",
-                    "Tap Download in Mola to resume where it stopped"
-                )
-            } finally {
-                if (notifier === activeNotifier) notifier = null
-                downloadJob = null
-            }
-        }
     }
 
     fun cancelDownload(context: Context) {
-        downloadJob?.cancel()
-        downloadJob = null
-        refresh(context.applicationContext)
+        val appContext = context.applicationContext
+        WorkManager.getInstance(appContext).cancelUniqueWork(uniqueWorkName)
+        if (!downloadActive) refresh(appContext)
     }
 
-    private suspend fun downloadAll(context: Context) {
+    suspend fun performDownload(context: Context, onProgress: (Int) -> Unit) {
+        downloadActive = true
+        val present = presentBytes(context)
+        mutableState.value = OptionalModelState(
+            downloaded = false,
+            downloading = true,
+            progress = present.toFloat() / totalBytes.toFloat(),
+            downloadedBytes = present
+        )
+        onProgress(currentPercent(context))
+        try {
+            downloadAll(context, onProgress)
+            mutableState.value = OptionalModelState(
+                downloaded = true,
+                progress = 1f,
+                downloadedBytes = totalBytes
+            )
+        } finally {
+            downloadActive = false
+        }
+    }
+
+    fun markDownloadFailed(context: Context, error: Throwable) {
+        val present = presentBytes(context)
+        mutableState.value = OptionalModelState(
+            downloaded = false,
+            progress = present.toFloat() / totalBytes.toFloat(),
+            downloadedBytes = present,
+            error = error.message ?: "Download failed"
+        )
+    }
+
+    private suspend fun downloadAll(context: Context, onProgress: (Int) -> Unit) {
         var completedBytes = 0L
         for ((path, size) in files) {
             currentCoroutineContext().ensureActive()
             val target = file(context, path)
             if (target.isFile && target.length() == size) {
                 completedBytes += size
-                publish(completedBytes)
+                publish(completedBytes, onProgress)
                 continue
             }
             target.parentFile?.mkdirs()
@@ -166,14 +189,14 @@ abstract class OptionalModelPack(
                     FileOutputStream(part, existing > 0L).use { output ->
                         val buffer = ByteArray(256 * 1024)
                         var written = existing
-                        publish(completedBytes + written)
+                        publish(completedBytes + written, onProgress)
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val read = input.read(buffer)
                             if (read < 0) break
                             output.write(buffer, 0, read)
                             written += read
-                            publish(completedBytes + written)
+                            publish(completedBytes + written, onProgress)
                         }
                         output.flush()
                     }
@@ -190,14 +213,14 @@ abstract class OptionalModelPack(
                 part.delete()
             }
             completedBytes += size
-            publish(completedBytes)
+            publish(completedBytes, onProgress)
         }
         if (!isDownloaded(context)) {
             throw IllegalStateException("Model files are incomplete, tap Download to resume")
         }
     }
 
-    private fun publish(bytes: Long) {
+    private fun publish(bytes: Long, onProgress: (Int) -> Unit) {
         val clamped = bytes.coerceIn(0L, totalBytes)
         val progress = clamped.toFloat() / totalBytes.toFloat()
         mutableState.value = OptionalModelState(
@@ -206,15 +229,13 @@ abstract class OptionalModelPack(
             progress = progress,
             downloadedBytes = clamped
         )
-        notifier?.update(
-            (progress * 100).toInt(),
-            "Keep Mola open or leave it in the background, the download continues"
-        )
+        onProgress((progress * 100).toInt().coerceIn(0, 100))
     }
 }
 
 
 object FeatureModel : OptionalModelPack(
+    packKey = "feature",
     dirName = "feature",
     baseUrl = ModelCdn.FEATURE_BASE_URL,
     displayName = "Mola Galery Feature",
@@ -232,6 +253,7 @@ object FeatureModel : OptionalModelPack(
 )
 
 object AiEraserModel : OptionalModelPack(
+    packKey = "ai-eraser",
     dirName = "ai-eraser",
     baseUrl = ModelCdn.AI_ERASER_BASE_URL,
     displayName = "AI Eraser",
@@ -247,3 +269,84 @@ object AiEraserModel : OptionalModelPack(
         "vae_encoder/model.onnx" to 136756675L
     )
 )
+
+class ModelDownloadWorker(
+    context: Context,
+    params: WorkerParameters
+) : CoroutineWorker(context, params) {
+    private val pack: OptionalModelPack?
+        get() = when (inputData.getString(KEY_PACK)) {
+            FeatureModel.packKey -> FeatureModel
+            AiEraserModel.packKey -> AiEraserModel
+            else -> null
+        }
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val modelPack = pack ?: FeatureModel
+        val notification = MolaNotifications.buildProgress(
+            applicationContext,
+            modelPack.notificationId,
+            "Downloading ${modelPack.displayName}",
+            "",
+            modelPack.currentPercent(applicationContext)
+        )
+        return if (Build.VERSION.SDK_INT >= 29) {
+            ForegroundInfo(
+                modelPack.notificationId,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            ForegroundInfo(modelPack.notificationId, notification)
+        }
+    }
+
+    override suspend fun doWork(): Result {
+        val modelPack = pack ?: return Result.failure()
+        MolaProgressService.registerCancel(modelPack.notificationId) {
+            WorkManager.getInstance(applicationContext).cancelUniqueWork(modelPack.uniqueWorkName)
+        }
+        var lastPercent = -1
+        try {
+            runCatching { setForeground(getForegroundInfo()) }
+            modelPack.performDownload(applicationContext) { percent ->
+                if (percent != lastPercent) {
+                    lastPercent = percent
+                    MolaNotifications.notifyProgress(
+                        applicationContext,
+                        modelPack.notificationId,
+                        "Downloading ${modelPack.displayName}",
+                        "",
+                        percent
+                    )
+                }
+            }
+            MolaNotifications.showCompletion(
+                applicationContext,
+                modelPack.notificationId,
+                "${modelPack.displayName} downloaded",
+                "The model is ready to use on this device"
+            )
+            return Result.success()
+        } catch (error: CancellationException) {
+            MolaNotifications.cancel(applicationContext, modelPack.notificationId)
+            modelPack.refresh(applicationContext)
+            throw error
+        } catch (error: Throwable) {
+            modelPack.markDownloadFailed(applicationContext, error)
+            MolaNotifications.showCompletion(
+                applicationContext,
+                modelPack.notificationId,
+                "${modelPack.displayName} download paused",
+                "Tap Download in Mola to resume where it stopped"
+            )
+            return Result.failure()
+        } finally {
+            MolaProgressService.unregisterCancel(modelPack.notificationId)
+        }
+    }
+
+    companion object {
+        const val KEY_PACK = "pack"
+    }
+}
