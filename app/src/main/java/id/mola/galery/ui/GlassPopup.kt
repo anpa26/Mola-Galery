@@ -473,12 +473,13 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         .liquidGlass(
                             sheetShape,
                             useLens = true,
-                            tintAlpha = 0.32f,
+                            tintAlpha = if (AppTheme.dark) 0.32f else 0.18f,
                             blurDp = 4f,
-                            lensScale = 0.55f,
-                            brightness = -0.08f
+                            lensScale = 0.35f,
+                            brightness = -0.08f,
+                            highlightAlpha = 0.18f
                         )
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), sheetShape)
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.08f), sheetShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -521,6 +522,27 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         fontWeight = if (denied) FontWeight.SemiBold else FontWeight.Normal,
                         textAlign = TextAlign.Center
                     )
+                    Spacer(modifier = Modifier.height(28.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        PrivacyPoint(
+                            title = "Stays on your device",
+                            message = "Your library is read locally and never leaves this phone.",
+                            color = Color(0xFF30D158)
+                        ) { LibraryIcon(it, Modifier.size(22.dp)) }
+                        PrivacyPoint(
+                            title = "You choose the access",
+                            message = "Allow all photos and videos, or select only specific items.",
+                            color = Color(0xFF409CFF)
+                        ) { CheckIcon(it, Modifier.size(22.dp)) }
+                        PrivacyPoint(
+                            title = "No uploads",
+                            message = "Mola does not upload, sell, or share your photos and videos.",
+                            color = Color(0xFFBF5AF2)
+                        ) { LockIcon(it, Modifier.size(22.dp)) }
+                    }
                     Spacer(modifier = Modifier.weight(1f))
                     Box(
                         modifier = Modifier
@@ -574,6 +596,44 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PrivacyPoint(
+    title: String,
+    message: String,
+    color: Color,
+    icon: @Composable (Color) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(50))
+                .background(color.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            icon(color)
+        }
+        Spacer(modifier = Modifier.size(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = AppTheme.text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = message,
+                color = AppTheme.secondary,
+                fontSize = 14.sp
+            )
         }
     }
 }

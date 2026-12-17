@@ -82,12 +82,13 @@ fun Modifier.liquidGlass(
     brightness: Float = -0.06f,
     saturationBoost: Float = 0.5f,
     backdropOverride: Backdrop? = null,
-    tintColor: Color? = null
+    tintColor: Color? = null,
+    highlightAlpha: Float = 1f
 ): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     var touchPosition by remember { mutableStateOf(Offset.Zero) }
     val glow by animateFloatAsState(if (pressed) 1f else 0f, label = "glassGlow")
-    val base = liquidGlassBase(shape, light, useLens, tintAlpha, blurDp, lensScale, brightness, saturationBoost, backdropOverride, tintColor)
+    val base = liquidGlassBase(shape, light, useLens, tintAlpha, blurDp, lensScale, brightness, saturationBoost, backdropOverride, tintColor, highlightAlpha)
     Modifier
         .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -138,7 +139,8 @@ private fun Modifier.liquidGlassBase(
     brightness: Float = -0.06f,
     saturationBoost: Float = 0.5f,
     backdropOverride: Backdrop? = null,
-    tintColor: Color? = null
+    tintColor: Color? = null,
+    highlightAlpha: Float = 1f
 ): Modifier {
     val light = light || !AppTheme.dark
     if (!glassSupported()) {
@@ -185,7 +187,7 @@ private fun Modifier.liquidGlassBase(
             }
         },
         highlight = if (useLens) {
-            { Highlight.Default }
+            { Highlight(alpha = highlightAlpha) }
         } else {
             null
         },
