@@ -166,6 +166,7 @@ import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedInsights
 import id.mola.galery.data.loadSearchIndex
 import id.mola.galery.data.loadDamagedUris
+import id.mola.galery.data.loadDuplicateGroups
 import id.mola.galery.data.SearchIndexEntry
 import id.mola.galery.data.buildSearchIndexEntry
 import id.mola.galery.data.parseSearchQuery
@@ -305,11 +306,20 @@ fun MolaScreen() {
     var hideDamagedFiles by remember {
         mutableStateOf(preferences.getBoolean("hide_damaged_files", false))
     }
+    var hideDuplicateFiles by remember {
+        mutableStateOf(preferences.getBoolean("hide_duplicate_files", false))
+    }
     var cachedDamagedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var cachedDuplicateExtras by remember { mutableStateOf<Set<String>>(emptySet()) }
     var insightsFromScan by remember { mutableStateOf(false) }
     LaunchedEffect(fullMediaLoaded) {
         if (fullMediaLoaded) {
             cachedDamagedUris = withContext(Dispatchers.IO) { loadDamagedUris(context) }
+            cachedDuplicateExtras = withContext(Dispatchers.IO) {
+                loadDuplicateGroups(context).flatMap { group ->
+                    group.uris.filter { it != group.keepUri }
+                }.toSet()
+            }
         }
     }
     remember { AppTheme.mode = preferences.getInt("theme_mode", 0); true }
@@ -556,6 +566,9 @@ fun MolaScreen() {
     LaunchedEffect(hideDamagedFiles) {
         preferences.edit().putBoolean("hide_damaged_files", hideDamagedFiles).apply()
     }
+    LaunchedEffect(hideDuplicateFiles) {
+        preferences.edit().putBoolean("hide_duplicate_files", hideDuplicateFiles).apply()
+    }
     LaunchedEffect(favorites) {
         preferences.edit().putStringSet("favorites", favorites.map { it.toString() }.toSet()).apply()
     }
@@ -639,11 +652,19 @@ fun MolaScreen() {
         }
     }
     val damagedUris = if (insightsFromScan) insights.damagedUris else cachedDamagedUris
-    val baseItems = remember(nonHiddenItems, hideDamagedFiles, damagedUris) {
-        if (hideDamagedFiles) {
-            nonHiddenItems.filter { it.uriString !in damagedUris }
+    val duplicateExtras = remember(insights.duplicateGroups, insightsFromScan, cachedDuplicateExtras) {
+        if (insightsFromScan || insights.duplicateGroups.isNotEmpty()) {
+            insights.duplicateGroups.flatMap { group ->
+                group.uris.filter { it != group.keepUri }
+            }.toSet()
         } else {
-            nonHiddenItems
+            cachedDuplicateExtras
+        }
+    }
+    val baseItems = remember(nonHiddenItems, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras) {
+        nonHiddenItems.filter { item ->
+            (!hideDamagedFiles || item.uriString !in damagedUris) &&
+                (!hideDuplicateFiles || item.uriString !in duplicateExtras)
         }
     }
     val collectionsDataNeeded = collectionsOpened || specialFilter != null
@@ -678,10 +699,15 @@ fun MolaScreen() {
         if (!collectionsDataNeeded) emptyList()
         else rankWallpaper(baseItems, insights).take(120)
     }
-    val duplicateRanked = remember(baseItems, insights, showDuplicates) {
+    val duplicateRanked = remember(nonHiddenItems, hideDamagedFiles, damagedUris, insights, showDuplicates) {
         if (!showDuplicates) emptyList()
         else {
-            val byUri = baseItems.associateBy { it.uriString }
+            val source = if (hideDamagedFiles) {
+                nonHiddenItems.filter { it.uriString !in damagedUris }
+            } else {
+                nonHiddenItems
+            }
+            val byUri = source.associateBy { it.uriString }
             insights.duplicateGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
         }
     }
@@ -711,7 +737,7 @@ fun MolaScreen() {
         favorites, filter, sortByAdded, hiddenUris, showHidden, showDuplicates,
         showTrash, trashItems, specialFilter, dateFilter, nonHiddenItems, hiddenKeys,
         insights, memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems,
-        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, searchIndex
+        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras, searchIndex
     ) {
         visibleItems = withContext(Dispatchers.Default) {
         val duplicateUris = duplicateRanked.map { it.uriString }.toSet()
@@ -755,6 +781,8 @@ fun MolaScreen() {
                 } &&
                 (specialFilter == "damaged" || showTrash || showHidden ||
                     !hideDamagedFiles || item.uriString !in damagedUris) &&
+                (showDuplicates || specialFilter == "damaged" || showTrash || showHidden ||
+                    !hideDuplicateFiles || item.uriString !in duplicateExtras) &&
                 (!showDuplicates || item.uriString in duplicateUris) &&
                 (dateFilter == 0 || run {
                     val days = when (dateFilter) { 1 -> 7L; 2 -> 30L; else -> 365L }
@@ -869,30 +897,9 @@ fun MolaScreen() {
     }
 
     val openedItemIndex = openedIndex
-    if (openedItemIndex != null && openedItems.isNotEmpty()) {
-        BackHandler { openedIndex = null; openedItems = emptyList() }
-        MediaViewer(
-            items = openedItems,
-            initialIndex = openedItemIndex.coerceIn(0, openedItems.lastIndex),
-            favorites = favorites,
-            fullHdr = fullHdr,
-            zoomToFill = zoomToFill,
-            autoplayMotion = autoplayMotion,
-            loopVideo = loopVideo,
-            onFavoritesChange = { favorites = it },
-            hiddenUris = hiddenKeys.map { Uri.parse(it) }.toSet(),
-            onToggleHidden = { item -> toggleHide(item) },
-            inTrash = showTrash,
-            onBack = {
-                openedIndex = null
-                openedItems = emptyList()
-                reloadToken++
-            }
-        )
-        return
-    }
+    val viewerOpen = openedItemIndex != null && openedItems.isNotEmpty()
 
-    if (pendingConfirm != null || selectMenuOpen || selectedAlbum != null || searchMode || selectMode || filterMenuOpen || showHidden || showDuplicates || showTrash || specialFilter != null || dateCardOpen || dateFilter != 0 || collectionsDetail) {
+    if (!viewerOpen && (pendingConfirm != null || selectMenuOpen || selectedAlbum != null || searchMode || selectMode || filterMenuOpen || showHidden || showDuplicates || showTrash || specialFilter != null || dateCardOpen || dateFilter != 0 || collectionsDetail)) {
         BackHandler {
             when {
                 pendingConfirm != null -> pendingConfirm = null
@@ -935,6 +942,7 @@ fun MolaScreen() {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = if (viewerOpen) 0f else 1f }
                 .glassSource(glassBackdrop)
                 .background(AppTheme.bg)
         ) {
@@ -1298,6 +1306,8 @@ fun MolaScreen() {
                     onLoopVideoChange = { loopVideo = it },
                     hideDamagedFiles = hideDamagedFiles,
                     onHideDamagedFilesChange = { hideDamagedFiles = it },
+                    hideDuplicateFiles = hideDuplicateFiles,
+                    onHideDuplicateFilesChange = { hideDuplicateFiles = it },
                     onOpenSectionsChange = { openSections = it },
                     collectionsMenuOpen = collectionsMenuOpen,
                     onCollectionsMenuChange = { collectionsMenuOpen = it },
@@ -2233,6 +2243,33 @@ fun MolaScreen() {
                 denied = permissionDenied,
                 onContinue = { permissionLauncher.launch(requiredPermissions) }
             )
+            if (viewerOpen) {
+                BackHandler { openedIndex = null; openedItems = emptyList() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                ) {
+                    MediaViewer(
+                        items = openedItems,
+                        initialIndex = (openedItemIndex ?: 0).coerceIn(0, openedItems.lastIndex),
+                        favorites = favorites,
+                        fullHdr = fullHdr,
+                        zoomToFill = zoomToFill,
+                        autoplayMotion = autoplayMotion,
+                        loopVideo = loopVideo,
+                        onFavoritesChange = { favorites = it },
+                        hiddenUris = hiddenKeys.map { Uri.parse(it) }.toSet(),
+                        onToggleHidden = { item -> toggleHide(item) },
+                        inTrash = showTrash,
+                        onBack = {
+                            openedIndex = null
+                            openedItems = emptyList()
+                        }
+                    )
+                }
+            }
         }
     }
 }
@@ -3215,6 +3252,8 @@ fun CollectionsOverlay(
     onLoopVideoChange: (Boolean) -> Unit,
     hideDamagedFiles: Boolean,
     onHideDamagedFilesChange: (Boolean) -> Unit,
+    hideDuplicateFiles: Boolean,
+    onHideDuplicateFilesChange: (Boolean) -> Unit,
     onOpenSectionsChange: (Map<String, Boolean>) -> Unit,
     collectionsMenuOpen: Boolean,
     onCollectionsMenuChange: (Boolean) -> Unit,
@@ -3392,6 +3431,13 @@ fun CollectionsOverlay(
             SettingsRow("Hide Damaged Files", hideDamagedFiles, onHideDamagedFilesChange)
             Text(
                 text = "Hide photos and videos that could not be read from Library, Search, and Collections. They stay listed under Utilities, Damaged Files.",
+                color = GrayColor,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+            )
+            SettingsRow("Hide Duplicate Files", hideDuplicateFiles, onHideDuplicateFilesChange)
+            Text(
+                text = "Keep only the best copy of each duplicate group in Library, Search, and Collections. All copies stay listed under Utilities, Duplicates.",
                 color = GrayColor,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
@@ -3748,9 +3794,9 @@ fun WallpaperEngineSettings() {
     val prefs = remember {
         context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
     }
-    var intensity by remember { mutableIntStateOf(prefs.getInt("wallpaper_intensity", 50)) }
+    var intensity by remember { mutableIntStateOf(prefs.getInt("wallpaper_intensity", 70)) }
     var slideshow by remember { mutableStateOf(prefs.getBoolean("wallpaper_slideshow", true)) }
-    var interval by remember { mutableIntStateOf(prefs.getInt("wallpaper_interval", 15)) }
+    var interval by remember { mutableIntStateOf(prefs.getInt("wallpaper_interval", 10)) }
     var fps by remember { mutableIntStateOf(prefs.getInt("wallpaper_fps", 30)) }
     var blur by remember { mutableStateOf(prefs.getBoolean("wallpaper_blur", true)) }
     var particles by remember { mutableStateOf(prefs.getBoolean("wallpaper_particles", true)) }

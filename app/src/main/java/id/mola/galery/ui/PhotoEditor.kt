@@ -2265,7 +2265,10 @@ private fun EditorVideoPreview(
         if (playing) player.play() else player.pause()
     }
     DisposableEffect(player) {
-        onDispose { player.release() }
+        onDispose {
+            runCatching { player.pause() }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { player.release() } }, 150)
+        }
     }
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
         val ratio = videoRatio

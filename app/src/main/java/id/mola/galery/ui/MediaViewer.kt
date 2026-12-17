@@ -9,6 +9,8 @@ import android.content.Intent
 import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -1384,8 +1386,13 @@ fun ZoomableImage(
     }
     DisposableEffect(item.uri) {
         onDispose {
-            decoded?.let { if (!it.isRecycled) it.recycle() }
+            val bitmap = decoded
             decoded = null
+            if (bitmap != null) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }, 150)
+            }
         }
     }
     LaunchedEffect(decoded, isCurrent) {
@@ -1897,8 +1904,9 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
         onReady(controller)
         onDispose {
             onHdrChanged(false)
-            controller.release()
+            controller.pause()
             onRelease(controller)
+            Handler(Looper.getMainLooper()).postDelayed({ controller.release() }, 150)
         }
     }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

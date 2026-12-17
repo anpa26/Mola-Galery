@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.service.wallpaper.WallpaperService
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -123,9 +124,10 @@ object LiveWallpaper {
             } ?: error("empty")
             if (target.exists()) target.delete()
             check(temp.renameTo(target))
-            context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-                .edit().putBoolean("wallpaper_loop", loop)
-                .putString("wallpaper_mode", "video").commit()
+            val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+            prefs.edit().putBoolean("wallpaper_loop", loop)
+                .putString("wallpaper_mode", "video")
+                .putLong("wallpaper_generation", System.currentTimeMillis()).commit()
             true
         }.getOrDefault(false)
     }
@@ -151,7 +153,8 @@ object LiveWallpaper {
             }
             context.getSharedPreferences("mola", Context.MODE_PRIVATE)
                 .edit().putString("wallpaper_mode", "photo")
-                .putInt("wallpaper_photo_count", temps.size).commit()
+                .putInt("wallpaper_photo_count", temps.size)
+                .putLong("wallpaper_generation", System.currentTimeMillis()).commit()
             true
         }.getOrDefault(false)
     }
@@ -177,7 +180,8 @@ private data class WallpaperSettings(
     val fps: Int,
     val blur: Boolean,
     val particles: Boolean,
-    val gyro: Boolean
+    val gyro: Boolean,
+    val generation: Long
 )
 
 class LiveWallpaperService : WallpaperService() {
@@ -193,6 +197,12 @@ class LiveWallpaperService : WallpaperService() {
         private var handler: Handler? = null
         private var sensorManager: SensorManager? = null
         private var gyroSensor: Sensor? = null
+        private var rotationSensor: Sensor? = null
+        private var appliedGeneration = -1L
+        private var touchX = 0f
+        private var touchY = 0f
+        private var basePitch: Float? = null
+        private var baseRoll: Float? = null
         private var sensorRegistered = false
         private var swipeX = 0f
         private var swipeY = 0f
@@ -206,13 +216,13 @@ class LiveWallpaperService : WallpaperService() {
         private var nextBlur: Bitmap? = null
         private var fadeStart = 0L
         private var lastSwitch = 0L
-        private val particles = List(42) { index ->
+        private val particles = List(64) { index ->
             floatArrayOf(
                 ((index * 37) % 100) / 100f,
                 ((index * 53) % 100) / 100f,
-                1.5f + (index % 5),
-                0.008f + (index % 7) * 0.003f,
-                0.18f + (index % 6) * 0.07f
+                2.5f + (index % 5) * 1.2f,
+                0.03f + (index % 7) * 0.008f,
+                0.35f + (index % 6) * 0.09f
             )
         }
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -236,13 +246,14 @@ class LiveWallpaperService : WallpaperService() {
             val prefs = getSharedPreferences("mola", Context.MODE_PRIVATE)
             return WallpaperSettings(
                 mode = prefs.getString("wallpaper_mode", "video") ?: "video",
-                intensity = prefs.getInt("wallpaper_intensity", 50).coerceIn(0, 100) / 100f,
+                intensity = prefs.getInt("wallpaper_intensity", 70).coerceIn(0, 100) / 100f,
                 slideshow = prefs.getBoolean("wallpaper_slideshow", true),
-                intervalSeconds = prefs.getInt("wallpaper_interval", 15).coerceIn(5, 120),
+                intervalSeconds = prefs.getInt("wallpaper_interval", 10).coerceIn(5, 120),
                 fps = prefs.getInt("wallpaper_fps", 30).coerceIn(10, 60),
                 blur = prefs.getBoolean("wallpaper_blur", true),
                 particles = prefs.getBoolean("wallpaper_particles", true),
-                gyro = prefs.getBoolean("wallpaper_gyro", true)
+                gyro = prefs.getBoolean("wallpaper_gyro", true),
+                generation = prefs.getLong("wallpaper_generation", 0L)
             )
         }
 
@@ -255,11 +266,13 @@ class LiveWallpaperService : WallpaperService() {
 
         override fun onCreate(holder: SurfaceHolder) {
             super.onCreate(holder)
-            setTouchEventsEnabled(false)
+            setTouchEventsEnabled(true)
             getSharedPreferences("mola", Context.MODE_PRIVATE)
                 .registerOnSharedPreferenceChangeListener(prefsListener)
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             gyroSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+                ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         }
 
         private fun currentLoop(): Boolean =
@@ -274,10 +287,15 @@ class LiveWallpaperService : WallpaperService() {
         private fun applySettings() {
             val previousMode = settings.mode
             settings = readSettings()
-            if (settings.mode != previousMode) {
+            val mediaChanged = settings.generation != appliedGeneration
+            if (settings.mode != previousMode || mediaChanged) {
                 photoIndex = 0
                 recyclePhotoBitmaps()
                 lastSwitch = System.currentTimeMillis()
+                basePitch = null
+                baseRoll = null
+                gyroX = 0f
+                gyroY = 0f
             }
             if (!active()) return
             if (settings.mode == "photo") {
@@ -285,13 +303,17 @@ class LiveWallpaperService : WallpaperService() {
                 startPhoto()
             } else {
                 stopPhoto()
-                if (player == null) startPlayer(surfaceHolder) else applyLoopMode()
+                if (player == null || mediaChanged) startPlayer(surfaceHolder) else applyLoopMode()
             }
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             settings = readSettings()
+            if (settings.generation != appliedGeneration) {
+                photoIndex = 0
+                recyclePhotoBitmaps()
+            }
             if (settings.mode == "photo") startPhoto() else startPlayer(holder)
         }
 
@@ -327,9 +349,33 @@ class LiveWallpaperService : WallpaperService() {
             }
         }
 
+        override fun onTouchEvent(event: MotionEvent) {
+            if (settings.mode != "photo" || surfaceWidth <= 0 || surfaceHeight <= 0) return
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    touchX = ((event.x / surfaceWidth) * 2f - 1f).coerceIn(-1f, 1f)
+                    touchY = ((event.y / surfaceHeight) * 2f - 1f).coerceIn(-1f, 1f)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    touchX = 0f
+                    touchY = 0f
+                }
+            }
+            if (active() && !needsFrames()) {
+                ensureHandler()
+                handler?.post { drawPhotoFrame() }
+            }
+        }
+
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             settings = readSettings()
+            if (visible && settings.generation != appliedGeneration) {
+                photoIndex = 0
+                recyclePhotoBitmaps()
+                lastSwitch = System.currentTimeMillis()
+                if (settings.mode != "photo") stopPlayer()
+            }
             if (visible) {
                 if (settings.mode == "photo") {
                     startPhoto()
@@ -368,6 +414,7 @@ class LiveWallpaperService : WallpaperService() {
         private fun startPlayer(holder: SurfaceHolder) {
             val videoFile = LiveWallpaper.file(this@LiveWallpaperService)
             if (!videoFile.isFile) return
+            appliedGeneration = settings.generation
             stopPlayer()
             player = ExoPlayer.Builder(this@LiveWallpaperService).build().apply {
                 volume = 0f
@@ -420,10 +467,17 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         private fun registerSensor() {
-            if (sensorRegistered || !settings.gyro || gyroSensor == null) return
-            sensorManager?.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_UI)
+            if (!settings.gyro) {
+                unregisterSensor()
+                return
+            }
+            if (sensorRegistered) return
+            val sensor = rotationSensor ?: gyroSensor ?: return
+            sensorManager?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
             sensorRegistered = true
             lastGyroTime = 0L
+            basePitch = null
+            baseRoll = null
         }
 
         private fun unregisterSensor() {
@@ -434,14 +488,42 @@ class LiveWallpaperService : WallpaperService() {
 
         override fun onSensorChanged(event: SensorEvent) {
             if (!active() || settings.mode != "photo" || !settings.gyro) return
+            if (event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR ||
+                event.sensor.type == Sensor.TYPE_ROTATION_VECTOR
+            ) {
+                val matrix = FloatArray(9)
+                SensorManager.getRotationMatrixFromVector(matrix, event.values)
+                val orientation = FloatArray(3)
+                SensorManager.getOrientation(matrix, orientation)
+                val pitch = orientation[1]
+                val roll = orientation[2]
+                if (basePitch == null || baseRoll == null) {
+                    basePitch = pitch
+                    baseRoll = roll
+                    return
+                }
+                var deltaRoll = roll - (baseRoll ?: roll)
+                var deltaPitch = pitch - (basePitch ?: pitch)
+                if (deltaRoll > Math.PI) deltaRoll -= (2 * Math.PI).toFloat()
+                if (deltaRoll < -Math.PI) deltaRoll += (2 * Math.PI).toFloat()
+                if (deltaPitch > Math.PI) deltaPitch -= (2 * Math.PI).toFloat()
+                if (deltaPitch < -Math.PI) deltaPitch += (2 * Math.PI).toFloat()
+                val targetX = (deltaRoll * 2.4f).coerceIn(-1f, 1f)
+                val targetY = (deltaPitch * 2.4f).coerceIn(-1f, 1f)
+                gyroX += (targetX - gyroX) * 0.18f
+                gyroY += (targetY - gyroY) * 0.18f
+                baseRoll = (baseRoll ?: roll) + deltaRoll * 0.002f
+                basePitch = (basePitch ?: pitch) + deltaPitch * 0.002f
+                return
+            }
             if (lastGyroTime == 0L) {
                 lastGyroTime = event.timestamp
                 return
             }
             val dt = ((event.timestamp - lastGyroTime) / 1_000_000_000f).coerceIn(0f, 0.1f)
             lastGyroTime = event.timestamp
-            gyroX = (gyroX - event.values[1] * dt * 0.55f).coerceIn(-1f, 1f)
-            gyroY = (gyroY + event.values[0] * dt * 0.55f).coerceIn(-1f, 1f)
+            gyroX = (gyroX * 0.98f - event.values[1] * dt * 1.6f).coerceIn(-1f, 1f)
+            gyroY = (gyroY * 0.98f + event.values[0] * dt * 1.6f).coerceIn(-1f, 1f)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -514,15 +596,15 @@ class LiveWallpaperService : WallpaperService() {
         private fun drawCover(canvas: Canvas, bitmap: Bitmap, alpha: Int, parallax: Float) {
             val width = canvas.width.toFloat()
             val height = canvas.height.toFloat()
-            val zoom = 1.06f + settings.intensity * 0.16f
+            val zoom = 1.10f + settings.intensity * 0.24f
             val scale = maxOf(width / bitmap.width, height / bitmap.height) * zoom
             val drawnWidth = bitmap.width * scale
             val drawnHeight = bitmap.height * scale
             val maxOffsetX = maxOf(0f, (drawnWidth - width) / 2f)
             val maxOffsetY = maxOf(0f, (drawnHeight - height) / 2f)
-            val offsetX = ((swipeX * 0.65f + gyroX * 0.35f) * settings.intensity * parallax)
+            val offsetX = ((swipeX + gyroX * 0.9f + touchX * 0.7f) * settings.intensity * parallax)
                 .coerceIn(-1f, 1f) * maxOffsetX
-            val offsetY = ((swipeY * 0.4f + gyroY * 0.6f) * settings.intensity * parallax)
+            val offsetY = ((swipeY * 0.7f + gyroY * 0.9f + touchY * 0.7f) * settings.intensity * parallax)
                 .coerceIn(-1f, 1f) * maxOffsetY
             val left = (width - drawnWidth) / 2f - offsetX
             val top = (height - drawnHeight) / 2f - offsetY
@@ -541,6 +623,7 @@ class LiveWallpaperService : WallpaperService() {
             val files = LiveWallpaper.photoFiles(this@LiveWallpaperService)
             if (files.isEmpty()) return
             ensureCurrentBitmap(files)
+            if (currentBitmap != null) appliedGeneration = settings.generation
             val now = System.currentTimeMillis()
             maybeAdvanceSlideshow(files, now)
             var fade = 0f
@@ -558,8 +641,6 @@ class LiveWallpaperService : WallpaperService() {
                     lastSwitch = now
                 }
             }
-            gyroX *= 0.965f
-            gyroY *= 0.965f
             val holder = surfaceHolder
             val canvas = runCatching { holder.lockCanvas() }.getOrNull() ?: return
             try {
@@ -573,7 +654,7 @@ class LiveWallpaperService : WallpaperService() {
                         canvas.drawRect(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat(), paint)
                         paint.alpha = 255
                     }
-                    drawCover(canvas, current, 255, 1f)
+                    drawCover(canvas, current, if (settings.blur) 238 else 255, 1f)
                 }
                 val next = nextBitmap
                 if (next != null && fade > 0f) {
@@ -594,7 +675,7 @@ class LiveWallpaperService : WallpaperService() {
                         canvas.drawCircle(
                             particle[0] * canvas.width,
                             particle[1] * canvas.height,
-                            particle[2],
+                            particle[2] * canvas.width / 360f,
                             paint
                         )
                     }
