@@ -80,6 +80,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -164,6 +166,10 @@ import id.mola.galery.data.IndexingWorker
 import id.mola.galery.data.MediaInsightsState
 import id.mola.galery.data.resetPeoplePetsData
 import id.mola.galery.data.PersonGroup
+import id.mola.galery.data.MediaInsights
+import id.mola.galery.data.rankFeatured
+import id.mola.galery.data.rankWallpaper
+import id.mola.galery.data.groupTrips
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import android.util.Log
@@ -598,13 +604,34 @@ fun MolaScreen() {
         if (!collectionsDataNeeded) emptyList()
         else nonHiddenItems.filter { it.uriString in insights.petUris }
     }
-    val tripItems = remember(nonHiddenItems, insights, collectionsDataNeeded) {
+    val tripGroups = remember(nonHiddenItems, insights, collectionsDataNeeded) {
+        if (!collectionsDataNeeded) emptyList() else groupTrips(nonHiddenItems, insights)
+    }
+    val tripItems = remember(nonHiddenItems, insights, collectionsDataNeeded, tripGroups) {
         if (!collectionsDataNeeded) emptyList()
-        else nonHiddenItems.filter {
+        else if (tripGroups.isNotEmpty()) {
+            val byUri = nonHiddenItems.associateBy { it.uriString }
+            tripGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
+        } else nonHiddenItems.filter {
             it.uriString in insights.locations ||
                 (it.lat != 0.0 || it.lng != 0.0) ||
                 it.album.contains("Travel", true) || it.album.contains("Trips", true) ||
                 it.album.contains("Trip", true)
+        }
+    }
+    val featuredRanked = remember(nonHiddenItems, favorites, insights, collectionsDataNeeded) {
+        if (!collectionsDataNeeded) emptyList()
+        else rankFeatured(nonHiddenItems, favorites, insights).take(120)
+    }
+    val wallpaperRanked = remember(nonHiddenItems, insights, collectionsDataNeeded) {
+        if (!collectionsDataNeeded) emptyList()
+        else rankWallpaper(nonHiddenItems, insights).take(120)
+    }
+    val duplicateRanked = remember(nonHiddenItems, insights, showDuplicates) {
+        if (!showDuplicates) emptyList()
+        else {
+            val byUri = nonHiddenItems.associateBy { it.uriString }
+            insights.duplicateGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
         }
     }
     val memorySelection = remember(nonHiddenItems, favorites, insights, collectionsDataNeeded) {
@@ -617,13 +644,12 @@ fun MolaScreen() {
         allItems, selectedAlbum, searchQuery, mediaTypeFilter, searchMode,
         favorites, filter, sortByAdded, hiddenUris, showHidden, showDuplicates,
         showTrash, trashItems, specialFilter, dateFilter, nonHiddenItems, hiddenKeys,
-        insights, memoryUris
+        insights, memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems
     ) {
-        val duplicateNames = if (showDuplicates) {
-            nonHiddenItems.groupBy { it.name }.filterValues { it.size > 1 }.keys
-        } else {
-            emptySet()
-        }
+        val duplicateUris = duplicateRanked.map { it.uriString }.toSet()
+        val featuredUris = featuredRanked.map { it.uriString }.toSet()
+        val wallpaperUris = wallpaperRanked.map { it.uriString }.toSet()
+        val tripUris = tripItems.map { it.uriString }.toSet()
         if (showHidden && !showTrash) {
             return@remember allItems.filter { it.uriString in hiddenKeys }
         }
@@ -639,16 +665,15 @@ fun MolaScreen() {
                     "memories" -> item.uri in memoryUris
                     "people" -> item.uriString in insights.peopleUris
                     "pets" -> item.uriString in insights.petUris
-                    "featured" -> !item.video && (item.uri in favorites || item.widthPx.toLong() * item.heightPx >= 8000000L)
+                    "featured" -> item.uriString in featuredUris
                     "recent_days" -> item.timestampSeconds >= System.currentTimeMillis() / 1000 - 7L * 24 * 3600
-                    "wallpaper" -> !item.video && item.heightPx > item.widthPx && item.widthPx > 0
-                    "trips", "map" -> item.uriString in insights.locations ||
-                        (item.lat != 0.0 || item.lng != 0.0) ||
-                        item.album.contains("Travel", true) || item.album.contains("Trips", true) ||
-                        item.album.contains("Trip", true)
+                    "wallpaper" -> item.uriString in wallpaperUris
+                    "trips" -> item.uriString in tripUris
+                    "map" -> item.uriString in insights.locations ||
+                        (item.lat != 0.0 || item.lng != 0.0)
                     else -> true
                 } &&
-                (!showDuplicates || item.name in duplicateNames) &&
+                (!showDuplicates || item.uriString in duplicateUris) &&
                 (dateFilter == 0 || run {
                     val days = when (dateFilter) { 1 -> 7L; 2 -> 30L; else -> 365L }
                     val itemMillis = if (item.dateTakenMillis > 0) item.dateTakenMillis else item.timestampSeconds * 1000
@@ -671,7 +696,17 @@ fun MolaScreen() {
                     item.name.contains(searchQuery, ignoreCase = true) ||
                     item.album.contains(searchQuery, ignoreCase = true))
         }
-        if (sortByAdded) filtered else filtered.sortedByDescending { it.timestampSeconds }
+        val rankedOrder = when {
+            showDuplicates -> duplicateRanked
+            specialFilter == "featured" -> featuredRanked
+            specialFilter == "wallpaper" -> wallpaperRanked
+            specialFilter == "trips" -> tripItems
+            else -> null
+        }
+        if (rankedOrder != null) {
+            val rank = rankedOrder.withIndex().associate { it.value.uriString to it.index }
+            filtered.sortedBy { rank[it.uriString] ?: Int.MAX_VALUE }
+        } else if (sortByAdded) filtered else filtered.sortedByDescending { it.timestampSeconds }
     }
 
     LaunchedEffect(showHidden, showTrash, showDuplicates, specialFilter, selectedAlbum, searchMode, filter, mediaTypeFilter, dateFilter) {
@@ -1093,6 +1128,7 @@ fun MolaScreen() {
                                         petItems = petItems,
                                         personGroups = insights.personGroups,
                                         tripItems = tripItems,
+                                        insights = insights,
                                         insightsScanning = insights.scanning,
                                         indexingPercent = if (insights.scanning) {
                                             (insights.progress * 100).toInt().coerceIn(0, 100)
@@ -2116,11 +2152,13 @@ fun ScreenHeader(
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     )
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val statusTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+    val headerTop = if (statusTop < 24.dp) 24.dp else statusTop
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
+            .padding(start = 20.dp, end = 20.dp, top = headerTop + 8.dp, bottom = 12.dp),
         verticalAlignment = Alignment.Top
     ) {
         Column(
@@ -2610,6 +2648,7 @@ fun CollectionsScreen(
     petItems: List<MediaItem>,
     personGroups: List<PersonGroup> = emptyList(),
     tripItems: List<MediaItem>,
+    insights: MediaInsights = MediaInsights(),
     insightsScanning: Boolean,
     indexingPercent: Int?,
     onSpecialClick: (String) -> Unit,
@@ -2649,18 +2688,14 @@ fun CollectionsScreen(
         "shared" to "Shared Albums", "recent_days" to "Recent Days",
         "trips" to "Trips", "utilities" to "Utilities", "wallpaper" to "Wallpaper Suggestions"
     )
-    val featuredItems = remember(allItems, favorites) {
-        val fromFavorites = allItems.filter { it.uri in favorites && !it.video }
-        if (fromFavorites.isNotEmpty()) fromFavorites
-        else allItems.filter { !it.video && it.widthPx.toLong() * it.heightPx >= 8000000L }
-            .sortedByDescending { it.widthPx.toLong() * it.heightPx }
+    val featuredItems = remember(allItems, favorites, insights) {
+        rankFeatured(allItems, favorites, insights).take(60)
     }
     val recentDayItems = remember(allItems) {
         allItems.filter { it.timestampSeconds >= System.currentTimeMillis() / 1000 - 7L * 24 * 3600 }
     }
-    val wallpaperItems = remember(allItems) {
-        allItems.filter { !it.video && it.heightPx > it.widthPx && it.widthPx > 0 }
-            .sortedByDescending { it.widthPx.toLong() * it.heightPx }
+    val wallpaperItems = remember(allItems, insights) {
+        rankWallpaper(allItems, insights).take(60)
     }
     val pinnedCovers = remember(allItems, favorites, tripItems) {
         mapOf(

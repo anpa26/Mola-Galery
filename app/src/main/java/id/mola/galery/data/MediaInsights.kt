@@ -45,7 +45,10 @@ data class MediaInsights(
     val locations: Map<String, Pair<Double, Double>> = emptyMap(),
     val scanning: Boolean = false,
     val progress: Float = 0f,
-    val personGroups: List<PersonGroup> = emptyList()
+    val personGroups: List<PersonGroup> = emptyList(),
+    val analysis: Map<String, PhotoAnalysis> = emptyMap(),
+    val photoEmbeddings: Map<String, FloatArray> = emptyMap(),
+    val duplicateGroups: List<DuplicateGroup> = emptyList()
 )
 
 object MediaInsightsState {
@@ -78,11 +81,16 @@ fun loadCachedInsights(context: Context): MediaInsights {
         val lng = parts[2].toDoubleOrNull() ?: return@mapNotNull null
         parts[0] to (lat to lng)
     }.toMap()
+    val analysis = loadPhotoAnalysis(context)
+    val photoEmbeddings = loadPhotoEmbeddings(context)
     return MediaInsights(
         peopleUris = prefs.getStringSet("people", emptySet()).orEmpty().toSet(),
         petUris = prefs.getStringSet("pets", emptySet()).orEmpty().toSet(),
         locations = locations,
-        personGroups = clusterPeople(loadFaceEmbeddings(context))
+        personGroups = clusterPeople(loadFaceEmbeddings(context)),
+        analysis = analysis,
+        photoEmbeddings = photoEmbeddings,
+        duplicateGroups = loadDuplicateGroups(context)
     )
 }
 
@@ -124,35 +132,211 @@ private fun saveFaceEmbeddings(context: Context, embeddings: Map<String, List<Fl
     }
 }
 
+private fun analysisFile(context: Context): File = File(context.filesDir, "photo_analysis.txt")
+private fun photoEmbeddingsFile(context: Context): File = File(context.filesDir, "photo_embeddings.txt")
+private fun duplicatesFile(context: Context): File = File(context.filesDir, "duplicate_groups.txt")
+
+fun loadPhotoAnalysis(context: Context): Map<String, PhotoAnalysis> {
+    val file = analysisFile(context)
+    if (!file.exists()) return emptyMap()
+    val result = mutableMapOf<String, PhotoAnalysis>()
+    runCatching {
+        file.forEachLine { line ->
+            val parts = line.split("|")
+            if (parts.size != 8) return@forEachLine
+            result[parts[0]] = PhotoAnalysis(
+                aesthetic = parts[1].toFloatOrNull() ?: 0f,
+                sharpness = parts[2].toFloatOrNull() ?: 0f,
+                exposure = parts[3].toFloatOrNull() ?: 0f,
+                topCalm = parts[4].toFloatOrNull() ?: 0f,
+                faceCenterY = parts[5].toFloatOrNull() ?: -1f,
+                perceptualHash = parts[6].toLongOrNull() ?: 0L,
+                exactHash = parts[7]
+            )
+        }
+    }
+    return result
+}
+
+private fun savePhotoAnalysis(context: Context, analysis: Map<String, PhotoAnalysis>) {
+    runCatching {
+        analysisFile(context).bufferedWriter().use { writer ->
+            for ((uri, value) in analysis) {
+                writer.write(
+                    uri + "|" + value.aesthetic + "|" + value.sharpness + "|" + value.exposure +
+                        "|" + value.topCalm + "|" + value.faceCenterY + "|" +
+                        value.perceptualHash + "|" + value.exactHash
+                )
+                writer.newLine()
+            }
+        }
+    }
+}
+
+fun loadPhotoEmbeddings(context: Context): Map<String, FloatArray> {
+    val file = photoEmbeddingsFile(context)
+    if (!file.exists()) return emptyMap()
+    val result = mutableMapOf<String, FloatArray>()
+    runCatching {
+        file.forEachLine { line ->
+            val parts = line.split("|", limit = 2)
+            if (parts.size != 2) return@forEachLine
+            val bytes = runCatching { Base64.decode(parts[1], Base64.NO_WRAP) }.getOrNull()
+                ?: return@forEachLine
+            if (bytes.size != 128) return@forEachLine
+            val embedding = FloatArray(128) { bytes[it] / 127f }
+            var norm = 0f
+            for (value in embedding) norm += value * value
+            norm = sqrt(norm)
+            if (norm > 0f) for (i in embedding.indices) embedding[i] /= norm
+            result[parts[0]] = embedding
+        }
+    }
+    return result
+}
+
+private fun savePhotoEmbeddings(context: Context, embeddings: Map<String, FloatArray>) {
+    runCatching {
+        photoEmbeddingsFile(context).bufferedWriter().use { writer ->
+            for ((uri, embedding) in embeddings) {
+                val bytes = ByteArray(128) { index ->
+                    (embedding.getOrElse(index) { 0f } * 127f).toInt().coerceIn(-127, 127).toByte()
+                }
+                writer.write(uri + "|" + Base64.encodeToString(bytes, Base64.NO_WRAP))
+                writer.newLine()
+            }
+        }
+    }
+}
+
+fun loadDuplicateGroups(context: Context): List<DuplicateGroup> {
+    val file = duplicatesFile(context)
+    if (!file.exists()) return emptyList()
+    val result = mutableListOf<DuplicateGroup>()
+    runCatching {
+        file.forEachLine { line ->
+            val uris = line.split(",").filter { it.isNotBlank() }
+            if (uris.size > 1) result += DuplicateGroup(uris, uris.first())
+        }
+    }
+    return result
+}
+
+private fun saveDuplicateGroups(context: Context, groups: List<DuplicateGroup>) {
+    runCatching {
+        duplicatesFile(context).bufferedWriter().use { writer ->
+            for (group in groups) {
+                writer.write(group.uris.joinToString(","))
+                writer.newLine()
+            }
+        }
+    }
+}
+
 fun clusterPeople(embeddings: Map<String, List<FloatArray>>): List<PersonGroup> {
-    data class Cluster(val centroid: FloatArray, val uris: MutableSet<String>, var count: Int)
-    val clusters = mutableListOf<Cluster>()
+    data class Cluster(
+        var centroid: FloatArray,
+        val uris: MutableSet<String>,
+        val members: MutableList<Pair<String, FloatArray>>
+    )
+    fun dot(a: FloatArray, b: FloatArray): Float {
+        var sum = 0f
+        for (i in 0 until min(a.size, b.size)) sum += a[i] * b[i]
+        return sum
+    }
+    fun normalized(values: FloatArray): FloatArray {
+        var norm = 0f
+        for (value in values) norm += value * value
+        norm = sqrt(norm)
+        if (norm <= 0f) return values
+        return FloatArray(values.size) { values[it] / norm }
+    }
+    fun recompute(cluster: Cluster) {
+        val sum = FloatArray(128)
+        for ((_, embedding) in cluster.members) {
+            for (i in 0 until 128) sum[i] += embedding[i]
+        }
+        cluster.centroid = normalized(sum)
+    }
+    val unique = mutableListOf<Pair<String, FloatArray>>()
     for ((uri, list) in embeddings.entries.sortedBy { it.key }) {
         for (embedding in list) {
+            if (embedding.size != 128) continue
+            val normalizedEmbedding = normalized(embedding.copyOf())
+            val duplicate = unique.any { (otherUri, other) ->
+                otherUri == uri && dot(normalizedEmbedding, other) > 0.98f
+            }
+            if (!duplicate) unique += uri to normalizedEmbedding
+        }
+    }
+    val clusters = mutableListOf<Cluster>()
+    for ((uri, embedding) in unique) {
+        var best: Cluster? = null
+        var bestScore = 0.34f
+        for (cluster in clusters) {
+            val score = dot(embedding, cluster.centroid)
+            if (score > bestScore) {
+                bestScore = score
+                best = cluster
+            }
+        }
+        if (best == null) {
+            clusters += Cluster(
+                embedding.copyOf(), mutableSetOf(uri), mutableListOf(uri to embedding)
+            )
+        } else {
+            best.uris += uri
+            val nearDuplicate = best.members.any { dot(embedding, it.second) > 0.98f }
+            if (!nearDuplicate) {
+                best.members += uri to embedding
+                recompute(best)
+            }
+        }
+    }
+    var merged = true
+    while (merged && clusters.size > 1) {
+        merged = false
+        var bestPair: Pair<Int, Int>? = null
+        var bestScore = 0.30f
+        for (i in clusters.indices) {
+            for (j in i + 1 until clusters.size) {
+                val score = dot(clusters[i].centroid, clusters[j].centroid)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestPair = i to j
+                }
+            }
+        }
+        val pair = bestPair
+        if (pair != null) {
+            val target = clusters[pair.first]
+            val source = clusters[pair.second]
+            target.uris += source.uris
+            for (member in source.members) {
+                if (target.members.none { dot(member.second, it.second) > 0.98f }) {
+                    target.members += member
+                }
+            }
+            recompute(target)
+            clusters.removeAt(pair.second)
+            merged = true
+        }
+    }
+    if (clusters.size > 1) {
+        for (cluster in clusters) cluster.uris.clear()
+        for ((uri, embedding) in unique) {
             var best: Cluster? = null
-            var bestScore = 0.363f
+            var bestScore = 0.30f
             for (cluster in clusters) {
-                var dot = 0f
-                for (i in 0 until 128) dot += embedding[i] * cluster.centroid[i]
-                if (dot > bestScore) {
-                    bestScore = dot
+                val score = dot(embedding, cluster.centroid)
+                if (score > bestScore) {
+                    bestScore = score
                     best = cluster
                 }
             }
-            if (best == null) {
-                clusters += Cluster(embedding.copyOf(), mutableSetOf(uri), 1)
-            } else {
-                best.uris += uri
-                best.count++
-                for (i in 0 until 128) {
-                    best.centroid[i] += (embedding[i] - best.centroid[i]) / best.count
-                }
-                var norm = 0f
-                for (value in best.centroid) norm += value * value
-                norm = sqrt(norm)
-                if (norm > 0f) for (i in 0 until 128) best.centroid[i] /= norm
-            }
+            best?.uris?.add(uri)
         }
+        clusters.removeAll { it.uris.isEmpty() }
     }
     return clusters
         .sortedByDescending { it.uris.size }
@@ -263,7 +447,9 @@ private val PET_LABELS = setOf("cat", "dog", "kitten", "puppy")
 private data class VisionResult(
     val hasFace: Boolean,
     val isPet: Boolean,
-    val embeddings: List<FloatArray>
+    val embeddings: List<FloatArray>,
+    val analysis: PhotoAnalysis? = null,
+    val photoEmbedding: FloatArray? = null
 )
 
 private suspend fun detectVision(
@@ -273,7 +459,10 @@ private suspend fun detectVision(
     labeler: com.google.mlkit.vision.label.ImageLabeler,
     yuNet: YuNetFaceDetector?,
     sFace: SFaceEmbedder?,
-    petDetector: EfficientDetPets?
+    petDetector: EfficientDetPets?,
+    embedder: PhotoEmbedder? = null,
+    nima: NimaAesthetic? = null,
+    wantAnalysis: Boolean = false
 ): VisionResult {
     val bitmap = decodeSmallBitmap(context, item)
         ?: return VisionResult(false, looksLikePet(item), emptyList())
@@ -359,7 +548,7 @@ private suspend fun detectVision(
         }
         val embeddings = mutableListOf<FloatArray>()
         if (sFace != null) {
-            for (face in faces.take(8)) {
+            for (face in faces.filter { it.landmarks != null }.take(8)) {
                 if (face.box.width() < 36f || face.box.height() < 36f) continue
                 val embedding = runCatching { sFace.embed(bitmap, face) }.getOrNull()
                 if (embedding != null) embeddings += embedding
@@ -402,7 +591,33 @@ private suspend fun detectVision(
                 label.confidence >= 0.6f && label.text.lowercase() in PET_LABELS
             }
         }
-        return VisionResult(faces.isNotEmpty(), isPet, embeddings)
+        var analysis: PhotoAnalysis? = null
+        var photoEmbedding: FloatArray? = null
+        if (wantAnalysis) {
+            val analyzed = analyzeBitmap(bitmap, faces, embedder, nima)
+            analysis = analyzed.first.copy(exactHash = exactFileHash(context, item))
+            photoEmbedding = analyzed.second?.let { reduceEmbedding(it) }
+        }
+        return VisionResult(faces.isNotEmpty(), isPet, embeddings, analysis, photoEmbedding)
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+private fun analyzeOnly(
+    context: Context,
+    item: MediaItem,
+    embedder: PhotoEmbedder?,
+    nima: NimaAesthetic?
+): Pair<PhotoAnalysis?, FloatArray?> {
+    val bitmap = decodeSmallBitmap(context, item) ?: return null to null
+    try {
+        val analyzed = analyzeBitmap(bitmap, emptyList(), embedder, nima)
+        val merged = analyzed.first.copy(
+            faceCenterY = -1f,
+            exactHash = exactFileHash(context, item)
+        )
+        return merged to analyzed.second?.let { reduceEmbedding(it) }
     } finally {
         bitmap.recycle()
     }
@@ -463,6 +678,9 @@ private suspend fun scanMediaInsightsLocked(
         parts[0] to (lat to lng)
     }.toMap().toMutableMap()
     val photos = items.filter { !it.video }.take(1500)
+    val photoAnalysis = loadPhotoAnalysis(context).toMutableMap()
+    val photoEmbeddings = loadPhotoEmbeddings(context).toMutableMap()
+    var duplicateGroups = loadDuplicateGroups(context)
 
     var dirty = false
     val locationGranted = Build.VERSION.SDK_INT < 29 ||
@@ -481,18 +699,22 @@ private suspend fun scanMediaInsightsLocked(
         prefs.edit().putBoolean("location_scanned_with_permission", false).apply()
     }
 
-    data class Pending(val item: MediaItem, val key: String, val face: Boolean, val location: Boolean)
+    data class Pending(val item: MediaItem, val key: String, val face: Boolean, val location: Boolean, val analysis: Boolean)
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v2:" + key) in faceScanned
+        val faceCached = ("v3:" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
-        if (faceCached && ("v2:" + key) !in faceScanned) { faceScanned.add("v2:" + key); dirty = true }
+        if (faceCached && ("v3:" + key) !in faceScanned) { faceScanned.add("v3:" + key); dirty = true }
         if (locationCached && key !in locationScanned) { locationScanned.add(key); dirty = true }
         val petMismatch = looksLikePet(item) != (item.uriString in pets)
-        if (!faceCached || !locationCached || petMismatch) {
-            pending += Pending(item, key, face = !faceCached, location = !locationCached)
+        val analysisCached = item.uriString in photoAnalysis
+        if (!faceCached || !locationCached || petMismatch || !analysisCached) {
+            pending += Pending(
+                item, key, face = !faceCached, location = !locationCached,
+                analysis = !analysisCached
+            )
         }
     }
     Log.d(
@@ -500,13 +722,17 @@ private suspend fun scanMediaInsightsLocked(
         "scan delta=" + pending.size +
             " face=" + pending.count { it.face } +
             " location=" + pending.count { it.location } +
+            " analysis=" + pending.count { it.analysis } +
             " cached=" + (photos.size - pending.size) + " total=" + photos.size
     )
     if (pending.isEmpty()) {
         if (dirty) saveInsights(context, people, pets, locations, faceScanned, locationScanned)
         val cachedResult = MediaInsights(
             people.toSet(), pets.toSet(), locations.toMap(), scanning = false,
-            personGroups = clusterPeople(loadFaceEmbeddings(context))
+            personGroups = clusterPeople(loadFaceEmbeddings(context)),
+            analysis = photoAnalysis.toMap(),
+            photoEmbeddings = photoEmbeddings.toMap(),
+            duplicateGroups = duplicateGroups
         )
         if (MediaInsightsState.state.value?.scanning == true) {
             MediaInsightsState.publish(cachedResult)
@@ -525,7 +751,10 @@ private suspend fun scanMediaInsightsLocked(
             locations = locations.toMap(),
             scanning = scanning,
             progress = progress,
-            personGroups = clusterPeople(embeddings)
+            personGroups = clusterPeople(embeddings),
+            analysis = photoAnalysis.toMap(),
+            photoEmbeddings = photoEmbeddings.toMap(),
+            duplicateGroups = duplicateGroups
         )
         Log.d("MolaInsights", "publish scanning=" + scanning + " progress=" + (progress * 100).toInt() + "%")
         MediaInsightsState.publish(value)
@@ -544,6 +773,9 @@ private suspend fun scanMediaInsightsLocked(
     val yuNet = if (needsVision) runCatching { YuNetFaceDetector(context) }.getOrNull() else null
     val sFace = if (needsVision) runCatching { SFaceEmbedder(context) }.getOrNull() else null
     val petDetector = if (needsVision) runCatching { EfficientDetPets(context) }.getOrNull() else null
+    val needsAnalysis = pending.any { it.analysis }
+    val photoEmbedder = if (needsAnalysis) runCatching { PhotoEmbedder(context) }.getOrNull() else null
+    val nima = if (needsAnalysis) runCatching { NimaAesthetic(context) }.getOrNull() else null
     val labeler = if (needsVision) ImageLabeling.getClient(
         ImageLabelerOptions.Builder().setConfidenceThreshold(0.5f).build()
     ) else null
@@ -558,7 +790,10 @@ private suspend fun scanMediaInsightsLocked(
         val item = work.item
         val uri = item.uriString
         if (work.face && faceDetector != null && labeler != null) {
-            val vision = detectVision(context, item, faceDetector, labeler, yuNet, sFace, petDetector)
+            val vision = detectVision(
+                context, item, faceDetector, labeler, yuNet, sFace, petDetector,
+                photoEmbedder, nima, wantAnalysis = work.analysis
+            )
             if (vision.hasFace) people.add(uri) else people.remove(uri)
             if (vision.isPet) pets.add(uri) else pets.remove(uri)
             if (vision.embeddings.isNotEmpty()) {
@@ -566,11 +801,21 @@ private suspend fun scanMediaInsightsLocked(
             } else {
                 embeddings.remove(uri)
             }
-            faceScanned.add("v2:" + work.key)
+            faceScanned.add("v3:" + work.key)
+            if (vision.analysis != null) photoAnalysis[uri] = vision.analysis
+            if (vision.photoEmbedding != null) photoEmbeddings[uri] = vision.photoEmbedding
         } else if (looksLikePet(item)) {
             pets.add(uri)
         } else {
             pets.remove(uri)
+        }
+        if (work.analysis && !work.face) {
+            val analyzed = analyzeOnly(context, item, photoEmbedder, nima)
+            if (analyzed.first != null) {
+                val previousFaceY = photoAnalysis[uri]?.faceCenterY ?: -1f
+                photoAnalysis[uri] = analyzed.first!!.copy(faceCenterY = previousFaceY)
+            }
+            if (analyzed.second != null) photoEmbeddings[uri] = analyzed.second!!
         }
         if (work.location) {
             val point = readMediaLocation(context, item)
@@ -588,6 +833,8 @@ private suspend fun scanMediaInsightsLocked(
         if (changedSincePublish >= 50) {
             saveInsights(context, people, pets, locations, faceScanned, locationScanned)
             saveFaceEmbeddings(context, embeddings)
+            savePhotoAnalysis(context, photoAnalysis)
+            savePhotoEmbeddings(context, photoEmbeddings)
             changedSincePublish = 0
         }
     }
@@ -597,16 +844,27 @@ private suspend fun scanMediaInsightsLocked(
         yuNet?.close()
         sFace?.close()
         petDetector?.close()
+        photoEmbedder?.close()
+        nima?.close()
         if (dirty) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 saveInsights(context, people, pets, locations, faceScanned, locationScanned)
                 saveFaceEmbeddings(context, embeddings)
+                savePhotoAnalysis(context, photoAnalysis)
+                savePhotoEmbeddings(context, photoEmbeddings)
             }
         }
     }
+    if (needsAnalysis) {
+        duplicateGroups = groupDuplicates(photos, photoAnalysis, photoEmbeddings)
+        saveDuplicateGroups(context, duplicateGroups)
+    }
     val result = MediaInsights(
         people.toSet(), pets.toSet(), locations.toMap(),
-        scanning = false, progress = 1f, personGroups = clusterPeople(embeddings)
+        scanning = false, progress = 1f, personGroups = clusterPeople(embeddings),
+        analysis = photoAnalysis.toMap(),
+        photoEmbeddings = photoEmbeddings.toMap(),
+        duplicateGroups = duplicateGroups
     )
     MediaInsightsState.publish(result)
     onProgress(result)
