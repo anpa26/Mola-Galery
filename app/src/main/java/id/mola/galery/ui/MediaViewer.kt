@@ -202,6 +202,7 @@ fun MediaViewer(
     var addToSubmenuOpen by remember { mutableStateOf(false) }
     var adjustOpen by remember { mutableStateOf(false) }
     var editorOpen by remember { mutableStateOf(false) }
+    var editorItem by remember { mutableStateOf<MediaItem?>(null) }
     var pendingConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
     var extractingText by remember { mutableStateOf(false) }
     var extractedText by remember { mutableStateOf<String?>(null) }
@@ -948,6 +949,7 @@ fun MediaViewer(
                                     else Color.Transparent
                                 )
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    if (!editorOpen) editorItem = currentItem
                                     editorOpen = !editorOpen
                                     if (editorOpen) infoOpen = false
                                 },
@@ -1220,9 +1222,11 @@ fun MediaViewer(
                 onDismiss = { extractedText = null; extractingText = false }
             )
         }
-        if (editorOpen) {
+        val pinnedEditorItem = editorItem
+        if (editorOpen && pinnedEditorItem != null) {
+            key(pinnedEditorItem.uri) {
             PhotoEditor(
-                item = currentItem,
+                item = pinnedEditorItem,
                 initialState = editState,
                 onCancel = { editorOpen = false; backdropGeneration++ },
                 onDone = { newState ->
@@ -1231,6 +1235,7 @@ fun MediaViewer(
                     backdropGeneration++
                 }
             )
+            }
         }
     }
 }

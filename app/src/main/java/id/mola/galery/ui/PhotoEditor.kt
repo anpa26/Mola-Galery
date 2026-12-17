@@ -1072,7 +1072,7 @@ fun PhotoEditor(
                             }
                         }
                         Box(
-                            modifier = Modifier.fillMaxWidth().height(18.dp).padding(top = 5.dp),
+                            modifier = Modifier.fillMaxWidth().height(22.dp).padding(top = 9.dp),
                             contentAlignment = Alignment.BottomCenter
                         ) {
                             Text(

@@ -245,6 +245,7 @@ fun MolaScreen() {
     var fullMediaLoaded by remember { mutableStateOf(false) }
     var reloadToken by remember { mutableIntStateOf(0) }
     var openedIndex by remember { mutableStateOf<Int?>(null) }
+    var openedItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var contextItem by remember { mutableStateOf<MediaItem?>(null) }
     var inCollections by remember { mutableStateOf(false) }
     var collectionsDetail by remember { mutableStateOf(false) }
@@ -738,11 +739,11 @@ fun MolaScreen() {
     }
 
     val openedItemIndex = openedIndex
-    if (openedItemIndex != null && visibleItems.isNotEmpty()) {
-        BackHandler { openedIndex = null }
+    if (openedItemIndex != null && openedItems.isNotEmpty()) {
+        BackHandler { openedIndex = null; openedItems = emptyList() }
         MediaViewer(
-            items = visibleItems,
-            initialIndex = openedItemIndex.coerceIn(0, visibleItems.lastIndex),
+            items = openedItems,
+            initialIndex = openedItemIndex.coerceIn(0, openedItems.lastIndex),
             favorites = favorites,
             fullHdr = fullHdr,
             zoomToFill = zoomToFill,
@@ -754,6 +755,7 @@ fun MolaScreen() {
             inTrash = showTrash,
             onBack = {
                 openedIndex = null
+                openedItems = emptyList()
                 reloadToken++
             }
         )
@@ -1019,6 +1021,7 @@ fun MolaScreen() {
                                                         selectedUris + item.uri
                                                     }
                                                 } else {
+                                                    openedItems = visibleItems
                                                     openedIndex = index
                                                 }
                                             }
@@ -1647,7 +1650,10 @@ fun MolaScreen() {
                                     val index = visibleItems.indexOfFirst { it.uri == uri }
                                     selectMode = false
                                     selectedUris = emptySet()
-                                    if (index >= 0) openedIndex = index
+                                    if (index >= 0) {
+                                        openedItems = visibleItems
+                                        openedIndex = index
+                                    }
                                 }
                                 .padding(horizontal = 22.dp),
                             contentAlignment = Alignment.Center
