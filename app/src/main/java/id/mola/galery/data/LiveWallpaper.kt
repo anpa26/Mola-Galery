@@ -10,6 +10,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import java.io.File
@@ -28,6 +29,7 @@ import android.hardware.display.DisplayManager
 import android.view.Display
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -222,27 +224,32 @@ class LiveWallpaperService : WallpaperService() {
 
     inner class WallpaperEngine : Engine(), SensorEventListener {
         private var player: ExoPlayer? = null
-        private var visible = true
-        private var surfaceValid = false
-        private var surfaceWidth = 0
-        private var surfaceHeight = 0
-        private var settings = readSettings()
+        @Volatile private var visible = true
+        @Volatile private var surfaceValid = false
+        @Volatile private var destroyed = false
+        private var attachedSurface: Surface? = null
+        private var playerRetryCount = 0
+        private var lastPlayerRecoveryMs = 0L
+        private val mainHandler = Handler(Looper.getMainLooper())
+        @Volatile private var surfaceWidth = 0
+        @Volatile private var surfaceHeight = 0
+        @Volatile private var settings = readSettings()
         private var handlerThread: HandlerThread? = null
         private var handler: Handler? = null
         private var sensorManager: SensorManager? = null
         private var gyroSensor: Sensor? = null
         private var rotationSensor: Sensor? = null
-        private var appliedGeneration = -1L
+        @Volatile private var appliedGeneration = -1L
         private var baseGravityX: Float? = null
         private var baseGravityY: Float? = null
         private var baseGravityZ: Float? = null
         private var sensorRegistered = false
-        private var swipeX = 0f
-        private var swipeY = 0f
+        @Volatile private var swipeX = 0f
+        @Volatile private var swipeY = 0f
         private var gyroX = 0f
         private var gyroY = 0f
         private var lastGyroTime = 0L
-        private var photoIndex = 0
+        @Volatile private var photoIndex = 0
         private var currentBitmap: Bitmap? = null
         private var depthMap: FloatArray? = null
         private var foregroundBitmap: Bitmap? = null
@@ -252,23 +259,37 @@ class LiveWallpaperService : WallpaperService() {
         private var depthWidth = 0
         private var depthHeight = 0
         private var lastDepthAttemptMs = 0L
+        private var depthBuildPending = false
         private var cameraX = 0f
         private var cameraY = 0f
         private var ortSession: OrtSession? = null
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val frameRunnable = object : Runnable {
             override fun run() {
-                if (!active() || settings.mode != "photo") return
-                drawPhotoFrame()
-                if (needsFrames()) {
-                    handler?.postDelayed(this, frameIntervalMs())
+                if (destroyed) return
+                try {
+                    if (active() && settings.mode == "photo") drawPhotoFrame()
+                } catch (_: Throwable) {
+                } finally {
+                    if (!destroyed && active() && settings.mode == "photo" && needsFrames()) {
+                        handler?.postDelayed(this, frameIntervalMs())
+                    }
+                }
+            }
+        }
+        private val playerWatchdog = object : Runnable {
+            override fun run() {
+                if (destroyed) return
+                if (active() && settings.mode == "video") {
+                    ensurePlayerPlaying()
+                    mainHandler.postDelayed(this, 2000L)
                 }
             }
         }
         private val prefsListener =
             android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                 if (key != null && key.startsWith("wallpaper_")) {
-                    ensureHandler(); handler?.post { applySettings() }
+                    mainHandler.post { applySettings() }
                 }
             }
 
@@ -350,63 +371,111 @@ class LiveWallpaperService : WallpaperService() {
             player?.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         }
 
+        private fun requestRecyclePhotoBitmaps() {
+            ensureHandler()
+            handler?.post { recyclePhotoBitmaps() }
+        }
+
         private fun applySettings() {
+            if (destroyed) return
             val previousMode = settings.mode
             val previousSpatial = settings.spatial
             val previousPanorama = settings.panorama
             settings = readSettings()
             if (settings.spatial != previousSpatial || settings.panorama != previousPanorama) {
-                depthMap = null
-                depthWidth = 0
-                depthHeight = 0
-                currentBitmap?.let { buildDepthMap(it) }
+                ensureHandler()
+                handler?.post {
+                    depthMap = null
+                    depthWidth = 0
+                    depthHeight = 0
+                    recycleSpatialLayers()
+                    currentBitmap?.let { buildDepthMap(it) }
+                    if (active() && settings.mode == "photo") {
+                        drawPhotoFrame()
+                        scheduleFrames()
+                    }
+                }
             }
             val mediaChanged = settings.generation != appliedGeneration
             if (settings.mode != previousMode || mediaChanged) {
                 photoIndex = 0
-                recyclePhotoBitmaps()
-                baseGravityX = null
-                baseGravityY = null
-                baseGravityZ = null
-                gyroX = 0f
-                gyroY = 0f
+                requestRecyclePhotoBitmaps()
+                ensureHandler()
+                handler?.post {
+                    baseGravityX = null
+                    baseGravityY = null
+                    baseGravityZ = null
+                    gyroX = 0f
+                    gyroY = 0f
+                    cameraX = 0f
+                    cameraY = 0f
+                }
+                if (settings.mode == "video" && mediaChanged) stopPlayer()
             }
-            if (!active()) return
+            if (!active()) {
+                if (settings.mode == "photo") stopPlayer() else stopPhoto()
+                if (settings.mode != "video") stopPlayer()
+                return
+            }
             if (settings.mode == "photo") {
                 stopPlayer()
                 startPhoto()
+            } else if (settings.mode == "video") {
+                stopPhoto()
+                if (player == null || mediaChanged) startPlayer(surfaceHolder) else ensurePlayerPlaying()
             } else {
                 stopPhoto()
-                if (player == null || mediaChanged) startPlayer(surfaceHolder) else applyLoopMode()
+                stopPlayer()
             }
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
-            surfaceValid = true
+            surfaceValid = holder.surface.isValid
             applySurfaceFrameRate(holder)
             settings = readSettings()
-            if (settings.generation != appliedGeneration) {
+            val mediaChanged = settings.generation != appliedGeneration
+            if (mediaChanged) {
                 photoIndex = 0
-                recyclePhotoBitmaps()
+                requestRecyclePhotoBitmaps()
+                if (settings.mode == "video") stopPlayer()
             }
-            if (settings.mode == "photo") startPhoto() else startPlayer(holder)
+            playerRetryCount = 0
+            if (settings.mode == "photo") {
+                stopPlayer()
+                startPhoto()
+            } else if (settings.mode == "video") {
+                stopPhoto()
+                if (player == null || mediaChanged) {
+                    startPlayer(holder)
+                } else {
+                    attachPlayerSurface(holder)
+                    ensurePlayerPlaying()
+                }
+            } else {
+                stopPhoto()
+                stopPlayer()
+            }
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
             surfaceWidth = width
             surfaceHeight = height
+            surfaceValid = holder.surface.isValid
             applySurfaceFrameRate(holder)
+            settings = readSettings()
             if (settings.mode == "photo") {
                 ensureHandler()
                 handler?.post {
-                    recyclePhotoBitmaps()
                     drawPhotoFrame()
                     scheduleFrames()
                 }
-            } else {
-                player?.setVideoSurface(holder.surface)
+            } else if (settings.mode == "video" && player == null) {
+                if (active()) startPlayer(holder)
+            } else if (settings.mode == "video") {
+                attachPlayerSurface(holder)
+                ensurePlayerPlaying()
             }
         }
 
@@ -429,24 +498,38 @@ class LiveWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             settings = readSettings()
-            if (visible && settings.generation != appliedGeneration) {
+            val mediaChanged = settings.generation != appliedGeneration
+            if (visible && mediaChanged) {
                 photoIndex = 0
-                recyclePhotoBitmaps()
-                if (settings.mode != "photo") stopPlayer()
+                requestRecyclePhotoBitmaps()
+                if (settings.mode == "video") stopPlayer()
             }
-            if (visible) {
+            if (visible || isPreview) {
+                playerRetryCount = 0
                 if (settings.mode == "photo") {
+                    stopPlayer()
                     startPhoto()
-                } else if (player == null) {
-                    startPlayer(surfaceHolder)
-                } else {
-                    applyLoopMode()
-                    if (!currentLoop() && player?.playbackState == Player.STATE_ENDED) {
-                        player?.seekTo(0)
+                } else if (settings.mode == "video") {
+                    stopPhoto()
+                    val currentPlayer = player
+                    if (currentPlayer == null || mediaChanged) {
+                        startPlayer(surfaceHolder)
+                    } else {
+                        attachPlayerSurface(surfaceHolder)
+                        if (visible && !currentLoop() && currentPlayer.playbackState == Player.STATE_ENDED) {
+                            currentPlayer.seekTo(0)
+                            currentPlayer.play()
+                            schedulePlayerWatchdog()
+                        } else {
+                            ensurePlayerPlaying()
+                        }
                     }
-                    player?.play()
+                } else {
+                    stopPhoto()
+                    stopPlayer()
                 }
             } else {
+                mainHandler.removeCallbacks(playerWatchdog)
                 player?.pause()
                 stopPhotoRendering()
             }
@@ -454,43 +537,143 @@ class LiveWallpaperService : WallpaperService() {
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             surfaceValid = false
+            mainHandler.removeCallbacks(playerWatchdog)
+            player?.pause()
             player?.setVideoSurface(null)
+            attachedSurface = null
             stopPhotoRendering()
             super.onSurfaceDestroyed(holder)
         }
 
         override fun onDestroy() {
+            destroyed = true
             getSharedPreferences("mola", Context.MODE_PRIVATE)
                 .unregisterOnSharedPreferenceChangeListener(prefsListener)
+            mainHandler.removeCallbacks(playerWatchdog)
             stopPhoto()
             stopPlayer()
-            runCatching { ortSession?.close() }
-            ortSession = null
+            ensureHandler()
+            handler?.post {
+                runCatching { ortSession?.close() }
+                ortSession = null
+            }
             handlerThread?.quitSafely()
             handlerThread = null
             handler = null
             super.onDestroy()
         }
 
+        private fun schedulePlayerWatchdog() {
+            mainHandler.removeCallbacks(playerWatchdog)
+            if (!destroyed && active() && settings.mode == "video") {
+                mainHandler.postDelayed(playerWatchdog, 2000L)
+            }
+        }
+
+        private fun attachPlayerSurface(holder: SurfaceHolder) {
+            val currentPlayer = player ?: return
+            val surface = holder.surface
+            if (!surface.isValid) {
+                surfaceValid = false
+                return
+            }
+            surfaceValid = true
+            if (attachedSurface != surface) {
+                currentPlayer.setVideoSurface(surface)
+                attachedSurface = surface
+            }
+        }
+
+        private fun recoverPlayer() {
+            if (destroyed || !active() || settings.mode != "video") return
+            val now = System.currentTimeMillis()
+            if (playerRetryCount >= 5 && now - lastPlayerRecoveryMs > 30000L) {
+                playerRetryCount = 0
+            }
+            if (playerRetryCount >= 5 || now - lastPlayerRecoveryMs < 750L) {
+                schedulePlayerWatchdog()
+                return
+            }
+            playerRetryCount++
+            lastPlayerRecoveryMs = now
+            stopPlayer()
+            startPlayer(surfaceHolder)
+        }
+
+        private fun ensurePlayerPlaying() {
+            if (destroyed || !active() || settings.mode != "video") return
+            val currentPlayer = player
+            if (currentPlayer == null) {
+                startPlayer(surfaceHolder)
+                return
+            }
+            attachPlayerSurface(surfaceHolder)
+            if (!surfaceValid) return
+            applyLoopMode()
+            when {
+                currentPlayer.playerError != null -> recoverPlayer()
+                currentPlayer.playbackState == Player.STATE_ENDED -> {
+                    if (currentLoop()) {
+                        currentPlayer.seekTo(0)
+                        currentPlayer.play()
+                    }
+                }
+                currentPlayer.playbackState == Player.STATE_IDLE -> {
+                    currentPlayer.prepare()
+                    currentPlayer.play()
+                }
+                !currentPlayer.playWhenReady -> currentPlayer.play()
+            }
+            schedulePlayerWatchdog()
+        }
+
         private fun startPlayer(holder: SurfaceHolder) {
+            if (destroyed || settings.mode != "video") return
             val videoFile = LiveWallpaper.file(this@LiveWallpaperService)
-            if (!videoFile.isFile) return
+            if (!videoFile.isFile || !holder.surface.isValid) {
+                schedulePlayerWatchdog()
+                return
+            }
+            surfaceValid = true
             appliedGeneration = settings.generation
             stopPlayer()
-            player = ExoPlayer.Builder(this@LiveWallpaperService).build().apply {
+            val createdPlayer = ExoPlayer.Builder(this@LiveWallpaperService)
+                .setLooper(Looper.getMainLooper())
+                .build()
+            player = createdPlayer
+            createdPlayer.apply {
                 volume = 0f
+                setWakeMode(C.WAKE_MODE_LOCAL)
                 repeatMode = if (currentLoop()) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (player === createdPlayer) recoverPlayer()
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (player !== createdPlayer) return
+                        if (playbackState == Player.STATE_READY) playerRetryCount = 0
+                        if (playbackState == Player.STATE_ENDED && currentLoop() && active()) {
+                            createdPlayer.seekTo(0)
+                            createdPlayer.play()
+                        }
+                    }
+                })
                 setVideoSurface(holder.surface)
+                attachedSurface = holder.surface
                 setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
                 prepare()
                 if (active()) play()
             }
+            schedulePlayerWatchdog()
         }
 
         private fun stopPlayer() {
+            mainHandler.removeCallbacks(playerWatchdog)
             player?.release()
             player = null
+            attachedSurface = null
         }
 
         private fun ensureHandler() {
@@ -502,23 +685,26 @@ class LiveWallpaperService : WallpaperService() {
 
         private fun startPhoto() {
             ensureHandler()
-            registerSensor()
             handler?.post {
-                drawPhotoFrame()
-                scheduleFrames()
+                if (destroyed || settings.mode != "photo") return@post
+                registerSensor()
+                if (active()) {
+                    drawPhotoFrame()
+                    scheduleFrames()
+                }
             }
         }
 
         private fun scheduleFrames() {
             handler?.removeCallbacks(frameRunnable)
-            if (active() && settings.mode == "photo" && needsFrames()) {
+            if (!destroyed && active() && settings.mode == "photo" && needsFrames()) {
                 handler?.postDelayed(frameRunnable, frameIntervalMs())
             }
         }
 
         private fun stopPhotoRendering() {
             handler?.removeCallbacks(frameRunnable)
-            unregisterSensor()
+            handler?.post { unregisterSensor() }
         }
 
         private fun stopPhoto() {
@@ -711,6 +897,7 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         private fun buildDepthMap(bitmap: Bitmap) {
+            if (bitmap.isRecycled) return
             depthMap = null
             recycleSpatialLayers()
             depthMap = estimateDepth(bitmap)
@@ -928,13 +1115,25 @@ class LiveWallpaperService : WallpaperService() {
             if (currentBitmap == null) {
                 photoIndex = photoIndex.coerceIn(0, files.lastIndex)
                 currentBitmap = decodePhoto(files[photoIndex])
-                lastDepthAttemptMs = System.currentTimeMillis()
-                currentBitmap?.let { buildDepthMap(it) }
-            } else if (settings.spatial && depthMap == null &&
-                System.currentTimeMillis() - lastDepthAttemptMs > 5000L
-            ) {
-                lastDepthAttemptMs = System.currentTimeMillis()
-                currentBitmap?.let { buildDepthMap(it) }
+                lastDepthAttemptMs = 0L
+            }
+        }
+
+        private fun scheduleDepthBuild() {
+            if (!settings.spatial || depthMap != null || depthBuildPending) return
+            val bitmap = currentBitmap ?: return
+            val now = System.currentTimeMillis()
+            if (now - lastDepthAttemptMs < 5000L) return
+            lastDepthAttemptMs = now
+            depthBuildPending = true
+            handler?.post {
+                depthBuildPending = false
+                if (destroyed || currentBitmap !== bitmap || bitmap.isRecycled) return@post
+                buildDepthMap(bitmap)
+                if (active() && settings.mode == "photo") {
+                    drawPhotoFrame()
+                    scheduleFrames()
+                }
             }
         }
 
@@ -1150,23 +1349,32 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         private fun drawPhotoFrame() {
-            if (settings.mode != "photo") return
+            if (destroyed || settings.mode != "photo" || !surfaceValid) return
             val files = LiveWallpaper.photoFiles(this@LiveWallpaperService)
             ensureCurrentBitmap(files)
-            appliedGeneration = settings.generation
             val holder = surfaceHolder
+            if (!holder.surface.isValid) {
+                surfaceValid = false
+                return
+            }
             val canvas = runCatching { holder.lockCanvas() }.getOrNull() ?: return
+            var drawn = false
             try {
                 canvas.drawColor(Color.BLACK)
                 updateCamera()
                 val current = currentBitmap
-                if (current != null) {
+                if (current != null && !current.isRecycled) {
                     if (depthMap != null) drawSpatial(canvas, current)
                     else if (settings.panorama) drawPanorama(canvas, current)
                     else drawCover(canvas, current)
+                    drawn = true
                 }
             } finally {
                 runCatching { holder.unlockCanvasAndPost(canvas) }
+            }
+            if (drawn) {
+                appliedGeneration = settings.generation
+                scheduleDepthBuild()
             }
         }
 
