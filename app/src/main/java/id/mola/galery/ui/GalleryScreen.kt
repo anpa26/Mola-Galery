@@ -4133,7 +4133,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     OptionalModelRow(
                         pack = FeatureModel,
                         name = "Mola Galery Feature",
-                        sizeLabel = "60.4 MB"
+                        sizeLabel = "33.1 MB"
                     )
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
@@ -4254,7 +4254,6 @@ fun WallpaperEngineSettings() {
     }
     var gyro by remember { mutableStateOf(prefs.getBoolean("wallpaper_gyro", true)) }
     var panorama by remember { mutableStateOf(prefs.getBoolean("wallpaper_panorama", false)) }
-    var point3d by remember { mutableStateOf(prefs.getBoolean("wallpaper_point_3d", false)) }
     val values = remember {
         androidx.compose.runtime.mutableStateMapOf<String, Int>().apply {
             put("wallpaper_intensity", prefs.getInt("wallpaper_intensity", 70))
@@ -4284,11 +4283,6 @@ fun WallpaperEngineSettings() {
             prefs.edit().putBoolean("wallpaper_panorama", it).apply()
         }
         WallpaperDivider()
-        WallpaperToggleRow("3D Point Parallax", point3d) {
-            point3d = it
-            prefs.edit().putBoolean("wallpaper_point_3d", it).apply()
-        }
-        WallpaperDivider()
         WallpaperSectionLabel("Movement")
         WallpaperValueStepper(values, prefs, "Parallax Intensity", "wallpaper_intensity", 0, 100)
         WallpaperDivider()
@@ -4315,7 +4309,7 @@ fun WallpaperEngineSettings() {
         WallpaperValueStepper(values, prefs, "Zoom", "wallpaper_zoom", 50, 160, 5)
     }
     Text(
-        text = "Gyro Parallax moves the whole image as you tilt your phone. Panorama Parallax gives wider, room-like movement with gyro and home-screen swiping. 3D Point Parallax builds a point mesh from automatic depth, moves a virtual camera with gyro, and fills covered areas with an inpainted background. It needs Mola Galery Feature. Distance sets how far the image can move in each direction, Sensitivity sets how strongly tilting or swiping reacts, and Zoom sets the image size. Rendering and sensors only run while the wallpaper is visible.",
+        text = "Gyro Parallax moves the whole image as you tilt your phone. Panorama Parallax gives wider, room-like movement with gyro and home-screen swiping. Distance sets how far the image can move in each direction, Sensitivity sets how strongly tilting or swiping reacts, and Zoom sets the image size. Rendering and sensors only run while the wallpaper is visible.",
         color = GrayColor,
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
