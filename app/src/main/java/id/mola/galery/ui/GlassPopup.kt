@@ -96,9 +96,11 @@ fun GlassPopupButton(
         Text(
             text = label,
             color = if (tintColor != null) Color.White else AppTheme.text,
-            fontSize = 15.sp,
+            fontSize = if (label.length > 12) 13.sp else 15.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1
+            maxLines = 1,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
         )
     }
 }

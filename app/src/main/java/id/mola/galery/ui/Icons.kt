@@ -746,3 +746,83 @@ fun TextIcon(color: Color, modifier: Modifier = Modifier) {
         }
     }
 }
+
+@Composable
+fun AdjustToolIcon(index: Int, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.8.dp.toPx()
+        val w = size.width
+        val h = size.height
+        when (index) {
+            0 -> {
+                drawCircle(color, w * 0.18f, center, style = Stroke(stroke))
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4
+                    drawLine(color, Offset(center.x + (w * 0.30f * kotlin.math.cos(a)).toFloat(), center.y + (h * 0.30f * kotlin.math.sin(a)).toFloat()), Offset(center.x + (w * 0.44f * kotlin.math.cos(a)).toFloat(), center.y + (h * 0.44f * kotlin.math.sin(a)).toFloat()), stroke, StrokeCap.Round)
+                }
+            }
+            1 -> {
+                drawCircle(color, w * 0.36f, center, style = Stroke(stroke))
+                drawArc(color, -90f, 180f, true, Offset(w * 0.14f, h * 0.14f), Size(w * 0.72f, h * 0.72f))
+            }
+            2, 7 -> {
+                val path = Path().apply {
+                    moveTo(w * 0.5f, h * 0.08f)
+                    cubicTo(w * 0.72f, h * 0.38f, w * 0.86f, h * 0.55f, w * 0.86f, h * 0.70f)
+                    cubicTo(w * 0.86f, h * 0.88f, w * 0.70f, h * 0.96f, w * 0.5f, h * 0.96f)
+                    cubicTo(w * 0.30f, h * 0.96f, w * 0.14f, h * 0.88f, w * 0.14f, h * 0.70f)
+                    cubicTo(w * 0.14f, h * 0.55f, w * 0.28f, h * 0.38f, w * 0.5f, h * 0.08f)
+                    close()
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                if (index == 7) drawCircle(color, w * 0.10f, Offset(w * 0.5f, h * 0.70f))
+            }
+            3 -> {
+                drawCircle(color, w * 0.40f, center, style = Stroke(stroke))
+                drawCircle(color, w * 0.16f, center, style = Stroke(stroke))
+                for (i in 0 until 6) {
+                    val a = i * Math.PI / 3
+                    drawLine(color, Offset(center.x + (w * 0.16f * kotlin.math.cos(a)).toFloat(), center.y + (h * 0.16f * kotlin.math.sin(a)).toFloat()), Offset(center.x + (w * 0.40f * kotlin.math.cos(a + 0.6)).toFloat(), center.y + (h * 0.40f * kotlin.math.sin(a + 0.6)).toFloat()), stroke, StrokeCap.Round)
+                }
+            }
+            4 -> {
+                drawArc(color, 180f, 180f, false, Offset(w * 0.18f, h * 0.18f), Size(w * 0.64f, h * 0.64f), style = Stroke(stroke, cap = StrokeCap.Round))
+                drawLine(color, Offset(w * 0.08f, h * 0.72f), Offset(w * 0.92f, h * 0.72f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.5f, h * 0.06f), Offset(w * 0.5f, h * 0.20f), stroke, StrokeCap.Round)
+            }
+            5 -> {
+                val path = Path().apply {
+                    moveTo(w * 0.70f, h * 0.10f)
+                    cubicTo(w * 0.42f, h * 0.20f, w * 0.26f, h * 0.42f, w * 0.26f, h * 0.58f)
+                    cubicTo(w * 0.26f, h * 0.80f, w * 0.44f, h * 0.92f, w * 0.68f, h * 0.92f)
+                    cubicTo(w * 0.50f, h * 0.78f, w * 0.42f, h * 0.64f, w * 0.42f, h * 0.48f)
+                    cubicTo(w * 0.42f, h * 0.30f, w * 0.54f, h * 0.16f, w * 0.70f, h * 0.10f)
+                    close()
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round))
+            }
+            6 -> {
+                drawLine(color, Offset(w * 0.5f, h * 0.10f), Offset(w * 0.5f, h * 0.68f), stroke * 1.6f, StrokeCap.Round)
+                drawCircle(color, w * 0.20f, Offset(w * 0.5f, h * 0.78f), style = Stroke(stroke))
+                drawCircle(color, w * 0.09f, Offset(w * 0.5f, h * 0.78f))
+            }
+            8 -> {
+                val path = Path().apply {
+                    moveTo(w * 0.5f, h * 0.06f); lineTo(w * 0.88f, h * 0.50f); lineTo(w * 0.5f, h * 0.94f); lineTo(w * 0.12f, h * 0.50f); close()
+                }
+                drawPath(path, color, style = Stroke(stroke, join = StrokeJoin.Round))
+                drawLine(color, Offset(w * 0.5f, h * 0.06f), Offset(w * 0.5f, h * 0.94f), stroke, StrokeCap.Round)
+            }
+            9 -> {
+                drawCircle(color, w * 0.42f, center, style = Stroke(stroke * 1.8f))
+                drawCircle(color, w * 0.18f, center, style = Stroke(stroke))
+            }
+            else -> {
+                drawCircle(color, w * 0.20f, Offset(w * 0.34f, h * 0.38f), style = Stroke(stroke))
+                drawCircle(color, w * 0.14f, Offset(w * 0.68f, h * 0.30f), style = Stroke(stroke))
+                drawCircle(color, w * 0.16f, Offset(w * 0.62f, h * 0.68f), style = Stroke(stroke))
+                drawCircle(color, w * 0.09f, Offset(w * 0.30f, h * 0.74f))
+            }
+        }
+    }
+}

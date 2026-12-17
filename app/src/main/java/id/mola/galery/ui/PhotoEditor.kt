@@ -3,6 +3,8 @@ package id.mola.galery.ui
 import id.mola.galery.ui.glass.LocalGlassBackdrop
 import id.mola.galery.ui.glass.glassSource
 import id.mola.galery.ui.glass.liquidGlass
+import id.mola.galery.ui.glass.LiquidBottomTab
+import id.mola.galery.ui.glass.LiquidBottomTabs
 import id.mola.galery.ui.glass.rememberGlassBackdrop
 
 import android.content.ContentValues
@@ -12,6 +14,8 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -35,6 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,11 +55,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -83,7 +92,16 @@ data class EditState(
     val brightness: Float = 0f,
     val contrast: Float = 0f,
     val saturation: Float = 0f,
+    val exposure: Float = 0f,
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
+    val warmth: Float = 0f,
+    val tint: Float = 0f,
+    val sharpness: Float = 0f,
+    val vignette: Float = 0f,
+    val bokeh: Float = 0f,
     val preset: Int = 0,
+    val presetIntensity: Float = 100f,
     val flip: Boolean = false,
     val rotation: Float = 0f,
     val straighten: Float = 0f,
@@ -206,6 +224,13 @@ private fun hueMatrix(degrees: Float): FloatArray {
     )
 }
 
+private fun channelMatrix(r: Float, g: Float, b: Float, shift: Float = 0f): FloatArray = floatArrayOf(
+    r, 0f, 0f, 0f, shift,
+    0f, g, 0f, 0f, shift,
+    0f, 0f, b, 0f, shift,
+    0f, 0f, 0f, 1f, 0f
+)
+
 fun editColorMatrix(state: EditState, presetOverride: Int? = null): FloatArray {
     val preset = presets[(presetOverride ?: state.preset).coerceIn(presets.indices)]
     var matrix = identityMatrix()
@@ -214,12 +239,135 @@ fun editColorMatrix(state: EditState, presetOverride: Int? = null): FloatArray {
         matrix
     )
     matrix = multiplyMatrix(saturationMatrix(1f + state.saturation / 100f), matrix)
-    matrix = multiplyMatrix(saturationMatrix(preset.saturation), matrix)
-    matrix = multiplyMatrix(contrastBrightnessMatrix(preset.contrast, preset.brightness), matrix)
-    if (preset.sepia > 0f) matrix = multiplyMatrix(sepiaMatrix(preset.sepia), matrix)
-    if (preset.hueDegrees != 0f) matrix = multiplyMatrix(hueMatrix(preset.hueDegrees), matrix)
-    if (preset.grayscale > 0f) matrix = multiplyMatrix(saturationMatrix(1f - preset.grayscale), matrix)
+    val exposureScale = Math.pow(2.0, state.exposure / 100.0).toFloat()
+    matrix = multiplyMatrix(channelMatrix(exposureScale, exposureScale, exposureScale), matrix)
+    matrix = multiplyMatrix(
+        contrastBrightnessMatrix(1f + state.highlights / 250f, 1f + state.highlights / 400f), matrix
+    )
+    matrix = multiplyMatrix(channelMatrix(1f, 1f, 1f, state.shadows * 0.45f), matrix)
+    matrix = multiplyMatrix(
+        channelMatrix(1f + state.warmth / 220f, 1f + state.warmth / 600f, 1f - state.warmth / 220f), matrix
+    )
+    matrix = multiplyMatrix(
+        channelMatrix(1f + state.tint / 350f, 1f - state.tint / 220f, 1f + state.tint / 350f), matrix
+    )
+    if (state.sharpness > 0f) {
+        matrix = multiplyMatrix(contrastBrightnessMatrix(1f + state.sharpness / 500f, 1f), matrix)
+    }
+    val intensity = if (presetOverride != null && presetOverride != state.preset) {
+        1f
+    } else {
+        (state.presetIntensity / 100f).coerceIn(0f, 1f)
+    }
+    matrix = multiplyMatrix(saturationMatrix(1f + (preset.saturation - 1f) * intensity), matrix)
+    matrix = multiplyMatrix(
+        contrastBrightnessMatrix(
+            1f + (preset.contrast - 1f) * intensity,
+            1f + (preset.brightness - 1f) * intensity
+        ),
+        matrix
+    )
+    if (preset.sepia > 0f) matrix = multiplyMatrix(sepiaMatrix(preset.sepia * intensity), matrix)
+    if (preset.hueDegrees != 0f) matrix = multiplyMatrix(hueMatrix(preset.hueDegrees * intensity), matrix)
+    if (preset.grayscale > 0f) {
+        matrix = multiplyMatrix(saturationMatrix(1f - preset.grayscale * intensity), matrix)
+    }
     return matrix
+}
+
+
+private fun blurredBitmap(source: android.graphics.Bitmap, strength: Float): android.graphics.Bitmap {
+    val factor = (1f - (strength / 100f).coerceIn(0f, 1f) * 0.92f).coerceAtLeast(0.04f)
+    val smallWidth = (source.width * factor).roundToInt().coerceAtLeast(1)
+    val smallHeight = (source.height * factor).roundToInt().coerceAtLeast(1)
+    val small = android.graphics.Bitmap.createScaledBitmap(source, smallWidth, smallHeight, true)
+    return android.graphics.Bitmap.createScaledBitmap(small, source.width, source.height, true)
+}
+
+private fun sharpenedBitmap(source: android.graphics.Bitmap, amount: Float): android.graphics.Bitmap {
+    if (amount == 0f) return source
+    if (amount < 0f) return blurredBitmap(source, -amount * 0.6f)
+    val a = amount / 100f * 0.8f
+    val width = source.width
+    val height = source.height
+    val pixels = IntArray(width * height)
+    source.getPixels(pixels, 0, width, 0, 0, width, height)
+    val out = pixels.copyOf()
+    for (y in 1 until height - 1) {
+        for (x in 1 until width - 1) {
+            val i = y * width + x
+            var r = 0f; var g = 0f; var b = 0f
+            val center = pixels[i]
+            r += android.graphics.Color.red(center) * (1f + 4f * a)
+            g += android.graphics.Color.green(center) * (1f + 4f * a)
+            b += android.graphics.Color.blue(center) * (1f + 4f * a)
+            for (n in intArrayOf(i - 1, i + 1, i - width, i + width)) {
+                r -= android.graphics.Color.red(pixels[n]) * a
+                g -= android.graphics.Color.green(pixels[n]) * a
+                b -= android.graphics.Color.blue(pixels[n]) * a
+            }
+            out[i] = android.graphics.Color.rgb(
+                r.roundToInt().coerceIn(0, 255),
+                g.roundToInt().coerceIn(0, 255),
+                b.roundToInt().coerceIn(0, 255)
+            )
+        }
+    }
+    return android.graphics.Bitmap.createBitmap(out, width, height, android.graphics.Bitmap.Config.ARGB_8888)
+}
+
+private fun applyBokehAndVignette(
+    source: android.graphics.Bitmap,
+    state: EditState
+): android.graphics.Bitmap {
+    if (state.bokeh <= 0f && state.vignette == 0f) return source
+    var result = source
+    if (state.bokeh > 0f) {
+        val blurred = blurredBitmap(source, state.bokeh)
+        val composed = android.graphics.Bitmap.createBitmap(
+            source.width, source.height, android.graphics.Bitmap.Config.ARGB_8888
+        )
+        val canvas = android.graphics.Canvas(composed)
+        canvas.drawBitmap(blurred, 0f, 0f, null)
+        val sharpLayer = android.graphics.Bitmap.createBitmap(
+            source.width, source.height, android.graphics.Bitmap.Config.ARGB_8888
+        )
+        val sharpCanvas = android.graphics.Canvas(sharpLayer)
+        sharpCanvas.drawBitmap(source, 0f, 0f, null)
+        val radius = kotlin.math.max(source.width, source.height) * 0.42f
+        val maskPaint = android.graphics.Paint().apply {
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+            shader = android.graphics.RadialGradient(
+                source.width / 2f, source.height / 2f, radius,
+                intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT),
+                floatArrayOf(0f, 0.55f, 1f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        sharpCanvas.drawRect(0f, 0f, source.width.toFloat(), source.height.toFloat(), maskPaint)
+        canvas.drawBitmap(sharpLayer, 0f, 0f, null)
+        result = composed
+    }
+    if (state.vignette != 0f) {
+        val canvas = android.graphics.Canvas(result)
+        val alpha = (abs(state.vignette) / 100f * 190f).roundToInt().coerceIn(0, 255)
+        val edge = if (state.vignette > 0f) {
+            android.graphics.Color.argb(alpha, 0, 0, 0)
+        } else {
+            android.graphics.Color.argb(alpha, 255, 255, 255)
+        }
+        val radius = kotlin.math.max(result.width, result.height) * 0.75f
+        val paint = android.graphics.Paint().apply {
+            shader = android.graphics.RadialGradient(
+                result.width / 2f, result.height / 2f, radius,
+                intArrayOf(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT, edge),
+                floatArrayOf(0f, 0.55f, 1f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, result.width.toFloat(), result.height.toFloat(), paint)
+    }
+    return result
 }
 
 fun saveEditedCopy(context: Context, uri: Uri, state: EditState) {
@@ -266,7 +414,7 @@ fun saveEditedCopy(context: Context, uri: Uri, state: EditState) {
             )
         }
     }
-    val result = android.graphics.Bitmap.createBitmap(
+    var result = android.graphics.Bitmap.createBitmap(
         working.width, working.height, android.graphics.Bitmap.Config.ARGB_8888
     )
     val canvas = android.graphics.Canvas(result)
@@ -276,6 +424,7 @@ fun saveEditedCopy(context: Context, uri: Uri, state: EditState) {
         )
     }
     canvas.drawBitmap(working, 0f, 0f, paint)
+    result = applyBokehAndVignette(sharpenedBitmap(result, state.sharpness), state)
     val newName = "Edit_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
     val values = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
@@ -311,6 +460,7 @@ fun PhotoEditor(
     var draft by remember(item.uri) { mutableStateOf(initialState) }
     var tab by remember(item.uri) { mutableIntStateOf(2) }
     var axis by remember(item.uri) { mutableIntStateOf(0) }
+    var adjustTool by remember(item.uri) { mutableIntStateOf(0) }
     var moreOpen by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
@@ -460,13 +610,7 @@ fun PhotoEditor(
                             .fillMaxSize()
                             .clip(RoundedCornerShape(0.dp))
                     ) {
-                        AsyncImage(
-                            model = item.uri,
-                            contentDescription = item.name,
-                            contentScale = ContentScale.Crop,
-                            colorFilter = ColorFilter.colorMatrix(
-                                ColorMatrix(editColorMatrix(draft))
-                            ),
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
@@ -478,7 +622,55 @@ fun PhotoEditor(
                                     rotationY = draft.skewP
                                     cameraDistance = 12f * density.density
                                 }
-                        )
+                        ) {
+                            val previewFilter = ColorFilter.colorMatrix(ColorMatrix(editColorMatrix(draft)))
+                            val blurRadius = (draft.bokeh / 100f * 18f).dp +
+                                if (draft.sharpness < 0f) (-draft.sharpness / 100f * 6f).dp else 0.dp
+                            AsyncImage(
+                                model = item.uri,
+                                contentDescription = item.name,
+                                contentScale = ContentScale.Crop,
+                                colorFilter = previewFilter,
+                                modifier = Modifier.fillMaxSize()
+                                    .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
+                            )
+                            if (draft.bokeh > 0f) {
+                                AsyncImage(
+                                    model = item.uri,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = previewFilter,
+                                    modifier = Modifier.fillMaxSize()
+                                        .graphicsLayer { alpha = 0.99f }
+                                        .drawWithContent {
+                                            drawContent()
+                                            drawRect(
+                                                brush = Brush.radialGradient(
+                                                    colors = listOf(Color.White, Color.White, Color.Transparent),
+                                                    center = center,
+                                                    radius = size.maxDimension * 0.42f
+                                                ),
+                                                blendMode = BlendMode.DstIn
+                                            )
+                                        }
+                                )
+                            }
+                            if (draft.vignette != 0f) {
+                                val edgeColor = if (draft.vignette > 0f) Color.Black else Color.White
+                                Box(
+                                    modifier = Modifier.fillMaxSize().background(
+                                        Brush.radialGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Transparent,
+                                                edgeColor.copy(alpha = abs(draft.vignette) / 100f * 0.75f)
+                                            ),
+                                            radius = frameWidthPx.coerceAtLeast(frameHeightPx) * 0.75f
+                                        )
+                                    )
+                                )
+                            }
+                        }
                     }
                     CropHandle(Alignment.TopStart, -2, -2, true, true, frameWidthPx, frameHeightPx, draft, draft.lockRatio, ::pushHistory) {
                         draft = it
@@ -509,34 +701,83 @@ fun PhotoEditor(
         }
 
         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-            Box(modifier = Modifier.fillMaxWidth().height(142.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(154.dp)) {
                 when (tab) {
-                    0 -> Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 10.dp)
-                            .liquidGlass(RoundedCornerShape(24.dp), useLens = false)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
-                            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        AdjustRow("Brightness", draft.brightness, ::pushHistory) {
-                            draft = draft.copy(brightness = it)
+                    0 -> Column(modifier = Modifier.fillMaxWidth()) {
+                        val tools = listOf(
+                            "Brightness", "Contrast", "Saturation", "Exposure", "Highlights",
+                            "Shadows", "Warmth", "Tint", "Sharpness", "Vignette", "Bokeh"
+                        )
+                        val values = listOf(
+                            draft.brightness, draft.contrast, draft.saturation, draft.exposure,
+                            draft.highlights, draft.shadows, draft.warmth, draft.tint,
+                            draft.sharpness, draft.vignette, draft.bokeh
+                        )
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            itemsIndexed(tools) { index, name ->
+                                val selected = adjustTool == index
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.width(56.dp).clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { adjustTool = index }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(42.dp).then(
+                                            if (selected) Modifier.liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f)
+                                                .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                            else Modifier
+                                        ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AdjustToolIcon(
+                                            index,
+                                            if (selected) Color(0xFFFF9F0A) else Color.White,
+                                            Modifier.size(24.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = name,
+                                        color = if (selected) Color.White else Color(0xFFC7C7CC),
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 11.sp,
+                                        maxLines = 1
+                                    )
+                                    Box(
+                                        modifier = Modifier.size(4.dp).clip(CircleShape).background(
+                                            if (values[index] != 0f) Color(0xFFFF9F0A) else Color.Transparent
+                                        )
+                                    )
+                                }
+                            }
                         }
-                        AdjustRow("Contrast", draft.contrast, ::pushHistory) {
-                            draft = draft.copy(contrast = it)
-                        }
-                        AdjustRow("Saturation", draft.saturation, ::pushHistory) {
-                            draft = draft.copy(saturation = it)
+                        Ruler(values[adjustTool], ::pushHistory, suffix = "") { newValue ->
+                            val v = if (adjustTool == 10) newValue.coerceIn(0f, 100f) else newValue.coerceIn(-100f, 100f)
+                            draft = when (adjustTool) {
+                                0 -> draft.copy(brightness = v)
+                                1 -> draft.copy(contrast = v)
+                                2 -> draft.copy(saturation = v)
+                                3 -> draft.copy(exposure = v)
+                                4 -> draft.copy(highlights = v)
+                                5 -> draft.copy(shadows = v)
+                                6 -> draft.copy(warmth = v)
+                                7 -> draft.copy(tint = v)
+                                8 -> draft.copy(sharpness = v)
+                                9 -> draft.copy(vignette = v)
+                                else -> draft.copy(bokeh = v)
+                            }
                         }
                     }
-                    1 -> LazyRow(
+                    1 -> Column(modifier = Modifier.fillMaxWidth()) {
+                    LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 10.dp)
-                            .liquidGlass(RoundedCornerShape(24.dp), useLens = false)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
-                            .padding(vertical = 10.dp),
+                            .padding(top = 10.dp, bottom = 2.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp),
                         horizontalArrangement = Arrangement.spacedBy(15.dp)
                     ) {
@@ -573,16 +814,31 @@ fun PhotoEditor(
                                         ),
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(bottom = 4.dp)
+                                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f, blurDp = 2f)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = preset.name,
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            lineHeight = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
-                                Text(
-                                    text = preset.name,
-                                    color = if (draft.preset == index) Color.White else Color(0xFFC9C9CE),
-                                    fontSize = 11.sp,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
                             }
                         }
+                    }
+                    Ruler(draft.presetIntensity, ::pushHistory, suffix = "") {
+                        draft = draft.copy(presetIntensity = it.coerceIn(0f, 100f))
+                    }
                     }
                     3 -> FlowRow(
                         modifier = Modifier
@@ -657,15 +913,15 @@ fun PhotoEditor(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center
             ) {
-                Row(
-                    modifier = Modifier
-                        .liquidGlass(RoundedCornerShape(50))
-                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
-                        .padding(4.dp)
+                LiquidBottomTabs(
+                    selectedTabIndex = { tab.coerceAtMost(2) },
+                    onTabSelected = { tab = it },
+                    tabsCount = 3,
+                    modifier = Modifier.width(264.dp)
                 ) {
-                    EditorTab("Adjust", tab == 0, { DialIcon(it, Modifier.size(18.dp)) }) { tab = 0 }
-                    EditorTab("Filters", tab == 1, { FilterCirclesIcon(it, Modifier.size(18.dp)) }) { tab = 1 }
-                    EditorTab("Crop", tab == 2 || tab == 3, { CropIcon(it, Modifier.size(18.dp)) }) { tab = 2 }
+                    EditorTab("Adjust", tab == 0, { DialIcon(it, Modifier.size(20.dp)) }) { tab = 0 }
+                    EditorTab("Filters", tab == 1, { FilterCirclesIcon(it, Modifier.size(20.dp)) }) { tab = 1 }
+                    EditorTab("Crop", tab == 2 || tab == 3, { CropIcon(it, Modifier.size(20.dp)) }) { tab = 2 }
                 }
             }
         }
@@ -777,34 +1033,23 @@ private fun EditorToolButton(icon: @Composable () -> Unit, onClick: () -> Unit) 
 }
 
 @Composable
-private fun EditorTab(
+private fun androidx.compose.foundation.layout.RowScope.EditorTab(
     name: String,
     selected: Boolean,
     icon: @Composable (Color) -> Unit,
     onClick: () -> Unit
 ) {
     val color = if (selected) Color.White else Color(0xFFB9B9BF)
-    Column(
-        modifier = Modifier
-            .width(78.dp)
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) Color.White.copy(alpha = 0.10f) else Color.Transparent)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
-            .padding(top = 5.dp, bottom = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        if (selected) {
-            Box(
-                modifier = Modifier
-                    .size(4.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFFFD60A))
-            )
-        } else {
-            Spacer(modifier = Modifier.height(4.dp))
-        }
+    LiquidBottomTab(onClick = onClick) {
         icon(color)
-        Text(text = name, color = color, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text = name,
+            color = color,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 
@@ -833,7 +1078,7 @@ private fun AxisButton(index: Int, selectedAxis: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Ruler(value: Float, onDragStart: () -> Unit, onValueChange: (Float) -> Unit) {
+private fun Ruler(value: Float, onDragStart: () -> Unit, suffix: String = "°", onValueChange: (Float) -> Unit) {
     var dragging by remember { mutableStateOf(false) }
     val currentValue by rememberUpdatedState(value)
     val currentOnDragStart by rememberUpdatedState(onDragStart)
@@ -842,10 +1087,7 @@ private fun Ruler(value: Float, onDragStart: () -> Unit, onValueChange: (Float) 
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .height(64.dp)
-            .liquidGlass(RoundedCornerShape(18.dp), useLens = false)
-            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
-            .padding(vertical = 4.dp)
+            .height(56.dp)
             .pointerInput(Unit) {
                 val pxPerDegree = 3.dp.toPx()
                 awaitPointerEventScope {
@@ -886,23 +1128,23 @@ private fun Ruler(value: Float, onDragStart: () -> Unit, onValueChange: (Float) 
                 val alpha = (1f - distanceFromCenter).coerceIn(0.08f, 0.55f)
                 drawLine(
                     color = Color.White.copy(alpha = alpha),
-                    start = Offset(x, 9.dp.toPx()),
-                    end = Offset(x, size.height - 9.dp.toPx()),
+                    start = Offset(x, size.height / 2f - 8.dp.toPx()),
+                    end = Offset(x, size.height / 2f + 8.dp.toPx()),
                     strokeWidth = 1.5.dp.toPx()
                 )
                 x += spacing
             }
             drawLine(
-                color = Color(0xFFFFD60A),
-                start = Offset(size.width / 2f, 5.dp.toPx()),
-                end = Offset(size.width / 2f, size.height - 5.dp.toPx()),
+                color = Color(0xFFFF9F0A),
+                start = Offset(size.width / 2f, size.height / 2f - 12.dp.toPx()),
+                end = Offset(size.width / 2f, size.height / 2f + 12.dp.toPx()),
                 strokeWidth = 2.5.dp.toPx()
             )
         }
         if (dragging) {
             Text(
-                text = "${value.roundToInt()}°",
-                color = Color(0xFFFFD60A),
+                text = "${value.roundToInt()}$suffix",
+                color = Color(0xFFFF9F0A),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.TopCenter)
@@ -1030,13 +1272,16 @@ private fun EditorMenuRow(
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(modifier = Modifier.width(16.dp), contentAlignment = Alignment.Center) {
+            if (checked) CheckIcon(Color.White, Modifier.size(15.dp))
+        }
+        Spacer(modifier = Modifier.width(7.dp))
         Text(
             text = name,
             color = if (enabled) Color.White else Color(0xFF636366),
             fontSize = 16.sp,
             modifier = Modifier.weight(1f)
         )
-        if (checked) CheckIcon(Color.White, Modifier.size(15.dp))
     }
 }
 

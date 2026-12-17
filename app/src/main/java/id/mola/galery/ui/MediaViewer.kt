@@ -20,6 +20,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -28,6 +29,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -39,12 +42,15 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -90,12 +96,17 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -268,8 +279,16 @@ fun MediaViewer(
         mutableStateOf(loadCachedInsights(context).locations[currentItem.uri.toString()])
     }
     var infoPlaceName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
-    LaunchedEffect(currentItem.uri, infoOpen) {
-        if (!infoOpen) return@LaunchedEffect
+    var showLocationInPill by remember(currentItem.uri) { mutableStateOf(false) }
+    LaunchedEffect(currentItem.uri, infoPlaceName, showLocationInPill) {
+        if (infoPlaceName.isNullOrBlank()) {
+            showLocationInPill = false
+        } else if (!showLocationInPill) {
+            delay(3000)
+            showLocationInPill = true
+        }
+    }
+    LaunchedEffect(currentItem.uri) {
         val point = infoLocation ?: withContext(Dispatchers.IO) {
             readMediaLocation(context, currentItem)
         }
@@ -288,7 +307,7 @@ fun MediaViewer(
                                 address.countryName
                             ).distinct().joinToString(", ").ifBlank { null }
                         }
-                }.getOrNull()
+                }.getOrNull() ?: String.format(Locale.US, "%.4f, %.4f", point.first, point.second)
             }
         }
     }
@@ -394,12 +413,29 @@ fun MediaViewer(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
-                        Text(
-                            text = SimpleDateFormat("HH.mm", Locale.US)
-                                .format(Date(currentItem.timestampSeconds * 1000)),
-                            color = Color(0xFFC7C7CC),
-                            fontSize = 12.sp
-                        )
+                        Crossfade(
+                            targetState = showLocationInPill && !infoPlaceName.isNullOrBlank(),
+                            animationSpec = tween(400),
+                            label = "datePillLocationTime",
+                            modifier = Modifier.fillMaxWidth()
+                        ) { locationPhase ->
+                            if (locationPhase) {
+                                LocationMarqueeText(
+                                    text = infoPlaceName.orEmpty(),
+                                    onFinished = { showLocationInPill = false }
+                                )
+                            } else {
+                                Text(
+                                    text = SimpleDateFormat("HH.mm", Locale.US)
+                                        .format(Date(currentItem.timestampSeconds * 1000)),
+                                    color = Color(0xFFC7C7CC),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                                )
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     Box(
@@ -1049,10 +1085,18 @@ fun MediaViewer(
                                 when (menuLabel) {
                                     "Copy" -> CopyIcon(Color.White, Modifier.size(22.dp))
                                     "Duplicate" -> StackIcon(Color.White, Modifier.size(22.dp))
+                                    "Delete Permanently" -> TrashIcon(Color(0xFFFF6B61), Modifier.size(22.dp))
                                     else -> EyeOffIcon(Color.White, Modifier.size(22.dp))
                                 }
                                 Spacer(modifier = Modifier.height(5.dp))
-                                Text(text = menuLabel, color = Color.White, fontSize = 13.sp, maxLines = 1)
+                                Text(
+                                    text = menuLabel,
+                                    color = if (menuLabel == "Delete Permanently") Color(0xFFFF6B61) else Color.White,
+                                    fontSize = if (menuLabel.length > 10) 11.sp else 13.sp,
+                                    maxLines = 1,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)
+                                )
                             }
                         }
                     }
@@ -1483,5 +1527,60 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
                 modifier = Modifier.fillMaxSize()
             )
         }
+    }
+}
+
+@Composable
+private fun LocationMarqueeText(text: String, onFinished: () -> Unit) {
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val fontFamily = androidx.compose.material3.LocalTextStyle.current.fontFamily
+    val textWidthPx = remember(text, fontFamily) {
+        textMeasurer.measure(
+            text = AnnotatedString(text),
+            style = TextStyle(fontSize = 12.sp, fontFamily = fontFamily),
+            maxLines = 1,
+            softWrap = false
+        ).size.width
+    }
+    var containerWidthPx by remember(text) { mutableIntStateOf(0) }
+    val offsetX = remember(text) { Animatable(0f) }
+    val overflowPx = textWidthPx - containerWidthPx
+    LaunchedEffect(text, containerWidthPx, textWidthPx) {
+        if (containerWidthPx == 0 || textWidthPx == 0) return@LaunchedEffect
+        offsetX.snapTo(0f)
+        if (overflowPx <= 0) {
+            delay(3000)
+        } else {
+            delay(700)
+            val speedPxPerSecond = with(density) { 42.dp.toPx() }
+            offsetX.animateTo(
+                targetValue = -overflowPx.toFloat(),
+                animationSpec = tween(
+                    durationMillis = (overflowPx / speedPxPerSecond * 1000).toInt().coerceAtLeast(600),
+                    easing = LinearEasing
+                )
+            )
+            delay(700)
+        }
+        onFinished()
+    }
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(50))
+            .onSizeChanged { containerWidthPx = it.width },
+        contentAlignment = if (overflowPx > 0 && containerWidthPx > 0) Alignment.CenterStart else Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = Color(0xFFC7C7CC),
+            fontSize = 12.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Visible,
+            textAlign = if (overflowPx > 0) TextAlign.Start else TextAlign.Center,
+            modifier = Modifier
+                .requiredWidth(with(density) { textWidthPx.toDp() })
+                .offset { IntOffset(offsetX.value.toInt(), 0) }
+        )
     }
 }

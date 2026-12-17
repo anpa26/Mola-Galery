@@ -27,6 +27,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -128,7 +129,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontWeight
@@ -138,6 +141,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
+import java.io.File
 import id.mola.galery.data.deleteMediaDirectly
 import id.mola.galery.data.loadMedia
 import id.mola.galery.data.gridThumbSize
@@ -331,6 +335,7 @@ fun MolaScreen() {
     }
     var collectionsMenuOpen by remember { mutableStateOf(false) }
     var settingsSheetOpen by remember { mutableStateOf(false) }
+    var hiddenSettingsOpen by remember { mutableStateOf(false) }
     var showCreateAlbum by remember { mutableStateOf(false) }
     var newAlbumName by remember { mutableStateOf("") }
     var backdropGeneration by remember { mutableIntStateOf(0) }
@@ -937,7 +942,7 @@ fun MolaScreen() {
                                             }
                                         }
                                     }.fillMaxSize(),
-                                    contentPadding = PaddingValues(top = if (searchMode) 176.dp else 118.dp, bottom = 128.dp),
+                                    contentPadding = PaddingValues(top = if (searchMode) 177.dp else 119.dp, bottom = 128.dp),
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
@@ -1159,6 +1164,8 @@ fun MolaScreen() {
                     onCollectionsMenuChange = { collectionsMenuOpen = it },
                     settingsSheetOpen = settingsSheetOpen,
                     onSettingsSheetChange = { settingsSheetOpen = it },
+                    hiddenSettingsOpen = hiddenSettingsOpen,
+                    onHiddenSettingsChange = { hiddenSettingsOpen = it },
                     onAboutClick = { showAbout = true }
                 )
             }
@@ -1267,7 +1274,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 118.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 119.dp)
                         .liquidGlass(RoundedCornerShape(50))
                         .padding(3.dp)
                 ) {
@@ -1291,7 +1298,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
-                        .padding(top = if (searchMode) 188.dp else 130.dp, bottom = 140.dp, end = 3.dp)
+                        .padding(top = if (searchMode) 189.dp else 131.dp, bottom = 140.dp, end = 3.dp)
                 )
             }
             if (selectMenuOpen) {
@@ -1599,7 +1606,7 @@ fun MolaScreen() {
                 }
             }
 
-            if (!settingsSheetOpen && !showCreateAlbum) Row(
+            if (!settingsSheetOpen && !hiddenSettingsOpen && !showCreateAlbum) Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -2035,6 +2042,20 @@ fun ScreenHeader(
     modifier: Modifier = Modifier,
     tumindak: @Composable () -> Unit
 ) {
+    val titleStyle = TextStyle(
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        fontWeight = FontWeight.Bold,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+    )
+    val subtitleStyle = TextStyle(
+        fontSize = if (graySubtitle) 12.sp else 15.sp,
+        lineHeight = if (graySubtitle) 15.sp else 18.sp,
+        fontWeight = if (graySubtitle) FontWeight.Normal else FontWeight.SemiBold,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -2045,6 +2066,7 @@ fun ScreenHeader(
         Column(
             modifier = Modifier
                 .weight(1f)
+                .height(if (subtitle != null) 54.dp else 44.dp)
                 .padding(top = if (centerTitleWithActions) 3.dp else 0.dp)
         ) {
             if (centerTitleWithActions) {
@@ -2055,8 +2077,7 @@ fun ScreenHeader(
                     Text(
                         text = title,
                         color = AppTheme.text,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
+                        style = titleStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2065,8 +2086,7 @@ fun ScreenHeader(
                 Text(
                     text = title,
                     color = AppTheme.text,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = titleStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2075,8 +2095,9 @@ fun ScreenHeader(
                 Text(
                     text = subtitle,
                     color = if (graySubtitle) GrayColor else AppTheme.text,
-                    fontSize = if (graySubtitle) 12.sp else 15.sp,
-                    fontWeight = if (graySubtitle) FontWeight.Normal else FontWeight.SemiBold
+                    style = subtitleStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -2126,13 +2147,17 @@ fun MenuRow(
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(modifier = Modifier.width(24.dp)) {
+        Box(modifier = Modifier.width(16.dp), contentAlignment = Alignment.Center) {
             if (selected) CheckIcon(AppTheme.text, Modifier.size(14.dp))
         }
         if (icon != null) {
-            Box(modifier = Modifier.width(34.dp), contentAlignment = Alignment.CenterStart) {
-                icon()
+            Spacer(modifier = Modifier.width(4.dp))
+            Box(modifier = Modifier.width(24.dp), contentAlignment = Alignment.Center) {
+                icon.invoke()
             }
+            Spacer(modifier = Modifier.width(4.dp))
+        } else {
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Text(text = name, color = AppTheme.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
         if (panah) ChevronIcon(GrayColor, Modifier.size(14.dp))
@@ -2939,6 +2964,7 @@ fun CollectionsScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CollectionsOverlay(
     openSections: Map<String, Boolean>,
@@ -2959,11 +2985,14 @@ fun CollectionsOverlay(
     onCollectionsMenuChange: (Boolean) -> Unit,
     settingsSheetOpen: Boolean,
     onSettingsSheetChange: (Boolean) -> Unit,
+    hiddenSettingsOpen: Boolean,
+    onHiddenSettingsChange: (Boolean) -> Unit,
     onAboutClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    BackHandler(enabled = settingsSheetOpen || collectionsMenuOpen) {
-        if (settingsSheetOpen) onSettingsSheetChange(false) else onCollectionsMenuChange(false)
+    BackHandler(enabled = hiddenSettingsOpen || settingsSheetOpen || collectionsMenuOpen) {
+        if (hiddenSettingsOpen) onHiddenSettingsChange(false)
+        else if (settingsSheetOpen) onSettingsSheetChange(false) else onCollectionsMenuChange(false)
     }
     Box(modifier = Modifier.fillMaxSize()) {
             ScreenHeader(
@@ -2987,7 +3016,12 @@ fun CollectionsOverlay(
                     modifier = Modifier
                         .size(44.dp)
                         .liquidGlass(CircleShape)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSettingsSheetChange(true) },
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSettingsSheetChange(true) },
+                            onLongClick = { onHiddenSettingsChange(true) }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     PersonIcon(AppTheme.text, Modifier.size(21.dp))
@@ -3100,52 +3134,6 @@ fun CollectionsOverlay(
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            Text(text = "Appearance", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                listOf("Light" to 0, "Dark" to 1, "System" to 2).forEach { (label, value) ->
-                    val selected = AppTheme.mode == value
-                    Column(
-                        modifier = Modifier.weight(1f)
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                AppTheme.mode = value
-                                context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE).edit().putInt("theme_mode", value).apply()
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(86.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .border(if (selected) 2.5.dp else 0.5.dp, if (selected) BlueColor else AppTheme.overlay.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
-                        ) {
-                            when (value) {
-                                0 -> Box(Modifier.fillMaxSize().background(Color(0xFFF2F2F7)))
-                                1 -> Box(Modifier.fillMaxSize().background(Color.Black))
-                                else -> Row(Modifier.fillMaxSize()) {
-                                    Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFF2F2F7)))
-                                    Box(Modifier.weight(1f).fillMaxSize().background(Color.Black))
-                                }
-                            }
-                            Column(Modifier.fillMaxSize().padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Box(Modifier.fillMaxWidth(0.62f).height(7.dp).clip(RoundedCornerShape(50)).background(if (value == 0) Color(0xFF111114) else Color.White))
-                                Box(Modifier.fillMaxWidth(0.85f).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFF98989F)))
-                                Box(Modifier.fillMaxWidth().height(24.dp).clip(RoundedCornerShape(8.dp)).background(if (value == 0) Color.White else Color(0xFF2C2C2E)))
-                            }
-                            if (selected) {
-                                Box(
-                                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(20.dp).clip(CircleShape).background(BlueColor),
-                                    contentAlignment = Alignment.Center
-                                ) { CheckIcon(Color.White, Modifier.size(11.dp)) }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(7.dp))
-                        Text(text = label, color = if (selected) BlueColor else AppTheme.text, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
             SettingsRow("View Full HDR", fullHdr, onFullHdrChange)
             Text(
                 text = "Automatically adjust the display to show the full dynamic range (HDR) of photos.",
@@ -3183,6 +3171,196 @@ fun CollectionsOverlay(
             }
         }
     }
+    if (hiddenSettingsOpen) {
+        HiddenSettingsPage { onHiddenSettingsChange(false) }
+    }
+    }
+}
+
+@Composable
+fun AppearancePicker() {
+    val context = LocalContext.current
+    Text(text = "Appearance", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        listOf("Light" to 0, "Dark" to 1, "System" to 2).forEach { (label, value) ->
+            val selected = AppTheme.mode == value
+            Column(
+                modifier = Modifier.weight(1f)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        AppTheme.mode = value
+                        context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE).edit().putInt("theme_mode", value).apply()
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(86.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(if (selected) 2.5.dp else 0.5.dp, if (selected) BlueColor else AppTheme.overlay.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                ) {
+                    when (value) {
+                        0 -> Box(Modifier.fillMaxSize().background(Color(0xFFF2F2F7)))
+                        1 -> Box(Modifier.fillMaxSize().background(Color.Black))
+                        else -> Row(Modifier.fillMaxSize()) {
+                            Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFF2F2F7)))
+                            Box(Modifier.weight(1f).fillMaxSize().background(Color.Black))
+                        }
+                    }
+                    Column(Modifier.fillMaxSize().padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.fillMaxWidth(0.62f).height(7.dp).clip(RoundedCornerShape(50)).background(if (value == 0) Color(0xFF111114) else Color.White))
+                        Box(Modifier.fillMaxWidth(0.85f).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFF98989F)))
+                        Box(Modifier.fillMaxWidth().height(24.dp).clip(RoundedCornerShape(8.dp)).background(if (value == 0) Color.White else Color(0xFF2C2C2E)))
+                    }
+                    if (selected) {
+                        Box(
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(20.dp).clip(CircleShape).background(BlueColor),
+                            contentAlignment = Alignment.Center
+                        ) { CheckIcon(Color.White, Modifier.size(11.dp)) }
+                    }
+                }
+                Spacer(modifier = Modifier.height(7.dp))
+                Text(text = label, color = if (selected) BlueColor else AppTheme.text, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+            }
+        }
+    }
+}
+
+@Composable
+fun HiddenSettingsPage(onClose: () -> Unit) {
+    val context = LocalContext.current
+    var customOptions by remember { mutableStateOf(customFontOptions(context)) }
+    var importError by remember { mutableStateOf<String?>(null) }
+    val fontOptions = AppFontOptions + customOptions
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val displayName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment ?: "CustomFont.ttf"
+        val extension = displayName.substringAfterLast('.', "").lowercase()
+        if (extension !in setOf("ttf", "otf")) {
+            importError = "Please choose a .ttf or .otf font file."
+            return@rememberLauncherForActivityResult
+        }
+        val safeBase = displayName.substringBeforeLast('.')
+            .replace(Regex("[^A-Za-z0-9 _-]"), "")
+            .trim()
+            .ifBlank { "CustomFont" }
+        val dir = customFontsDir(context)
+        var target = File(dir, "$safeBase.$extension")
+        var suffix = 1
+        while (target.exists()) {
+            target = File(dir, "$safeBase ($suffix).$extension")
+            suffix++
+        }
+        val copied = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("empty")
+        }.isSuccess
+        if (!copied || !isValidFontFile(target)) {
+            target.delete()
+            importError = "That file could not be read as a font."
+            return@rememberLauncherForActivityResult
+        }
+        importError = null
+        customOptions = customFontOptions(context)
+        val importedId = "custom:" + target.name
+        AppTheme.fontId = importedId
+        context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
+            .edit().putString("font_id", importedId).apply()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppTheme.bg)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClose() },
+                    contentAlignment = Alignment.Center
+                ) { BackIcon(AppTheme.text, Modifier.size(21.dp)) }
+                Spacer(modifier = Modifier.width(14.dp))
+                Text(text = "Settings", color = AppTheme.text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            }
+            Column(
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp)
+            ) {
+                AppearancePicker()
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(text = "Font", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)
+                ) {
+                    fontOptions.forEachIndexed { index, option ->
+                        val selected = AppTheme.fontId == option.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    AppTheme.fontId = option.id
+                                    context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
+                                        .edit().putString("font_id", option.id).apply()
+                                }
+                                .padding(horizontal = 18.dp, vertical = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = option.name, color = AppTheme.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = option.family)
+                                Text(text = "Mola Galery 123", color = GrayColor, fontSize = 14.sp, fontFamily = option.family)
+                            }
+                            if (selected) CheckIcon(BlueColor, Modifier.size(20.dp))
+                        }
+                        if (index < fontOptions.lastIndex) {
+                            Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                        }
+                    }
+                }
+                if (importError != null) {
+                    Text(
+                        text = importError.orEmpty(),
+                        color = Color(0xFFFF453A),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
+                    )
+                }
+                Text(
+                    text = "The selected font is used across the whole app and saved on this device. Tap + to import a .ttf or .otf font.",
+                    color = GrayColor,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = 14.dp)
+                .size(57.dp)
+                .liquidGlass(CircleShape, tintAlpha = 0.10f)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    importLauncher.launch(arrayOf("*/*"))
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(text = "+", color = AppTheme.text, fontSize = 30.sp, fontWeight = FontWeight.Light)
+        }
     }
 }
 

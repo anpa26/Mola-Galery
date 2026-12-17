@@ -16,6 +16,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import id.mola.galery.ui.AppTheme
+import id.mola.galery.ui.appFontFamily
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,7 @@ class MainActivity : ComponentActivity() {
         }.getOrNull()
         val prefs = getSharedPreferences("mola", MODE_PRIVATE)
         AppTheme.mode = prefs.getInt("theme_mode", 1)
+        AppTheme.fontId = prefs.getString("font_id", "system") ?: "system"
         SingletonImageLoader.setUnsafe(
             ImageLoader.Builder(this)
                 .memoryCache {
@@ -78,7 +80,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
             val baseTypography = Typography()
-            fun tight(style: TextStyle) = style.copy(lineHeight = 1.2.em)
+            fun tight(style: TextStyle) = style.copy(lineHeight = 1.2.em, fontFamily = appFontFamily(this, AppTheme.fontId))
             MaterialTheme(
                 typography = Typography(
                     displayLarge = tight(baseTypography.displayLarge),
@@ -112,7 +114,7 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 CompositionLocalProvider(
-                    LocalTextStyle provides LocalTextStyle.current.copy(lineHeight = 1.2.em)
+                    LocalTextStyle provides LocalTextStyle.current.copy(lineHeight = 1.2.em, fontFamily = appFontFamily(this, AppTheme.fontId))
                 ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = AppTheme.bg) {
                     var crashText by remember { mutableStateOf(initialCrashText) }

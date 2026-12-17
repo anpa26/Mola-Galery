@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.Color
 
 object AppTheme {
     var mode by mutableStateOf(0)
+    var fontId by mutableStateOf("system")
     var systemDark by mutableStateOf(true)
     private var forceDarkCount by mutableStateOf(0)
     var forceDark: Boolean
