@@ -3571,11 +3571,14 @@ fun MediaCell(
             )
     ) {
         val cellContext = LocalContext.current
+        var thumbRetry by remember(item.uriString) { mutableIntStateOf(0) }
         AsyncImage(
-            model = remember(item.uriString, thumbSize, item.modifiedSeconds, item.sizeBytes) {
+            model = remember(item.uriString, thumbSize, item.modifiedSeconds, item.sizeBytes, thumbRetry) {
                 ImageRequest.Builder(cellContext).data(thumbUri(item)).size(thumbSize).crossfade(false)
+                                .memoryCacheKey(item.uriString + "_" + thumbSize + "_" + thumbRetry)
                                 .diskCachePolicy(coil3.request.CachePolicy.DISABLED).build()
             },
+            onError = { if (thumbRetry < 3) thumbRetry++ },
             contentDescription = item.name,
             contentScale = ContentScale.Crop,
             modifier = Modifier

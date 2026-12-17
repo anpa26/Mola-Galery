@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -88,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
 import id.mola.galery.data.AiEnhance
 import id.mola.galery.data.VideoStabilize
@@ -490,6 +492,7 @@ fun PhotoEditor(
     var enhanceJob by remember { mutableStateOf<Job?>(null) }
     var enhancedBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var stabilizeStrength by remember { mutableStateOf(60f) }
+    var stabilizeQuality by remember { mutableStateOf(50f) }
     var stabilizedFile by remember(item.uri) { mutableStateOf<java.io.File?>(null) }
     var showBefore by remember(item.uri) { mutableStateOf(false) }
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
@@ -642,12 +645,24 @@ fun PhotoEditor(
                     .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
-                AsyncImage(
-                    model = item.uri,
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
+                val stabilized = stabilizedFile
+                if (stabilized != null && enhanceProgress == null) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        EditorVideoPreview(Uri.fromFile(stabilized), item.widthPx, item.heightPx, Modifier.fillMaxSize().graphicsLayer {
+                            alpha = if (showBefore) 0f else 1f
+                        })
+                        if (showBefore) {
+                            EditorVideoPreview(item.uri, item.widthPx, item.heightPx, Modifier.fillMaxSize())
+                        }
+                    }
+                } else {
+                    AsyncImage(
+                        model = item.uri,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 enhanceProgress?.let { progress ->
                     LiquidFillLoading(progress, Modifier.fillMaxSize(), "Stabilizing")
                 }
@@ -657,7 +672,30 @@ fun PhotoEditor(
                             .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text("Stabilized", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (showBefore) "Before" else "After",
+                            color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp)
+                            .size(44.dp)
+                            .liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onPress = {
+                                        showBefore = true
+                                        tryAwaitRelease()
+                                        showBefore = false
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CompareIcon(Color.White, Modifier.size(22.dp))
                     }
                 }
             }
@@ -844,7 +882,7 @@ fun PhotoEditor(
                             when (tab) {
                                 0 -> 126.dp
                                 1 -> 132.dp
-                                4 -> 124.dp
+                                4 -> if (item.video) 176.dp else 124.dp
                                 else -> 128.dp
                             }
                         )
@@ -1063,10 +1101,11 @@ fun PhotoEditor(
                                                 try {
                                                     val result = withContext(Dispatchers.Default) {
                                                         VideoStabilize.stabilize(
-                                                            context, item.uri, stabilizeStrength
+                                                            context, item.uri, stabilizeStrength, stabilizeQuality
                                                         ) { value -> progressFlow.value = value }
                                                     }
                                                     stabilizedFile = result
+                                                    showBefore = false
                                                     enhanceMessage = "Tap Done to save stabilized video."
                                                 } catch (error: CancellationException) {
                                                     enhanceMessage = "Stabilize cancelled."
@@ -1102,10 +1141,22 @@ fun PhotoEditor(
                                 color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
                             )
                         }
-                        Ruler(stabilizeStrength, {}, suffix = "", heightDp = 40) {
+                        Ruler(stabilizeStrength, {}, suffix = "", heightDp = 34) {
                             if (enhanceProgress == null) stabilizeStrength = it.coerceIn(0f, 100f)
                         }
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(20.dp).padding(top = 6.dp),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            Text(
+                                "Quality ${stabilizeQuality.roundToInt()}%",
+                                color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
+                            )
+                        }
+                        Ruler(stabilizeQuality, {}, suffix = "%", heightDp = 34) {
+                            if (enhanceProgress == null) stabilizeQuality = it.coerceIn(10f, 100f)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                     } else Column(
                         modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp)
                     ) {
@@ -1824,6 +1875,39 @@ private fun androidx.compose.foundation.layout.BoxScope.EdgeHandle(
                 .size(if (vertical) 4.dp else 24.dp, if (vertical) 24.dp else 4.dp)
                 .clip(RoundedCornerShape(2.dp))
                 .background(Color.White)
+        )
+    }
+}
+
+@Composable
+private fun EditorVideoPreview(uri: Uri, widthPx: Int, heightPx: Int, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val player = remember(uri) {
+        androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
+            volume = 0f
+            repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
+            setVideoScalingMode(androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            setMediaItem(androidx.media3.common.MediaItem.fromUri(uri))
+            prepare()
+            play()
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        val ratio = if (widthPx > 0 && heightPx > 0) widthPx.toFloat() / heightPx.toFloat() else 16f / 9f
+        val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else ratio
+        val viewWidth = if (ratio > boxRatio) maxWidth else maxHeight * ratio
+        val viewHeight = if (ratio > boxRatio) maxWidth / ratio else maxHeight
+        AndroidView(
+            factory = { viewContext ->
+                android.view.TextureView(viewContext).also { textureView ->
+                    textureView.isOpaque = false
+                    player.setVideoTextureView(textureView)
+                }
+            },
+            modifier = Modifier.size(viewWidth, viewHeight)
         )
     }
 }

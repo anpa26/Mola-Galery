@@ -103,16 +103,18 @@ object ThumbnailDiskCache {
     }
 
     fun generate(context: Context, uri: Uri, targetPx: Int): Bitmap? {
-        runCatching {
-            context.contentResolver.loadThumbnail(uri, Size(targetPx, targetPx), null)
-        }.getOrNull()?.let { return it }
+        repeat(2) {
+            runCatching {
+                context.contentResolver.loadThumbnail(uri, Size(targetPx, targetPx), null)
+            }.getOrNull()?.let { return it }
+        }
         val resolver = context.contentResolver
         val type = runCatching { resolver.getType(uri) }.getOrNull().orEmpty()
         if (type.startsWith("video")) {
             val retriever = MediaMetadataRetriever()
             return try {
                 retriever.setDataSource(context, uri)
-                val frame = retriever.getFrameAtTime(0) ?: return null
+                val frame = retriever.getFrameAtTime(0) ?: retriever.getFrameAtTime(1000000) ?: return null
                 val scale = targetPx.toFloat() / maxOf(frame.width, frame.height)
                 if (scale >= 1f) frame else Bitmap.createScaledBitmap(
                     frame,
@@ -137,9 +139,16 @@ object ThumbnailDiskCache {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        val decoded = runCatching {
+        var decoded = runCatching {
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOptions) }
-        }.getOrNull() ?: return null
+        }.getOrNull()
+        if (decoded == null) {
+            decodeOptions.inSampleSize = sample * 2
+            decoded = runCatching {
+                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOptions) }
+            }.getOrNull()
+        }
+        if (decoded == null) return null
         val longEdge = maxOf(decoded.width, decoded.height)
         if (longEdge <= targetPx) return decoded
         val scale = targetPx.toFloat() / longEdge

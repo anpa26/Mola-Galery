@@ -1403,6 +1403,7 @@ class VideoController(private val context: Context, private val uri: Uri, val pr
     private var exo: ExoPlayer? = null
     private var fallback: MediaPlayer? = null
     private var triedFallback = false
+    private var errorRetries = 0
     private var surface: Surface? = null
     private var surfaceTexture: SurfaceTexture? = null
     private var textureView: TextureView? = null
@@ -1439,6 +1440,7 @@ class VideoController(private val context: Context, private val uri: Uri, val pr
         textureView = view
         released = false
         view.isOpaque = false
+        view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTransform() }
         view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
                 if (textureView != view) return
@@ -1552,7 +1554,9 @@ class VideoController(private val context: Context, private val uri: Uri, val pr
                     applyTransform()
                 }
                 override fun onPlayerError(error: PlaybackException) {
-                    if (!triedFallback && !released) {
+                    if (!released && errorRetries < 2) {
+                        errorRetries++
+                        triedFallback = true
                         triedFallback = true
                         runCatching { player.release() }
                         if (exo == player) exo = null
@@ -1598,7 +1602,17 @@ class VideoController(private val context: Context, private val uri: Uri, val pr
                 false
             }
             created.setOnVideoSizeChangedListener { _, _, _ -> applyTransform() }
-            created.setOnErrorListener { _, _, _ -> true }
+            created.setOnErrorListener { player, _, _ ->
+                if (!released && fallback == player) {
+                    fallback = null
+                    prepared = false
+                    runCatching { player.release() }
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        if (!released && exo == null && fallback == null) createPlayer()
+                    }, 600)
+                }
+                true
+            }
             created.prepareAsync()
         } catch (e: Exception) {
             if (fallback == created) fallback = null
@@ -1737,6 +1751,7 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
     val probe = remember(item.uri) { probeVideo(context, item.uri) }
     val controller = remember(item.uri) { VideoController(context, item.uri, probe) }
     var rendering by remember(item.uri) { mutableStateOf(false) }
+    var posterRetry by remember(item.uri) { mutableIntStateOf(0) }
     var resumeAfterScroll by remember(item.uri) { mutableStateOf(false) }
     val autoplayState = androidx.compose.runtime.rememberUpdatedState(autoplayMotion)
     val scrollingState = androidx.compose.runtime.rememberUpdatedState(scrolling)
@@ -1780,20 +1795,25 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
         }
     }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        androidx.compose.runtime.key(posterRetry) {
         AsyncImage(
             model = item.uri,
+            onError = { if (posterRetry < 3) posterRetry++ },
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
-        if (probe.hdr) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                val ratio = if (probe.width > 0 && probe.height > 0) {
-                    probe.width.toFloat() / probe.height.toFloat()
-                } else 16f / 9f
-                val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else ratio
-                val surfaceWidth = if (ratio > boxRatio) maxWidth else maxHeight * ratio
-                val surfaceHeight = if (ratio > boxRatio) maxWidth / ratio else maxHeight
+        }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val ratio = if (probe.width > 0 && probe.height > 0) {
+                probe.width.toFloat() / probe.height.toFloat()
+            } else if (item.widthPx > 0 && item.heightPx > 0) {
+                item.widthPx.toFloat() / item.heightPx.toFloat()
+            } else 16f / 9f
+            val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else ratio
+            val surfaceWidth = if (ratio > boxRatio) maxWidth else maxHeight * ratio
+            val surfaceHeight = if (ratio > boxRatio) maxWidth / ratio else maxHeight
+            if (probe.hdr) {
                 AndroidView(
                     factory = { viewContext ->
                         SurfaceView(viewContext).also { surfaceView ->
@@ -1802,20 +1822,21 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
                     },
                     modifier = Modifier.size(surfaceWidth, surfaceHeight)
                 )
+            } else {
+                AndroidView(
+                    factory = { viewContext ->
+                        TextureView(viewContext).also { textureView ->
+                            controller.attachTexture(textureView)
+                        }
+                    },
+                    modifier = Modifier.size(surfaceWidth, surfaceHeight)
+                )
             }
-        } else {
-            AndroidView(
-                factory = { viewContext ->
-                    TextureView(viewContext).also { textureView ->
-                        controller.attachTexture(textureView)
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
         }
         if (!rendering) {
             AsyncImage(
                 model = item.uri,
+                onError = { if (posterRetry < 3) posterRetry++ },
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()

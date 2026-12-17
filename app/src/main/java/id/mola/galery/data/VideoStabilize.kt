@@ -36,7 +36,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 object VideoStabilize {
-    private const val ANALYSIS_LONG_SIDE = 480
     private const val MAX_FRAMES = 3600
     private const val ZOOM = 1.09f
 
@@ -44,6 +43,7 @@ object VideoStabilize {
         context: Context,
         uri: Uri,
         strength: Float,
+        quality: Float = 50f,
         onProgress: (Float) -> Unit
     ): File {
         val retriever = MediaMetadataRetriever()
@@ -75,7 +75,7 @@ object VideoStabilize {
                 MAX_FRAMES,
                 max(2, (durationMs / 1000.0 * fps).roundToInt())
             )
-            val corrections = analyze(context, retriever, frameCount, width, height, fps, strength) { value ->
+            val corrections = analyze(context, retriever, frameCount, width, height, fps, strength, quality) { value ->
                 onProgress(value * 0.45f)
             }
             val output = File(context.cacheDir, "stabilized_${System.currentTimeMillis()}.mp4")
@@ -97,14 +97,19 @@ object VideoStabilize {
         height: Int,
         fps: Float,
         strength: Float,
+        quality: Float,
         onProgress: (Float) -> Unit
     ): List<Pair<Float, Float>> {
-        val scale = ANALYSIS_LONG_SIDE.toFloat() / max(width, height)
+        val q = quality.coerceIn(10f, 100f) / 100f
+        val longSide = (256f + q * 384f).roundToInt()
+        val sampleFps = 3f + q * 12f
+        val maxSamples = (90f + q * 270f).roundToInt()
+        val scale = longSide.toFloat() / max(width, height)
         val analysisWidth = max(128, (width * scale / 8).roundToInt() * 8)
         val analysisHeight = max(128, (height * scale / 8).roundToInt() * 8)
         val step = max(
-            max(1, kotlin.math.ceil(fps / 8f).toInt()),
-            kotlin.math.ceil(frameCount / 240f).toInt()
+            max(1, kotlin.math.ceil(fps / sampleFps).toInt()),
+            kotlin.math.ceil(frameCount / maxSamples.toFloat()).toInt()
         )
         val sampleIndices = mutableListOf<Int>()
         var sample = 0
