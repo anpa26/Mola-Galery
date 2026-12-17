@@ -172,11 +172,7 @@ fun MediaViewer(
     var extractedText by remember { mutableStateOf<String?>(null) }
     var extractedCopied by remember { mutableStateOf(false) }
     fun maybeOfferManageMedia(systemAction: () -> Unit) {
-        val preferences = context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
-        if (Build.VERSION.SDK_INT >= 31 && !canManageMedia(context) &&
-            !preferences.getBoolean("manage_media_offered", false)
-        ) {
-            preferences.edit().putBoolean("manage_media_offered", true).apply()
+        if (Build.VERSION.SDK_INT >= 31 && !canManageMedia(context)) {
             pendingConfirm = GlassConfirm(
                 title = "Delete Without Asking Each Time?",
                 message = "Allow Mola to manage media so deleting photos and videos no longer shows a system dialog for every file. You can change this anytime in Settings.",

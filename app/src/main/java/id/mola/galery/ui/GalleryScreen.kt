@@ -93,8 +93,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.TransformOrigin
@@ -214,6 +212,7 @@ fun MolaScreen() {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
     var hasPermission by remember { mutableStateOf(mediaPermissionGranted()) }
+    var permissionDenied by remember { mutableStateOf(false) }
     var locationPermissionGranted by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(
@@ -230,6 +229,7 @@ fun MolaScreen() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         hasPermission = mediaPermissionGranted()
+        permissionDenied = !hasPermission
         locationPermissionGranted = Build.VERSION.SDK_INT < 29 ||
             result[Manifest.permission.ACCESS_MEDIA_LOCATION] == true ||
             ContextCompat.checkSelfPermission(
@@ -385,10 +385,7 @@ fun MolaScreen() {
         }
     }
     fun maybeOfferManageMedia(systemAction: () -> Unit) {
-        if (Build.VERSION.SDK_INT >= 31 && !canManageMedia(context) &&
-            !preferences.getBoolean("manage_media_offered", false)
-        ) {
-            preferences.edit().putBoolean("manage_media_offered", true).apply()
+        if (Build.VERSION.SDK_INT >= 31 && !canManageMedia(context)) {
             pendingConfirm = GlassConfirm(
                 title = "Delete Without Asking Each Time?",
                 message = "Allow Mola to manage media so deleting photos and videos no longer shows a system dialog for every file. You can change this anytime in Settings.",
@@ -427,6 +424,10 @@ fun MolaScreen() {
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (firstResume) firstResume = false
                 else if (hasPermission) scheduleRefresh()
+                else {
+                    hasPermission = mediaPermissionGranted()
+                    if (hasPermission) permissionDenied = false
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -441,10 +442,6 @@ fun MolaScreen() {
             selectedUris = emptySet()
             reloadToken++
         }
-    }
-
-    LaunchedEffect(Unit) {
-        if (!hasPermission) permissionLauncher.launch(requiredPermissions)
     }
 
     LaunchedEffect(hasPermission, reloadToken) {
@@ -806,41 +803,7 @@ fun MolaScreen() {
         ) {
             when {
                 !hasPermission -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(34.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = "No Photos or Videos",
-                            color = AppTheme.text,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Allow access to photos and videos so the gallery can be shown.",
-                            color = GrayColor,
-                            fontSize = 15.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(20.dp))
-                        Button(
-                            onClick = {
-                                pendingConfirm = GlassConfirm(
-                                    title = "Allow Photo Access?",
-                                    message = "Mola needs access to your photos and videos to show your library. Nothing leaves this device.",
-                                    confirmLabel = "Continue",
-                                    destructive = false
-                                ) { permissionLauncher.launch(requiredPermissions) }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = BlueColor)
-                        ) {
-                            Text(text = "Allow access")
-                        }
-                    }
+                    Box(modifier = Modifier.fillMaxSize().background(AppTheme.bg))
                 }
                 isLoading && allItems.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2054,6 +2017,11 @@ fun MolaScreen() {
             }
             GlassConfirmPopup(pendingConfirm) { pendingConfirm = null }
             AboutMolaPopup(showAbout) { showAbout = false }
+            PermissionSheet(
+                visible = !hasPermission,
+                denied = permissionDenied,
+                onContinue = { permissionLauncher.launch(requiredPermissions) }
+            )
         }
     }
 }

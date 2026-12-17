@@ -1,6 +1,7 @@
 package id.mola.galery.ui
 
 import android.content.Intent
+import android.provider.Settings
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -9,6 +10,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +26,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
@@ -430,6 +435,154 @@ fun ExtractedTextPopup(
                             modifier = Modifier.weight(1f)
                         ) { onCopyAgain() }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
+    if (visible) BackHandler { }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(180))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = slideInVertically(tween(340)) { it } + fadeIn(tween(220)),
+                exit = slideOutVertically(tween(240)) { it } + fadeOut(tween(160))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .liquidGlass(
+                            RoundedCornerShape(34.dp),
+                            useLens = false,
+                            tintAlpha = 0.68f,
+                            blurDp = 28f,
+                            brightness = -0.14f
+                        )
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(34.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .padding(horizontal = 28.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 40.dp, height = 5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(AppTheme.overlay.copy(alpha = 0.35f))
+                    )
+                    Spacer(modifier = Modifier.height(26.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(92.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id.mola.galery.R.drawable.ic_launcher_foreground),
+                            contentDescription = "Mola Galery",
+                            modifier = Modifier.size(92.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(22.dp))
+                    Text(
+                        text = "Privacy for\nYour Photos",
+                        color = AppTheme.text,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Your photos and videos are personal. Mola keeps your library on this device, so you stay in control of what you share.",
+                        color = AppTheme.secondary,
+                        fontSize = 15.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "When Mola asks for access, you can allow all photos and videos or select only the items you want to show.",
+                        color = AppTheme.secondary,
+                        fontSize = 15.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    if (denied) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "Access is still off. Tap Continue to try again, or open Settings to allow it there.",
+                            color = Color(0xFFFF9F0A),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(28.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .liquidGlass(
+                                RoundedCornerShape(50),
+                                useLens = true,
+                                tintAlpha = 0.72f,
+                                brightness = -0.16f,
+                                tintColor = Color(0xFF0055D4)
+                            )
+                            .border(0.5.dp, Color(0xFF0055D4).copy(alpha = 0.60f), RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onContinue() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Continue",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (denied) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        val context = LocalContext.current
+                        GlassPopupButton(
+                            label = "Open Settings",
+                            tintColor = null,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:" + context.packageName)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
         }
