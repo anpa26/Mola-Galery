@@ -270,7 +270,7 @@ fun loadProfileFaceEmbedding(context: Context): FloatArray? {
 }
 
 private fun profileFaceModelKey(context: Context): String =
-    if (FeatureModel.effectiveTier(context) == ModelTier.SMART) "sface-fp32" else "sface-int8"
+    "qwen-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
 
 fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
     val file = profileFaceFile(context)
@@ -290,7 +290,7 @@ fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
 }
 
 private fun ensureProfileFaceEmbedding(context: Context) {
-    if (customProfileName(context) == null || !FeatureModel.isDownloaded(context)) return
+    if (customProfileName(context) == null || !IndexingModel.isDownloaded(context)) return
     val marker = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
         .getString("profile_face_model", null)
     if (marker == profileFaceModelKey(context) && loadProfileFaceEmbedding(context) != null) return
@@ -305,16 +305,28 @@ private fun ensureProfileFaceEmbedding(context: Context) {
 }
 
 fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? {
-    if (!FeatureModel.isDownloaded(context)) return null
-    val yuNet = runCatching { YuNetFaceDetector(context) }.getOrNull() ?: return null
-    val sFace = runCatching { SFaceEmbedder(context) }.getOrNull()
-    if (sFace == null) {
-        yuNet.close()
+    if (!IndexingModel.isDownloaded(context)) return null
+    val detector = FaceDetection.getClient(
+        FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setMinFaceSize(0.04f)
+            .build()
+    )
+    val embedder = runCatching { PhotoEmbedder(context) }.getOrNull()
+    if (embedder == null) {
+        detector.close()
         return null
     }
     try {
-        val faces = yuNet.detect(bitmap, 0.65f)
-            .filter { it.landmarks != null && it.box.width() >= 36f && it.box.height() >= 36f }
+        val faces = runCatching {
+            com.google.android.gms.tasks.Tasks.await(
+                detector.process(InputImage.fromBitmap(bitmap, 0))
+            )
+        }.getOrDefault(emptyList())
+            .mapNotNull { face ->
+                face.boundingBox?.let { DetectedFace(RectF(it), 0.82f) }
+            }
+            .filter { it.box.width() >= 36f && it.box.height() >= 36f }
             .sortedByDescending { it.box.width() * it.box.height() }
         val face = faces.firstOrNull() ?: return null
         val second = faces.getOrNull(1)
@@ -324,10 +336,10 @@ fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? {
         ) {
             return null
         }
-        return sFace.embed(bitmap, face)
+        return embedder.faceEmbedding(bitmap, face)
     } finally {
-        yuNet.close()
-        sFace.close()
+        detector.close()
+        embedder.close()
     }
 }
 
@@ -893,14 +905,10 @@ private suspend fun detectVision(
     item: MediaItem,
     faceDetector: com.google.mlkit.vision.face.FaceDetector,
     labeler: com.google.mlkit.vision.label.ImageLabeler,
-    yuNet: YuNetFaceDetector?,
-    sFace: SFaceEmbedder?,
-    petDetector: EfficientDetPets?,
     embedder: PhotoEmbedder? = null,
     nima: NimaAesthetic? = null,
     wantAnalysis: Boolean = false,
     textRecognizer: com.google.mlkit.vision.text.TextRecognizer? = null,
-    paddleOcr: PaddleOcr? = null,
     wantOcr: Boolean = false,
     cachedOcrText: String = ""
 ): VisionResult {
@@ -919,12 +927,12 @@ private suspend fun detectVision(
             } else {
                 ""
             }
-            val paddleText = if (paddleOcr != null) {
-                runCatching { paddleOcr.recognize(bitmap) }.getOrDefault("")
+            val qwenText = if (embedder != null) {
+                runCatching { embedder.ocrText(bitmap) }.getOrDefault("")
             } else {
                 ""
             }
-            mergeOcrText(mlKitText, paddleText)
+            mergeOcrText(mlKitText, qwenText)
         } else {
             cachedOcrText
         }
@@ -1007,10 +1015,6 @@ private suspend fun detectVision(
             }
             if (!duplicate) faces += face
         }
-        if (yuNet != null) {
-            runCatching { yuNet.detect(bitmap) }.getOrDefault(emptyList())
-                .forEach { addFace(it) }
-        }
         val mlFaces = runCatching { faceDetector.process(image).awaitTask() }
             .getOrDefault(emptyList())
         for (face in mlFaces) {
@@ -1019,10 +1023,6 @@ private suspend fun detectVision(
         }
 
         val objects = mutableListOf<DetectedObject>()
-        if (petDetector != null) {
-            objects += runCatching { petDetector.detectObjects(bitmap) }
-                .getOrDefault(emptyList())
-        }
         fun hasPersonObject(): Boolean = objects.any {
             it.classId == 0 && it.score >= 0.45f &&
                 it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.008f
@@ -1046,39 +1046,11 @@ private suspend fun detectVision(
             PERSON_SUPPORT_LABELS.any { (labels[it] ?: 0f) >= 0.42f } ||
             objects.any { it.classId == 0 && it.score >= 0.32f }
         val aspectRatio = bitmap.width.toFloat() / max(1, bitmap.height)
-        if (petDetector != null && (!hasPersonObject() || !hasAnimalObject()) &&
-            (subjectHint || aspectRatio !in 0.72f..1.38f)
-        ) {
-            val center = squareCrop(bitmap, 0.5f)
-            try {
-                runCatching { petDetector.detectObjects(center.first) }
-                    .getOrDefault(emptyList())
-                    .forEach { objects += mapObject(it, center.second) }
-            } finally {
-                if (center.first != bitmap) center.first.recycle()
-            }
-        }
-        if (petDetector != null && bitmap.height > bitmap.width * 1.45f &&
-            (!hasPersonObject() || !hasAnimalObject()) && subjectHint
-        ) {
-            val top = squareCrop(bitmap, 0f)
-            try {
-                runCatching { petDetector.detectObjects(top.first) }
-                    .getOrDefault(emptyList())
-                    .forEach { objects += mapObject(it, top.second) }
-            } finally {
-                if (top.first != bitmap) top.first.recycle()
-            }
-        }
 
         val faceHint = personHint || hasPersonObject()
         if (faces.isEmpty() && faceHint) {
             val enhanced = enhancedBitmap(bitmap)
             try {
-                if (yuNet != null) {
-                    runCatching { yuNet.detect(enhanced, 0.50f) }.getOrDefault(emptyList())
-                        .forEach { addFace(it, strict = true) }
-                }
                 if (faces.isEmpty()) {
                     val enhancedFaces = runCatching {
                         faceDetector.process(InputImage.fromBitmap(enhanced, 0)).awaitTask()
@@ -1096,11 +1068,6 @@ private suspend fun detectVision(
             for (vertical in listOf(0f, 0.5f)) {
                 val crop = squareCrop(bitmap, vertical)
                 try {
-                    if (yuNet != null) {
-                        runCatching { yuNet.detect(crop.first, 0.50f) }
-                            .getOrDefault(emptyList())
-                            .forEach { addFace(mapFace(it, crop.second), strict = true) }
-                    }
                     if (faces.isEmpty()) {
                         val cropFaces = runCatching {
                             faceDetector.process(InputImage.fromBitmap(crop.first, 0)).awaitTask()
@@ -1147,30 +1114,6 @@ private suspend fun detectVision(
                                             ), 0.75f
                                         )
                                     )
-                                }
-                                if (yuNet != null && faces.isEmpty()) {
-                                    val yuFaces = runCatching { yuNet.detect(upscaled, 0.50f) }
-                                        .getOrDefault(emptyList())
-                                    for (face in yuFaces) {
-                                        val landmarks = face.landmarks?.copyOf()
-                                        if (landmarks != null) {
-                                            for (k in 0 until 5) {
-                                                landmarks[k * 2] = left + landmarks[k * 2] / 2f
-                                                landmarks[k * 2 + 1] = top + landmarks[k * 2 + 1] / 2f
-                                            }
-                                        }
-                                        addFace(
-                                            DetectedFace(
-                                                RectF(
-                                                    left + face.box.left / 2f,
-                                                    top + face.box.top / 2f,
-                                                    left + face.box.right / 2f,
-                                                    top + face.box.bottom / 2f
-                                                ), face.score, landmarks
-                                            ),
-                                            strict = true
-                                        )
-                                    }
                                 }
                             } finally {
                                 upscaled.recycle()
@@ -1262,10 +1205,12 @@ private suspend fun detectVision(
         val livingFaces = if (nonLiving) emptyList() else faces
 
         val embeddings = mutableListOf<FloatArray>()
-        if (sFace != null && !nonLiving) {
-            for (face in livingFaces.filter { it.landmarks != null && it.score >= 0.65f }.take(8)) {
+        if (embedder != null && !nonLiving) {
+            for (face in livingFaces.filter { it.score >= 0.65f }.take(8)) {
                 if (face.box.width() < 36f || face.box.height() < 36f) continue
-                val embedding = runCatching { sFace.embed(bitmap, face) }.getOrNull()
+                val embedding = runCatching {
+                    embedder.faceEmbedding(bitmap, face)
+                }.getOrNull()
                 if (embedding != null) embeddings += embedding
             }
         }
@@ -1276,13 +1221,12 @@ private suspend fun detectVision(
         val clipPersonWins = clipScores == null ||
             (clipPerson >= max(clipAnime, clipScreen) - 0.01f &&
                 clipPerson >= max(clipScore("toy"), clipScore("statue")) - 0.04f)
-        val corroboratedFaces = livingFaces.filter {
-            it.landmarks != null || labelPerson || personObject != null
-        }
-        val hasPerson = !nonLiving && clipPersonWins && (corroboratedFaces.isNotEmpty() ||
+        val corroboratedFaces = livingFaces
+        val verdict = embedder?.verdict(bitmap)
+        val hasPerson = verdict?.realPerson == true || (!nonLiving && clipPersonWins && (corroboratedFaces.isNotEmpty() ||
             (personObject != null && (clipScores != null || personObject.score >= 0.62f ||
                 labelPerson)) ||
-            labelPerson)
+            labelPerson))
 
         fun overlapRatio(a: RectF, b: RectF): Float {
             val overlap = RectF()
@@ -1374,6 +1318,8 @@ private suspend fun detectVision(
             isPet = strongAnimalLabel && clipAnimalWins(clipScores) &&
                 (clipScores == null || clipAnimal >= clipPerson - 0.01f)
         }
+        if (verdict?.realAnimal == true && !nonLiving) isPet = true
+        if (verdict != null && !verdict.realAnimal && verdict.realPerson) isPet = false
 
         var analysis: PhotoAnalysis? = null
         var photoEmbedding: FloatArray? = null
@@ -1438,7 +1384,7 @@ private suspend fun ocrOnly(
     context: Context,
     item: MediaItem,
     recognizer: com.google.mlkit.vision.text.TextRecognizer?,
-    paddleOcr: PaddleOcr? = null
+    embedder: PhotoEmbedder? = null
 ): String {
     val bitmap = decodeSmallBitmap(context, item) ?: return ""
     try {
@@ -1447,12 +1393,12 @@ private suspend fun ocrOnly(
         } else {
             ""
         }
-        val paddleText = if (paddleOcr != null) {
-            runCatching { paddleOcr.recognize(bitmap) }.getOrDefault("")
+        val qwenText = if (embedder != null) {
+            runCatching { embedder.ocrText(bitmap) }.getOrDefault("")
         } else {
             ""
         }
-        return mergeOcrText(mlKitText, paddleText)
+        return mergeOcrText(mlKitText, qwenText)
     } finally {
         bitmap.recycle()
     }
@@ -1914,12 +1860,9 @@ private suspend fun scanMediaInsightsLocked(
     val photoKeys = photos.map { scanKey(it) }.toSet()
     analysisFailed.keys.retainAll(photoKeys)
     placeFailed.keys.retainAll(photoKeys)
-    val featureModelReady = FeatureModel.isDownloaded(context)
-    val featureTierKey = FeatureModel.effectiveTier(context)?.key ?: "nomodel"
-    val paddleReady = FeatureModel.effectiveTier(context) == ModelTier.SMART &&
-        FeatureModel.hasFile(context, "ppocr_det.onnx") &&
-        FeatureModel.hasFile(context, "ppocr_latin_rec.onnx") &&
-        FeatureModel.hasFile(context, "ppocr_latin_dict.txt")
+    val featureModelReady = IndexingModel.isDownloaded(context)
+    val featureTierKey = IndexingModel.effectiveTier(context)?.key ?: "nomodel"
+    val qwenReady = featureModelReady
     val locationGranted = Build.VERSION.SDK_INT < 29 ||
         ContextCompat.checkSelfPermission(
             context,
@@ -1929,7 +1872,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + featureTierKey + "|" + locationGranted + "|vision9"
+        "|" + featureTierKey + "|" + locationGranted + "|vision10"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -1982,11 +1925,11 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v9" + featureTierKey + ":" + key) in faceScanned
+        val faceCached = ("v10" + featureTierKey + ":" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v9" + featureTierKey + ":" + key &&
+            it.endsWith(":" + key) && it != "v10" + featureTierKey + ":" + key &&
                 (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9"))
         }
         if (staleFaceMarkers.isNotEmpty()) {
@@ -1996,9 +1939,9 @@ private suspend fun scanMediaInsightsLocked(
         val analysisRetryAt = analysisFailed[key]?.second ?: 0L
         val cachedAnalysis = photoAnalysis[item.uriString]
         val analysisCached = (cachedAnalysis != null && cachedAnalysis.screenScore >= 0f &&
-            ("analysis-v9" + featureTierKey + ":" + key) in faceScanned) ||
+            ("analysis-v10" + featureTierKey + ":" + key) in faceScanned) ||
             analysisRetryAt > nowMs
-        val ocrCached = (if (paddleReady) "ocr8paddle:" + key else "ocr8:" + key) in ocrScanned
+        val ocrCached = "ocr9:" + key in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
         val placeRetryAt = placeFailed[key]?.second ?: 0L
         val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned ||
@@ -2090,16 +2033,14 @@ private suspend fun scanMediaInsightsLocked(
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .build()
     ) else null
-    val yuNet = if (needsVision) runCatching { YuNetFaceDetector(context) }.getOrNull() else null
-    val sFace = if (needsVision && FeatureModel.effectiveTier(context) != ModelTier.LIGHT) runCatching { SFaceEmbedder(context) }.getOrNull() else null
-    val petDetector = if (needsVision) runCatching { EfficientDetPets(context) }.getOrNull() else null
     val needsAnalysis = pending.any { it.analysis }
-    val photoEmbedder = if (needsAnalysis || needsVision) {
+    val needsOcrEarly = pending.any { it.ocr }
+    val photoEmbedder = if (needsAnalysis || needsVision || needsOcrEarly) {
         runCatching { PhotoEmbedder(context) }.getOrNull()
     } else {
         null
     }
-    val nima = if (needsAnalysis && FeatureModel.effectiveTier(context) != ModelTier.LIGHT) runCatching { NimaAesthetic(context) }.getOrNull() else null
+    val nima = photoEmbedder?.let { NimaAesthetic(it) }
     val labeler = if (needsVision) ImageLabeling.getClient(
         ImageLabelerOptions.Builder().setConfidenceThreshold(0.35f).build()
     ) else null
@@ -2107,11 +2048,6 @@ private suspend fun scanMediaInsightsLocked(
     val textRecognizer = if (needsOcr) runCatching {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }.getOrNull() else null
-    val paddleOcr = if (needsOcr && paddleReady) {
-        runCatching { PaddleOcr(context) }.getOrNull()
-    } else {
-        null
-    }
     val geocodeCache = mutableMapOf<String, String>()
     for ((uri, name) in placeNames) {
         val point = locations[uri] ?: continue
@@ -2133,9 +2069,9 @@ private suspend fun scanMediaInsightsLocked(
         var visionDecodeFailed: Boolean? = null
         if (work.face && faceDetector != null && labeler != null) {
             val vision = detectVision(
-                context, item, faceDetector, labeler, yuNet, sFace, petDetector,
+                context, item, faceDetector, labeler,
                 photoEmbedder, nima, wantAnalysis = work.analysis,
-                textRecognizer = textRecognizer, paddleOcr = paddleOcr, wantOcr = work.ocr,
+                textRecognizer = textRecognizer, wantOcr = work.ocr,
                 cachedOcrText = ocrTexts[uri].orEmpty()
             )
             visionOcr = vision.ocrText
@@ -2151,11 +2087,11 @@ private suspend fun scanMediaInsightsLocked(
                     embeddings.remove(uri)
                 }
             }
-            faceScanned.add("v9" + featureTierKey + ":" + work.key)
+            faceScanned.add("v10" + featureTierKey + ":" + work.key)
             if (vision.analysis != null) {
                 photoAnalysis[uri] = vision.analysis
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v9" + featureTierKey + ":" + work.key)
+                faceScanned.add("analysis-v10" + featureTierKey + ":" + work.key)
             } else if (work.analysis) {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =
@@ -2175,7 +2111,7 @@ private suspend fun scanMediaInsightsLocked(
                     textScore = max(analyzed.first!!.textScore, previous?.textScore ?: -1f)
                 )
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v9" + featureTierKey + ":" + work.key)
+                faceScanned.add("analysis-v10" + featureTierKey + ":" + work.key)
             } else {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =
@@ -2189,14 +2125,14 @@ private suspend fun scanMediaInsightsLocked(
             locationScanned.add(work.key)
         }
         if (work.ocr) {
-            val rawText = visionOcr ?: if (textRecognizer != null || paddleOcr != null) {
-                ocrOnly(context, item, textRecognizer, paddleOcr)
+            val rawText = visionOcr ?: if (textRecognizer != null || photoEmbedder != null) {
+                ocrOnly(context, item, textRecognizer, photoEmbedder)
             } else {
                 ""
             }
             val normalized = normalizeSearchText(rawText).take(3000)
             if (normalized.isNotBlank()) ocrTexts[uri] = normalized else ocrTexts.remove(uri)
-            ocrScanned.add(if (paddleReady) "ocr8paddle:" + work.key else "ocr8:" + work.key)
+            ocrScanned.add("ocr9:" + work.key)
         }
         val placePoint = locations[uri] ?: if (item.lat != 0.0 || item.lng != 0.0) {
             item.lat to item.lng
@@ -2271,13 +2207,8 @@ private suspend fun scanMediaInsightsLocked(
     } finally {
         faceDetector?.close()
         labeler?.close()
-        yuNet?.close()
-        sFace?.close()
-        petDetector?.close()
         photoEmbedder?.close()
-        nima?.close()
         textRecognizer?.close()
-        paddleOcr?.close()
         if (dirty) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 saveInsights(

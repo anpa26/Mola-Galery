@@ -425,26 +425,40 @@ suspend fun extractText(context: Context, item: MediaItem): String {
                 if (bestScore >= 120) break
             }
         }
-        val paddleText = if (FeatureModel.effectiveTier(context) == ModelTier.SMART &&
-            FeatureModel.hasFile(context, "ppocr_det.onnx") &&
-            FeatureModel.hasFile(context, "ppocr_latin_rec.onnx") &&
-            FeatureModel.hasFile(context, "ppocr_latin_dict.txt")
-        ) {
+        val qwenText = if (IndexingModel.isDownloaded(context)) {
             runCatching {
-                val paddle = PaddleOcr(context)
+                val embedder = PhotoEmbedder(context)
                 try {
-                    paddle.recognize(bitmap)
+                    embedder.extractText(bitmap)
                 } finally {
-                    paddle.close()
+                    embedder.close()
                 }
             }.getOrDefault("")
         } else {
             ""
         }
-        mergeOcrText(bestText, paddleText)
+        mergeOcrText(bestText, qwenText)
     } finally {
         recognizer.close()
         variants.forEach { if (!it.isRecycled) it.recycle() }
         if (!bitmap.isRecycled) bitmap.recycle()
     }
+}
+fun mergeOcrText(first: String, second: String): String {
+    if (first.isBlank()) return second.trim()
+    if (second.isBlank()) return first.trim()
+    fun normalized(line: String): String =
+        line.lowercase().filter { it.isLetterOrDigit() }
+    val lines = first.lines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+    val seen = lines.map { normalized(it) }.toMutableSet()
+    val whole = normalized(first)
+    for (line in second.lines()) {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) continue
+        val key = normalized(trimmed)
+        if (key.length < 2 || key in seen || whole.contains(key)) continue
+        lines += trimmed
+        seen += key
+    }
+    return lines.joinToString("\n")
 }

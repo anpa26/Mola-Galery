@@ -42,6 +42,10 @@ class IndexingWorker(
     }
 
     override suspend fun doWork(): Result {
+        if (!IndexingModel.isDownloaded(applicationContext)) {
+            Log.d("MolaInsights", "worker skipped, indexing model not downloaded")
+            return Result.success()
+        }
         val items = loadMedia(applicationContext) ?: return Result.retry()
         val hidden = applicationContext
             .getSharedPreferences("mola", Context.MODE_PRIVATE)
@@ -117,6 +121,10 @@ class IndexingWorker(
 
     companion object {
         fun schedule(context: Context, replace: Boolean = false) {
+            if (!IndexingModel.isDownloaded(context)) {
+                Log.d("MolaInsights", "worker schedule skipped, indexing model not downloaded")
+                return
+            }
             Log.d("MolaInsights", "worker schedule requested")
             val request = OneTimeWorkRequestBuilder<IndexingWorker>()
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)

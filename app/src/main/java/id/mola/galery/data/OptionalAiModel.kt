@@ -34,12 +34,19 @@ enum class ModelTier(val key: String, val label: String) {
     }
 }
 
+data class ArchiveEntry(
+    val entry: String,
+    val path: String,
+    val size: Long
+)
+
 data class ModelFile(
     val path: String,
     val size: Long,
     val url: String? = null,
     val downloadSize: Long = size,
-    val archiveEntry: String? = null
+    val archiveEntry: String? = null,
+    val archiveEntries: List<ArchiveEntry> = emptyList()
 )
 
 data class OptionalModelState(
@@ -66,7 +73,8 @@ abstract class OptionalModelPack(
     private val baseUrl: String,
     val tiers: Map<ModelTier, List<ModelFile>>,
     val displayName: String,
-    val notificationId: Int
+    val notificationId: Int,
+    val showCompute: Boolean = true
 ) {
     val uniqueWorkName: String get() = "mola-model-download-$packKey"
 
@@ -87,14 +95,27 @@ abstract class OptionalModelPack(
     fun file(context: Context, path: String): File = File(modelDir(context), path)
 
     fun hasFile(context: Context, path: String): Boolean {
+        ensureIndexingSplitMigration(context)
         val target = file(context, path)
         if (!target.isFile) return false
-        val expected = tiers.values.flatten().firstOrNull { it.path == path }?.size
+        val expected = tiers.values.flatten().firstNotNullOfOrNull { modelFile ->
+            when {
+                modelFile.path == path -> modelFile.size
+                else -> modelFile.archiveEntries.firstOrNull { it.path == path }?.size
+            }
+        }
         return expected == null || target.length() == expected
     }
 
-    fun isTierDownloaded(context: Context, tier: ModelTier): Boolean =
-        filesFor(tier).all { file(context, it.path).let { f -> f.isFile && f.length() == it.size } }
+    fun isTierDownloaded(context: Context, tier: ModelTier): Boolean {
+        ensureIndexingSplitMigration(context)
+        return filesFor(tier).all { modelFile ->
+            file(context, modelFile.path).let { f -> f.isFile && f.length() == modelFile.size } &&
+                modelFile.archiveEntries.all { entry ->
+                    file(context, entry.path).let { f -> f.isFile && f.length() == entry.size }
+                }
+        }
+    }
 
     fun downloadedTier(context: Context): ModelTier? =
         listOf(ModelTier.SMART, ModelTier.BALANCED, ModelTier.LIGHT)
@@ -118,12 +139,13 @@ abstract class OptionalModelPack(
         context.getSharedPreferences("mola", Context.MODE_PRIVATE)
             .edit().putString("model_tier_$packKey", tier.key).apply()
         refresh(context, tier)
-        if (packKey == FeatureModel.packKey && isTierDownloaded(context, tier)) {
+        if (packKey == IndexingModel.packKey && isTierDownloaded(context, tier)) {
             IndexingWorker.schedule(context.applicationContext, replace = true)
         }
     }
 
     fun selectedCompute(context: Context): ComputeBackend {
+        if (!showCompute) return ComputeBackend.HETEROGENEOUS
         val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
         return ComputeBackend.fromKey(prefs.getString("model_compute_$packKey", null))
     }
@@ -136,8 +158,12 @@ abstract class OptionalModelPack(
     fun presentBytes(context: Context, tier: ModelTier): Long = filesFor(tier).sumOf { modelFile ->
         val target = file(context, modelFile.path)
         val part = File(target.parentFile, target.name + ".part")
+        val extracted = modelFile.archiveEntries.all { entry ->
+            file(context, entry.path).let { f -> f.isFile && f.length() == entry.size }
+        }
         when {
-            target.isFile && target.length() == modelFile.size -> modelFile.downloadSize
+            target.isFile && target.length() == modelFile.size && extracted ->
+                modelFile.downloadSize
             part.isFile -> minOf(part.length(), modelFile.downloadSize)
             else -> 0L
         }
@@ -151,6 +177,7 @@ abstract class OptionalModelPack(
     }
 
     fun refresh(context: Context, tier: ModelTier = selectedTier(context)) {
+        ensureIndexingSplitMigration(context)
         if (downloadActive) return
         val done = isTierDownloaded(context, tier)
         val total = totalBytes(tier)
@@ -210,6 +237,10 @@ abstract class OptionalModelPack(
 
     fun deleteDownload(context: Context) {
         val appContext = context.applicationContext
+        ensureIndexingSplitMigration(appContext)
+        if (packKey == IndexingModel.packKey) {
+            WorkManager.getInstance(appContext).cancelUniqueWork("mola-indexing")
+        }
         downloadGeneration++
         WorkManager.getInstance(appContext).cancelUniqueWork(uniqueWorkName)
         MolaNotifications.cancel(appContext, notificationId)
@@ -275,7 +306,10 @@ abstract class OptionalModelPack(
             val path = modelFile.path
             val size = modelFile.downloadSize
             val target = file(context, path)
-            if (target.isFile && target.length() == modelFile.size) {
+            val extractedDone = modelFile.archiveEntries.all { entry ->
+                file(context, entry.path).let { f -> f.isFile && f.length() == entry.size }
+            }
+            if (target.isFile && target.length() == modelFile.size && extractedDone) {
                 completedBytes += size
                 publish(context, tier, completedBytes, onProgress)
                 continue
@@ -323,7 +357,18 @@ abstract class OptionalModelPack(
             if (!part.isFile || part.length() != size) {
                 throw IllegalStateException("Download incomplete, tap Download to resume")
             }
-            if (modelFile.archiveEntry != null) {
+            if (modelFile.archiveEntries.isNotEmpty()) {
+                extractZipEntries(context, part, modelFile.archiveEntries)
+                part.delete()
+                val extractedOk = modelFile.archiveEntries.all { entry ->
+                    file(context, entry.path).let { f -> f.isFile && f.length() == entry.size }
+                }
+                if (!extractedOk) {
+                    throw IllegalStateException("Download incomplete, tap Download to resume")
+                }
+                target.parentFile?.mkdirs()
+                target.writeBytes(ByteArray(0))
+            } else if (modelFile.archiveEntry != null) {
                 extractTarGzEntry(part, modelFile.archiveEntry, target)
                 part.delete()
                 if (!target.isFile || target.length() != modelFile.size) {
@@ -341,6 +386,21 @@ abstract class OptionalModelPack(
         }
         if (!isTierDownloaded(context, tier)) {
             throw IllegalStateException("Model files are incomplete, tap Download to resume")
+        }
+    }
+
+    private fun extractZipEntries(context: Context, archive: File, entries: List<ArchiveEntry>) {
+        java.util.zip.ZipFile(archive).use { zip ->
+            for (entry in entries) {
+                val zipEntry = zip.getEntry(entry.entry)
+                    ?: zip.entries().toList().firstOrNull { it.name.endsWith("/" + entry.entry) }
+                    ?: throw IllegalStateException("Download incomplete, tap Download to resume")
+                val target = file(context, entry.path)
+                target.parentFile?.mkdirs()
+                zip.getInputStream(zipEntry).use { input ->
+                    FileOutputStream(target).use { output -> input.copyTo(output) }
+                }
+            }
         }
     }
 
@@ -399,22 +459,71 @@ abstract class OptionalModelPack(
     }
 }
 
+private fun qwenFiles(dir: String, base: String, files: List<Pair<String, Long>>) =
+    files.map { (name, size) -> ModelFile("$dir/$name", size, base + name) }
+
+private val indexingLightFiles = qwenFiles(
+    "light",
+    "https://huggingface.co/onnx-community/Qwen3-VL-2B-Instruct-ONNX/resolve/main/onnx/",
+    listOf(
+        "vision_encoder_q4f16.onnx" to 393718L,
+        "vision_encoder_q4f16.onnx_data" to 196945920L,
+        "embed_tokens_q4f16.onnx" to 1064L,
+        "embed_tokens_q4f16.onnx_data" to 179892224L,
+        "decoder_model_merged_q4f16.onnx" to 756907L,
+        "decoder_model_merged_q4f16.onnx_data" to 995102720L
+    )
+) + ModelFile(
+    "light/tokenizer.json", 9117036L,
+    "https://huggingface.co/onnx-community/Qwen3-VL-2B-Instruct-ONNX/resolve/main/tokenizer.json"
+)
+
+private val indexingBalancedFiles = qwenFiles(
+    "balanced",
+    "https://huggingface.co/onnx-community/Qwen2.5-VL-3B-Instruct-ONNX/resolve/main/onnx/",
+    listOf(
+        "vision_encoder_q4f16.onnx" to 557062L,
+        "vision_encoder_q4f16.onnx_data" to 588801536L,
+        "embed_tokens_q4f16.onnx" to 1064L,
+        "embed_tokens_q4f16.onnx_data" to 179892224L,
+        "decoder_model_merged_q4f16.onnx" to 865718L,
+        "decoder_model_merged_q4f16.onnx_data" to 1784664064L
+    )
+) + ModelFile(
+    "balanced/tokenizer.json", 9116486L,
+    "https://huggingface.co/onnx-community/Qwen2.5-VL-3B-Instruct-ONNX/resolve/main/tokenizer.json"
+)
+
+private val indexingSmartFiles = qwenFiles(
+    "smart",
+    "https://huggingface.co/onnx-community/Qwen3-VL-4B-Instruct-ONNX/resolve/main/" +
+        "onnxruntime/cpu_and_mobile/cpu-int4-rtn-block-32/",
+    listOf(
+        "vision.onnx" to 2948457L,
+        "vision.onnx.data" to 183828480L,
+        "embedding.onnx" to 2337L,
+        "embedding.onnx.data" to 206667776L,
+        "text.onnx" to 1349047L,
+        "text.onnx.data" to 2518253568L,
+        "tokenizer.json" to 11422649L
+    )
+)
+
+object IndexingModel : OptionalModelPack(
+    packKey = "indexing",
+    dirName = "indexing",
+    baseUrl = "",
+    displayName = "Mola Indexing Feature",
+    notificationId = MolaNotifications.INDEXING_DOWNLOAD_ID,
+    showCompute = false,
+    tiers = mapOf(
+        ModelTier.LIGHT to indexingLightFiles,
+        ModelTier.BALANCED to indexingBalancedFiles,
+        ModelTier.SMART to indexingSmartFiles
+    )
+)
+
 private val featureLightFiles = listOf(
-    ModelFile(
-        "yunet_face.onnx", 232589L,
-        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" +
-            "face_detection_yunet/face_detection_yunet_2023mar.onnx"
-    ),
-    ModelFile(
-        "efficientdet_lite0.tflite", 4563519L,
-        "https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/" +
-            "object_detection/android/lite-model_efficientdet_lite0_detection_metadata_1.tflite"
-    ),
-    ModelFile(
-        "mobilenet_v3_embedder.tflite", 4117670L,
-        "https://storage.googleapis.com/mediapipe-models/image_embedder/" +
-            "mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite"
-    ),
     ModelFile(
         "realesr_general_x4v3.tflite", 3549456L,
         "https://huggingface.co/litert-community/real-esrgan-x4v3-litert/resolve/main/" +
@@ -422,46 +531,7 @@ private val featureLightFiles = listOf(
     )
 )
 
-private val featureBalancedFiles = featureLightFiles + listOf(
-    ModelFile(
-        "sface_int8.onnx", 9896933L,
-        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" +
-            "face_recognition_sface/face_recognition_sface_2021dec_int8.onnx"
-    ),
-    ModelFile(
-        "nima_aesthetic.tflite", 6448632L,
-        "https://huggingface.co/litert-community/NIMA-LiteRT/resolve/main/" +
-            "nima_aesthetic_fp16.tflite"
-    )
-)
-
 private val featureSmartFiles = listOf(
-    ModelFile(
-        "yunet_face.onnx", 232589L,
-        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" +
-            "face_detection_yunet/face_detection_yunet_2023mar.onnx"
-    ),
-    ModelFile(
-        "sface_fp32.onnx", 38696353L,
-        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" +
-            "face_recognition_sface/face_recognition_sface_2021dec.onnx"
-    ),
-    ModelFile(
-        "efficientdet_lite4.tflite", 20849543L,
-        "https://www.kaggle.com/api/v1/models/tensorflow/efficientdet/tfLite/" +
-            "lite4-detection-metadata/2/download",
-        downloadSize = 15941750L,
-        archiveEntry = "2.tflite"
-    ),
-    ModelFile(
-        "mobileclip_vision.onnx", 45555784L,
-        "https://huggingface.co/felixhrdyn/mobileclip2-s0-onnx/resolve/main/vision_model.onnx"
-    ),
-    ModelFile(
-        "nima_aesthetic.tflite", 6448632L,
-        "https://huggingface.co/litert-community/NIMA-LiteRT/resolve/main/" +
-            "nima_aesthetic_fp16.tflite"
-    ),
     ModelFile(
         "raft_large.onnx", 64119337L,
         "https://huggingface.co/opencv/optical_flow_estimation_raft/resolve/main/" +
@@ -471,20 +541,6 @@ private val featureSmartFiles = listOf(
         "realesrgan_x4plus_fp16.onnx", 33754434L,
         "https://huggingface.co/othytenk/realesrgan-x4plus/resolve/main/" +
             "realesrgan_x4plus_fp16.onnx"
-    ),
-    ModelFile(
-        "ppocr_det.onnx", 4826518L,
-        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx"
-    ),
-    ModelFile(
-        "ppocr_latin_rec.onnx", 8042023L,
-        "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx/resolve/main/" +
-            "inference.onnx"
-    ),
-    ModelFile(
-        "ppocr_latin_dict.txt", 2616L,
-        "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/dict/" +
-            "ppocrv5_latin_dict.txt"
     )
 )
 
@@ -496,10 +552,57 @@ object FeatureModel : OptionalModelPack(
     notificationId = MolaNotifications.FEATURE_DOWNLOAD_ID,
     tiers = mapOf(
         ModelTier.LIGHT to featureLightFiles,
-        ModelTier.BALANCED to featureBalancedFiles,
+        ModelTier.BALANCED to featureLightFiles,
         ModelTier.SMART to featureSmartFiles
     )
 )
+
+@Volatile
+private var indexingSplitMigrated = false
+
+fun ensureIndexingSplitMigration(context: Context) {
+    if (indexingSplitMigrated) return
+    synchronized(OptionalModelPack::class.java) {
+        if (indexingSplitMigrated) return
+        indexingSplitMigrated = true
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("indexing_split_migrated", false)) return
+        val editor = prefs.edit()
+        if (!prefs.contains("model_tier_indexing")) {
+            prefs.getString("model_tier_feature", null)?.let {
+                editor.putString("model_tier_indexing", it)
+            }
+        }
+        if (!prefs.contains("model_compute_indexing")) {
+            prefs.getString("model_compute_feature", null)?.let {
+                editor.putString("model_compute_indexing", it)
+            }
+        }
+        val legacyDir = File(appContext.filesDir, "models/feature")
+        val indexingDir = File(appContext.filesDir, "models/indexing")
+        val indexingFiles = IndexingModel.tiers.values.flatten()
+            .distinctBy { it.path }
+        for (modelFile in indexingFiles) {
+            val source = File(legacyDir, modelFile.path)
+            val target = File(indexingDir, modelFile.path)
+            if (!source.isFile || source.length() != modelFile.size) continue
+            if (target.isFile && target.length() == modelFile.size) {
+                source.delete()
+                continue
+            }
+            target.parentFile?.mkdirs()
+            if (target.exists()) target.delete()
+            if (!source.renameTo(target)) {
+                runCatching {
+                    source.copyTo(target, overwrite = true)
+                    if (target.length() == modelFile.size) source.delete()
+                }
+            }
+        }
+        editor.putBoolean("indexing_split_migrated", true).apply()
+    }
+}
 
 private val eraserLightFiles = listOf(
     ModelFile(
@@ -566,6 +669,7 @@ class ModelDownloadWorker(
 ) : CoroutineWorker(context, params) {
     private val pack: OptionalModelPack?
         get() = when (inputData.getString(KEY_PACK)) {
+            IndexingModel.packKey -> IndexingModel
             FeatureModel.packKey -> FeatureModel
             AiEraserModel.packKey -> AiEraserModel
             else -> null
@@ -615,7 +719,7 @@ class ModelDownloadWorker(
                     )
                 }
             }
-            if (modelPack.packKey == FeatureModel.packKey) {
+            if (modelPack.packKey == IndexingModel.packKey) {
                 IndexingWorker.schedule(applicationContext, replace = true)
             }
             MolaNotifications.showCompletion(

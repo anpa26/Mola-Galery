@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
 import id.mola.galery.model.MediaItem
-import org.tensorflow.lite.Interpreter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -37,118 +36,59 @@ data class TripGroup(
     val endSeconds: Long
 )
 
-private fun tfliteInterpreter(context: Context, asset: String): TfliteModel {
-    val model = FeatureModel.file(context, asset).readBytes()
-    val buffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
-    buffer.put(model)
-    buffer.rewind()
-    return createTfliteModel(context, FeatureModel, buffer, threads = 4)
-}
-
-private fun squareBitmap(source: Bitmap, size: Int): Bitmap {
-    val side = min(source.width, source.height)
-    val left = (source.width - side) / 2
-    val top = (source.height - side) / 2
-    val cropped = if (side == source.width && side == source.height) source
-        else Bitmap.createBitmap(source, left, top, side, side)
-    val scaled = Bitmap.createScaledBitmap(cropped, size, size, true)
-    if (cropped != source && cropped != scaled) cropped.recycle()
-    return scaled
-}
-
 class PhotoEmbedder(context: Context) {
-    private val clip: MobileClip? =
-        if (FeatureModel.effectiveTier(context) == ModelTier.SMART) {
-            runCatching { MobileClip(context) }.getOrNull()
-        } else {
-            null
-        }
-    private val interpreter: TfliteModel? = if (clip == null) {
-        runCatching { tfliteInterpreter(context, "mobilenet_v3_embedder.tflite") }.getOrNull()
-    } else {
-        null
-    }
+    private val qwen = QwenVl(context)
+    private var cachedBitmapId = 0
+    private var cachedVerdict: QwenVerdict? = null
+    private var cachedEmbedding: FloatArray? = null
 
-    val hasClip: Boolean get() = clip != null
+    val hasClip: Boolean get() = true
 
     val clipScores: (FloatArray) -> Map<String, Float>?
-        get() = { embedding -> clip?.scores(embedding) }
+        get() = { cachedVerdict?.scores() }
 
-    fun clipScoresForBitmap(source: Bitmap): Map<String, Float>? {
-        val active = clip ?: return null
-        val embedding = runCatching { active.embed(source) }.getOrNull() ?: return null
-        return active.scores(embedding)
-    }
-
-    fun embed(source: Bitmap): FloatArray? {
-        clip?.let { return it.embed(source) }
-        val active = interpreter?.interpreter ?: return null
-        val scaled = squareBitmap(source, 224)
-        try {
-            val pixels = IntArray(224 * 224)
-            scaled.getPixels(pixels, 0, 224, 0, 0, 224, 224)
-            val input = ByteBuffer.allocateDirect(224 * 224 * 3 * 4)
-                .order(ByteOrder.nativeOrder())
-            for (pixel in pixels) {
-                input.putFloat(((pixel shr 16) and 0xFF) / 255f)
-                input.putFloat(((pixel shr 8) and 0xFF) / 255f)
-                input.putFloat((pixel and 0xFF) / 255f)
-            }
-            input.rewind()
-            val output = Array(1) { FloatArray(1024) }
-            active.run(input, output)
-            val embedding = output[0]
-            var norm = 0f
-            for (value in embedding) norm += value * value
-            norm = sqrt(norm)
-            if (norm <= 0f || norm.isNaN()) return null
-            for (i in embedding.indices) embedding[i] /= norm
-            return embedding
-        } finally {
-            if (scaled != source) scaled.recycle()
+    private fun analyze(source: Bitmap): Pair<QwenVerdict, FloatArray>? {
+        val id = System.identityHashCode(source)
+        val verdict = cachedVerdict
+        val embedding = cachedEmbedding
+        if (id == cachedBitmapId && verdict != null && embedding != null) {
+            return verdict to embedding
         }
+        val result = runCatching { qwen.analyze(source) }.getOrNull() ?: return null
+        cachedBitmapId = id
+        cachedVerdict = result.first
+        cachedEmbedding = result.second
+        return result
     }
+
+    fun verdict(source: Bitmap): QwenVerdict? = analyze(source)?.first
+
+    fun aesthetic(source: Bitmap): Float = analyze(source)?.first?.aesthetic ?: 0f
+
+    fun ocrText(source: Bitmap): String {
+        val verdict = analyze(source)?.first ?: return ""
+        return listOf(verdict.text, verdict.keywords)
+            .filter { it.isNotBlank() }.joinToString(" ")
+    }
+
+    fun faceEmbedding(source: Bitmap, face: DetectedFace): FloatArray? =
+        runCatching { qwen.faceEmbedding(source, face) }.getOrNull()
+
+    fun extractText(source: Bitmap): String =
+        runCatching { qwen.extractText(source) }.getOrDefault("")
+
+    fun clipScoresForBitmap(source: Bitmap): Map<String, Float>? =
+        analyze(source)?.first?.scores()
+
+    fun embed(source: Bitmap): FloatArray? = analyze(source)?.second
 
     fun close() {
-        interpreter?.close()
-        clip?.close()
+        qwen.close()
     }
 }
 
-class NimaAesthetic(context: Context) {
-    private val model = tfliteInterpreter(context, "nima_aesthetic.tflite")
-    private val interpreter: Interpreter get() = model.interpreter
-
-    fun score(source: Bitmap): Float {
-        val scaled = squareBitmap(source, 224)
-        try {
-            val pixels = IntArray(224 * 224)
-            scaled.getPixels(pixels, 0, 224, 0, 0, 224, 224)
-            val input = ByteBuffer.allocateDirect(224 * 224 * 3 * 4)
-                .order(ByteOrder.nativeOrder())
-            for (pixel in pixels) {
-                input.putFloat(((pixel shr 16) and 0xFF) / 127.5f - 1f)
-                input.putFloat(((pixel shr 8) and 0xFF) / 127.5f - 1f)
-                input.putFloat((pixel and 0xFF) / 127.5f - 1f)
-            }
-            input.rewind()
-            val output = Array(1) { FloatArray(10) }
-            interpreter.run(input, output)
-            var score = 0f
-            var total = 0f
-            for (i in 0 until 10) {
-                score += (i + 1) * output[0][i]
-                total += output[0][i]
-            }
-            return if (total > 0f) (score / total).coerceIn(1f, 10f) else 0f
-        } finally {
-            if (scaled != source) scaled.recycle()
-        }
-    }
-
-    fun close() {
-        model.close()
-    }
+class NimaAesthetic(private val embedder: PhotoEmbedder) {
+    fun score(source: Bitmap): Float = embedder.aesthetic(source)
 }
 
 fun reduceEmbedding(embedding: FloatArray): FloatArray {

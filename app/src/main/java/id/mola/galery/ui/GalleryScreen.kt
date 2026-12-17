@@ -147,6 +147,7 @@ import coil3.compose.AsyncImage
 import java.io.File
 import id.mola.galery.data.AiEraserModel
 import id.mola.galery.data.FeatureModel
+import id.mola.galery.data.IndexingModel
 import id.mola.galery.data.ComputeBackend
 import id.mola.galery.data.ModelTier
 import id.mola.galery.data.OptionalModelPack
@@ -3553,8 +3554,8 @@ fun CollectionsOverlay(
             profileMessage = when {
                 result == null -> "That image could not be used as your profile photo."
                 result -> "Indexing will match this face as $profileName in People and Memories."
-                !FeatureModel.isDownloaded(context) ->
-                    "Profile photo saved. Download Mola Galery Feature so indexing can match this face."
+                !IndexingModel.isDownloaded(context) ->
+                    "Profile photo saved. Download Mola Indexing Feature so indexing can match this face."
                 else -> "Profile photo saved, but no clear face was detected for matching."
             }
         }
@@ -4163,6 +4164,12 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)
                 ) {
                     OptionalModelRow(
+                        pack = IndexingModel,
+                        name = "Mola Indexing Feature",
+                        onConfirm = { resetConfirm = it }
+                    )
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    OptionalModelRow(
                         pack = FeatureModel,
                         name = "Mola Galery Feature",
                         onConfirm = { resetConfirm = it }
@@ -4566,6 +4573,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                 }
             }
         }
+        if (pack.showCompute) {
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth()
@@ -4599,6 +4607,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                     )
                 }
             }
+        }
         }
         if (modelState.downloading || (modelState.progress > 0f && modelState.tier == tier)) {
             Spacer(modifier = Modifier.height(12.dp))
