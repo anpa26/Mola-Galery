@@ -5,17 +5,24 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Base64
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 import android.location.Geocoder
 import android.media.ExifInterface
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import java.util.Locale
 import android.os.Build
@@ -743,31 +750,394 @@ private suspend fun ocrOnly(
     }
 }
 
-private fun isDamagedMedia(context: Context, item: MediaItem): Boolean {
-    if (item.sizeBytes <= 0L) return true
-    if (item.video) {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(context, item.uri)
-            val duration = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_DURATION
-            )?.toLongOrNull() ?: 0L
-            val width = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
-            )?.toIntOrNull() ?: 0
-            val height = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
-            )?.toIntOrNull() ?: 0
-            duration <= 0L || width <= 0 || height <= 0
-        } catch (error: Exception) {
-            true
-        } finally {
-            runCatching { retriever.release() }
+private fun readAt(channel: FileChannel, position: Long, count: Int): ByteArray? {
+    if (position < 0L || count <= 0) return null
+    val buffer = ByteBuffer.allocate(count)
+    var offset = position
+    while (buffer.hasRemaining()) {
+        val read = channel.read(buffer, offset)
+        if (read < 0) break
+        offset += read
+    }
+    if (buffer.position() == 0) return null
+    return buffer.array().copyOf(buffer.position())
+}
+
+private fun u32Be(bytes: ByteArray, offset: Int): Long =
+    ((bytes[offset].toLong() and 0xFF) shl 24) or
+        ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
+        ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
+        (bytes[offset + 3].toLong() and 0xFF)
+
+private fun u32Le(bytes: ByteArray, offset: Int): Long =
+    (bytes[offset].toLong() and 0xFF) or
+        ((bytes[offset + 1].toLong() and 0xFF) shl 8) or
+        ((bytes[offset + 2].toLong() and 0xFF) shl 16) or
+        ((bytes[offset + 3].toLong() and 0xFF) shl 24)
+
+private fun ascii(bytes: ByteArray, offset: Int, count: Int): String =
+    String(bytes, offset, count, Charsets.US_ASCII)
+
+private fun jpegStructureOk(channel: FileChannel, length: Long, stream: FileInputStream): Boolean {
+    if (length >= 131072L) {
+        val tailSize = 65536
+        val tail = readAt(channel, length - tailSize, tailSize) ?: return false
+        for (i in 0 until tail.size - 1) {
+            if (tail[i] == 0xFF.toByte() && tail[i + 1] == 0xD9.toByte()) return true
         }
     }
-    val bitmap = decodeSmallBitmap(context, item) ?: return true
-    bitmap.recycle()
+    channel.position(0L)
+    val input = BufferedInputStream(stream, 65536)
+    fun readU16(): Int {
+        val high = input.read()
+        val low = input.read()
+        if (high < 0 || low < 0) return -1
+        return (high shl 8) or low
+    }
+    fun skipFully(count: Long): Boolean {
+        var remaining = count
+        while (remaining > 0L) {
+            val skipped = input.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                if (input.read() < 0) return false
+                remaining--
+            }
+        }
+        return true
+    }
+    if (input.read() != 0xFF || input.read() != 0xD8) return false
+    var pendingMarker = -1
+    while (true) {
+        val marker: Int
+        if (pendingMarker >= 0) {
+            marker = pendingMarker
+            pendingMarker = -1
+        } else {
+            var byte = input.read()
+            if (byte != 0xFF) return false
+            do {
+                byte = input.read()
+                if (byte < 0) return false
+            } while (byte == 0xFF)
+            marker = byte
+        }
+        when {
+            marker == 0xD9 -> return true
+            marker == 0x01 || marker in 0xD0..0xD8 -> continue
+            marker == 0x00 -> return false
+            else -> {
+                val segmentLength = readU16()
+                if (segmentLength < 2) return false
+                if (!skipFully((segmentLength - 2).toLong())) return false
+                if (marker == 0xDA) {
+                    var foundMarker = -1
+                    while (foundMarker < 0) {
+                        val byte = input.read()
+                        if (byte < 0) return false
+                        if (byte != 0xFF) continue
+                        var next = input.read()
+                        if (next < 0) return false
+                        while (next == 0xFF) {
+                            next = input.read()
+                            if (next < 0) return false
+                        }
+                        if (next == 0x00 || next in 0xD0..0xD7) continue
+                        foundMarker = next
+                    }
+                    if (foundMarker == 0xD9) return true
+                    pendingMarker = foundMarker
+                }
+            }
+        }
+    }
+}
+
+private fun pngStructureOk(channel: FileChannel, length: Long): Boolean {
+    var position = 8L
+    var sawData = false
+    while (position + 8L <= length) {
+        val header = readAt(channel, position, 8) ?: return false
+        if (header.size < 8) return false
+        val chunkLength = u32Be(header, 0)
+        val type = ascii(header, 4, 4)
+        if (position == 8L && type != "IHDR") return false
+        if (position + 12L + chunkLength > length) return false
+        if (type == "IDAT") sawData = true
+        if (type == "IEND") return sawData && chunkLength == 0L
+        position += 12L + chunkLength
+    }
     return false
+}
+
+private fun webpStructureOk(channel: FileChannel, length: Long, header: ByteArray): Boolean {
+    val riffEnd = u32Le(header, 4) + 8L
+    if (riffEnd > length || riffEnd < 20L) return false
+    var position = 12L
+    var sawImage = false
+    while (position + 8L <= riffEnd) {
+        val chunkHeader = readAt(channel, position, 8) ?: return false
+        if (chunkHeader.size < 8) return false
+        val chunkLength = u32Le(chunkHeader, 4)
+        val type = ascii(chunkHeader, 0, 4)
+        if (position + 8L + chunkLength > riffEnd) return false
+        if (type == "VP8 " || type == "VP8L" || type == "VP8X" || type == "ANMF") {
+            sawImage = true
+        }
+        position += 8L + chunkLength + (chunkLength % 2L)
+    }
+    return sawImage
+}
+
+private fun bmpStructureOk(channel: FileChannel, length: Long, header: ByteArray): Boolean {
+    if (header.size < 18) return false
+    val declaredSize = u32Le(header, 2)
+    if (declaredSize > 0L && declaredSize > length) return false
+    val dataOffset = u32Le(header, 10)
+    if (dataOffset >= length) return false
+    val dibSize = u32Le(header, 14)
+    if (dibSize >= 40L && header.size >= 38) {
+        val imageSize = u32Le(header, 34)
+        if (imageSize > 0L && dataOffset + imageSize > length) return false
+    }
+    return true
+}
+
+private fun isobmffStructureOk(channel: FileChannel, length: Long): Boolean {
+    var position = 0L
+    var sawData = false
+    while (position + 8L <= length) {
+        val header = readAt(channel, position, 8) ?: return false
+        if (header.size < 8) return false
+        val size32 = u32Be(header, 0)
+        val type = ascii(header, 4, 4)
+        var headerSize = 8L
+        var boxSize = size32
+        if (size32 == 1L) {
+            val large = readAt(channel, position + 8L, 8) ?: return false
+            if (large.size < 8) return false
+            boxSize = (u32Be(large, 0) shl 32) or u32Be(large, 4)
+            headerSize = 16L
+        } else if (size32 == 0L) {
+            boxSize = length - position
+        }
+        if (boxSize < headerSize || position + boxSize > length) return false
+        if (type == "mdat" || type == "meta" || type == "moov") sawData = true
+        position += boxSize
+    }
+    return sawData && position >= length - 7L
+}
+
+private fun mediaStructure(context: Context, item: MediaItem): Pair<String, Boolean?> {
+    val descriptor = runCatching {
+        context.contentResolver.openFileDescriptor(item.uri, "r")
+    }.getOrNull() ?: return "unknown" to null
+    try {
+        val stream = FileInputStream(descriptor.fileDescriptor)
+        val channel = stream.channel
+        val length = channel.size()
+        if (length <= 0L) return "unknown" to false
+        val header = readAt(channel, 0L, min(64L, length).toInt())
+            ?: return "unknown" to null
+        return when {
+            header.size >= 2 && header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() ->
+                "jpeg" to jpegStructureOk(channel, length, stream)
+            header.size >= 8 && header[0] == 0x89.toByte() &&
+                ascii(header, 1, 3) == "PNG" ->
+                "png" to pngStructureOk(channel, length)
+            header.size >= 12 && ascii(header, 0, 4) == "RIFF" &&
+                ascii(header, 8, 4) == "WEBP" ->
+                "webp" to webpStructureOk(channel, length, header)
+            header.size >= 6 && ascii(header, 0, 4) == "GIF8" -> {
+                val tail = readAt(channel, max(0L, length - 8L), min(8L, length).toInt())
+                "gif" to (tail?.any { it == 0x3B.toByte() } == true)
+            }
+            header.size >= 2 && ascii(header, 0, 2) == "BM" ->
+                "bmp" to bmpStructureOk(channel, length, header)
+            header.size >= 8 && (ascii(header, 4, 4) == "ftyp" ||
+                ascii(header, 4, 4) == "styp") ->
+                "isobmff" to isobmffStructureOk(channel, length)
+            else -> "unknown" to null
+        }
+    } catch (error: Exception) {
+        return "unknown" to null
+    } finally {
+        runCatching { descriptor.close() }
+    }
+}
+
+private fun photoDecodeOk(context: Context, item: MediaItem, format: String): Boolean {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching {
+        context.contentResolver.openInputStream(item.uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+    }
+    val width = if (bounds.outWidth > 0) bounds.outWidth else item.widthPx
+    val height = if (bounds.outHeight > 0) bounds.outHeight else item.heightPx
+    if (width <= 0 || height <= 0) return false
+    val decoder = runCatching {
+        context.contentResolver.openInputStream(item.uri)?.use { stream ->
+            @Suppress("DEPRECATION")
+            BitmapRegionDecoder.newInstance(stream, false)
+        }
+    }.getOrNull()
+    if (decoder == null) {
+        val bitmap = decodeSmallBitmap(context, item) ?: return false
+        bitmap.recycle()
+        return true
+    }
+    try {
+        val stripHeight = max(16, min(height, max(height / 8, 64)))
+        var sample = 1
+        while (max(width, stripHeight) / (sample * 2) >= 512) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val tops = listOf(0, (height - stripHeight) / 2, height - stripHeight).distinct()
+        for (top in tops) {
+            val bitmap = runCatching {
+                decoder.decodeRegion(Rect(0, top, width, top + stripHeight), options)
+            }.getOrNull()
+            val stripOk = bitmap != null && bitmap.width > 0 && bitmap.height > 0
+            bitmap?.recycle()
+            if (!stripOk) {
+                if (format == "jpeg" || format == "png" || format == "webp") return false
+                val fallback = decodeSmallBitmap(context, item) ?: return false
+                fallback.recycle()
+                return true
+            }
+        }
+        return true
+    } finally {
+        runCatching { decoder.recycle() }
+    }
+}
+
+private fun isDamagedVideo(context: Context, item: MediaItem): Boolean {
+    val retriever = MediaMetadataRetriever()
+    var durationMs = item.durationMs
+    val frameResults = mutableListOf<Boolean>()
+    try {
+        retriever.setDataSource(context, item.uri)
+        val metadataDuration = retriever.extractMetadata(
+            MediaMetadataRetriever.METADATA_KEY_DURATION
+        )?.toLongOrNull() ?: 0L
+        if (metadataDuration > 0L) durationMs = metadataDuration
+        val width = retriever.extractMetadata(
+            MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+        )?.toIntOrNull() ?: 0
+        val height = retriever.extractMetadata(
+            MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+        )?.toIntOrNull() ?: 0
+        if (durationMs <= 0L || width <= 0 || height <= 0) return true
+        val durationUs = durationMs * 1000L
+        val frameTimes = when {
+            durationUs < 1000000L -> listOf(0L)
+            durationUs < 3000000L -> listOf(0L, durationUs * 95L / 100L)
+            else -> listOf(0L, durationUs / 2L, durationUs * 95L / 100L)
+        }
+        for ((index, timeUs) in frameTimes.withIndex()) {
+            val option = if (index == frameTimes.lastIndex && frameTimes.size > 1) {
+                MediaMetadataRetriever.OPTION_CLOSEST
+            } else {
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            }
+            val frame = runCatching {
+                retriever.getScaledFrameAtTime(timeUs, option, 160, 160)
+            }.getOrNull()
+            frameResults += frame != null && frame.width > 0 && frame.height > 0
+            frame?.recycle()
+        }
+    } catch (error: Exception) {
+        return true
+    } finally {
+        runCatching { retriever.release() }
+    }
+    if (frameResults.any { it } && frameResults.any { !it }) return true
+
+    val extractor = MediaExtractor()
+    var setupFailed = false
+    var sampleFailed = false
+    try {
+        extractor.setDataSource(context, item.uri, null)
+        var track = -1
+        var trackDurationUs = 0L
+        for (index in 0 until extractor.trackCount) {
+            val format = extractor.getTrackFormat(index)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("video/")) {
+                track = index
+                if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    trackDurationUs = format.getLong(MediaFormat.KEY_DURATION)
+                }
+                break
+            }
+        }
+        if (track < 0) {
+            setupFailed = true
+        } else {
+            extractor.selectTrack(track)
+            val durationUs = if (trackDurationUs > 0L) {
+                trackDurationUs
+            } else {
+                durationMs * 1000L
+            }
+            val sampleTimes = when {
+                durationUs < 1000000L -> listOf(0L)
+                durationUs < 3000000L -> listOf(0L, durationUs * 95L / 100L)
+                else -> listOf(0L, durationUs / 2L, durationUs * 95L / 100L)
+            }
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            for (timeUs in sampleTimes) {
+                extractor.seekTo(timeUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                if (extractor.sampleTrackIndex != track) {
+                    sampleFailed = true
+                    break
+                }
+                val sampleSize = extractor.sampleSize
+                if (sampleSize <= 0L) {
+                    sampleFailed = true
+                    break
+                }
+                buffer.clear()
+                val read = extractor.readSampleData(buffer, 0)
+                val expected = min(sampleSize, buffer.capacity().toLong())
+                if (read.toLong() < expected) {
+                    sampleFailed = true
+                    break
+                }
+            }
+        }
+    } catch (error: Exception) {
+        if (frameResults.isNotEmpty() && frameResults.all { it }) {
+            setupFailed = true
+        } else {
+            sampleFailed = true
+        }
+    } finally {
+        runCatching { extractor.release() }
+    }
+    val framesAllOk = frameResults.isNotEmpty() && frameResults.all { it }
+    val framesAllFailed = frameResults.isNotEmpty() && frameResults.none { it }
+    if (sampleFailed && !framesAllOk) return true
+    if (setupFailed && framesAllFailed) return true
+    return false
+}
+
+private fun isDamagedMedia(context: Context, item: MediaItem): Boolean {
+    if (item.sizeBytes <= 0L) return true
+    val structure = mediaStructure(context, item)
+    if (item.video) {
+        if (structure.first == "isobmff" && structure.second == false) return true
+        return isDamagedVideo(context, item)
+    }
+    if (structure.second == false) return true
+    return !photoDecodeOk(context, item, structure.first)
 }
 
 fun readMediaLocation(context: Context, item: MediaItem): Pair<Double, Double>? {
@@ -872,7 +1242,7 @@ private suspend fun scanMediaInsightsLocked(
         val ocrCached = key in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
         val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned
-        val damagedCached = key in damagedScanned
+        val damagedCached = ("v2:" + key) in damagedScanned
         if (!faceCached || !locationCached || petMismatch || !analysisCached ||
             !ocrCached || !placeCached || !damagedCached
         ) {
@@ -885,7 +1255,7 @@ private suspend fun scanMediaInsightsLocked(
     }
     for (item in videos) {
         val key = scanKey(item)
-        if (key !in damagedScanned) {
+        if (("v2:" + key) !in damagedScanned) {
             pending += Pending(
                 item, key, face = false, location = false,
                 analysis = false, ocr = false, place = false, damaged = true
@@ -1062,11 +1432,11 @@ private suspend fun scanMediaInsightsLocked(
         if (work.damaged) {
             val isDamaged = when {
                 item.sizeBytes <= 0L -> true
-                visionDecodeFailed != null -> visionDecodeFailed == true
+                visionDecodeFailed == true -> true
                 else -> isDamagedMedia(context, item)
             }
             if (isDamaged) damaged.add(uri) else damaged.remove(uri)
-            damagedScanned.add(work.key)
+            damagedScanned.add("v2:" + work.key)
         }
         dirty = true
         changedSincePublish++
