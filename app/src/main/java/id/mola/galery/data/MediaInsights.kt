@@ -53,7 +53,9 @@ import kotlinx.coroutines.flow.asStateFlow
 data class PersonGroup(
     val id: Int,
     val uris: Set<String>,
-    val coverUri: String?
+    val coverUri: String?,
+    val name: String? = null,
+    val profile: Boolean = false
 )
 
 data class MediaInsights(
@@ -108,7 +110,7 @@ fun loadCachedInsights(context: Context, includeSearchIndex: Boolean = true): Me
         peopleUris = prefs.getStringSet("people", emptySet()).orEmpty().toSet(),
         petUris = prefs.getStringSet("pets", emptySet()).orEmpty().toSet(),
         locations = locations,
-        personGroups = clusterPeople(loadFaceEmbeddings(context)),
+        personGroups = personGroupsFor(context, loadFaceEmbeddings(context)),
         analysis = analysis,
         photoEmbeddings = photoEmbeddings,
         duplicateGroups = loadDuplicateGroups(context),
@@ -246,6 +248,68 @@ private fun saveFaceEmbeddings(context: Context, embeddings: Map<String, List<Fl
     }
 }
 
+fun profileImageFile(context: Context): File = File(context.filesDir, "profile_image.jpg")
+
+private fun profileFaceFile(context: Context): File = File(context.filesDir, "profile_face.txt")
+
+fun customProfileName(context: Context): String? =
+    context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getString("profile_name", null)
+        ?.trim()
+        ?.takeIf { it.isNotBlank() && !it.equals("Mola Galery", true) }
+
+fun loadProfileFaceEmbedding(context: Context): FloatArray? {
+    val file = profileFaceFile(context)
+    if (!file.exists()) return null
+    val bytes = runCatching {
+        Base64.decode(file.readText().trim(), Base64.NO_WRAP)
+    }.getOrNull() ?: return null
+    if (bytes.size != 128 * 4) return null
+    val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    return FloatArray(128) { buffer.getFloat(it * 4) }
+}
+
+fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
+    val file = profileFaceFile(context)
+    if (embedding == null || embedding.size != 128) {
+        runCatching { file.delete() }
+        return
+    }
+    runCatching {
+        val buffer = ByteBuffer.allocate(128 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (value in embedding) buffer.putFloat(value)
+        file.writeText(Base64.encodeToString(buffer.array(), Base64.NO_WRAP))
+    }
+}
+
+fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? {
+    if (!FeatureModel.isDownloaded(context)) return null
+    val yuNet = runCatching { YuNetFaceDetector(context) }.getOrNull() ?: return null
+    val sFace = runCatching { SFaceEmbedder(context) }.getOrNull()
+    if (sFace == null) {
+        yuNet.close()
+        return null
+    }
+    try {
+        val face = yuNet.detect(bitmap, 0.45f)
+            .maxByOrNull { it.score + (it.box.width() * it.box.height()) / (bitmap.width * bitmap.height).coerceAtLeast(1) }
+            ?: return null
+        return sFace.embed(bitmap, face)
+    } finally {
+        yuNet.close()
+        sFace.close()
+    }
+}
+
+fun personGroupsFor(
+    context: Context,
+    embeddings: Map<String, List<FloatArray>>
+): List<PersonGroup> = clusterPeople(
+    embeddings,
+    loadProfileFaceEmbedding(context),
+    customProfileName(context)
+)
+
 private fun analysisFile(context: Context): File = File(context.filesDir, "photo_analysis.txt")
 private fun photoEmbeddingsFile(context: Context): File = File(context.filesDir, "photo_embeddings.txt")
 private fun duplicatesFile(context: Context): File = File(context.filesDir, "duplicate_groups.txt")
@@ -350,7 +414,11 @@ private fun saveDuplicateGroups(context: Context, groups: List<DuplicateGroup>) 
     }
 }
 
-fun clusterPeople(embeddings: Map<String, List<FloatArray>>): List<PersonGroup> {
+fun clusterPeople(
+    embeddings: Map<String, List<FloatArray>>,
+    profileEmbedding: FloatArray? = null,
+    profileName: String? = null
+): List<PersonGroup> {
     data class Cluster(
         var centroid: FloatArray,
         val uris: MutableSet<String>,
@@ -386,8 +454,23 @@ fun clusterPeople(embeddings: Map<String, List<FloatArray>>): List<PersonGroup> 
             if (!duplicate) unique += uri to normalizedEmbedding
         }
     }
+    val normalizedProfile = profileEmbedding
+        ?.takeIf { it.size == 128 && !profileName.isNullOrBlank() }
+        ?.let { normalized(it.copyOf()) }
+    val profileUris = if (normalizedProfile == null) {
+        emptySet()
+    } else {
+        unique.filter { dot(it.second, normalizedProfile) >= 0.34f }
+            .map { it.first }
+            .toSet()
+    }
+    val remaining = if (normalizedProfile == null) {
+        unique
+    } else {
+        unique.filter { dot(it.second, normalizedProfile) < 0.34f }
+    }
     val clusters = mutableListOf<Cluster>()
-    for ((uri, embedding) in unique) {
+    for ((uri, embedding) in remaining) {
         var best: Cluster? = null
         var bestScore = 0.34f
         for (cluster in clusters) {
@@ -441,7 +524,7 @@ fun clusterPeople(embeddings: Map<String, List<FloatArray>>): List<PersonGroup> 
     }
     if (clusters.size > 1) {
         for (cluster in clusters) cluster.uris.clear()
-        for ((uri, embedding) in unique) {
+        for ((uri, embedding) in remaining) {
             var best: Cluster? = null
             var bestScore = 0.30f
             for (cluster in clusters) {
@@ -455,11 +538,28 @@ fun clusterPeople(embeddings: Map<String, List<FloatArray>>): List<PersonGroup> 
         }
         clusters.removeAll { it.uris.isEmpty() }
     }
-    return clusters
+    val groups = clusters
         .sortedByDescending { it.uris.size }
         .mapIndexed { index, cluster ->
-            PersonGroup(index, cluster.uris.toSet(), cluster.uris.firstOrNull())
+            PersonGroup(
+                index + if (normalizedProfile == null) 0 else 1,
+                cluster.uris.toSet(),
+                cluster.uris.firstOrNull()
+            )
         }
+    return if (normalizedProfile == null) {
+        groups
+    } else {
+        listOf(
+            PersonGroup(
+                id = 0,
+                uris = profileUris,
+                coverUri = profileUris.firstOrNull(),
+                name = profileName,
+                profile = true
+            )
+        ) + groups
+    }
 }
 
 fun resetPeoplePetsData(context: Context) {
@@ -601,13 +701,13 @@ private val ANIMAL_LABEL_THRESHOLDS = mapOf(
     "penguin" to 0.58f, "duck" to 0.58f, "turtle" to 0.58f,
     "crocodile" to 0.58f, "gerbil" to 0.58f, "bull" to 0.60f,
     "waterfowl" to 0.60f, "seal" to 0.60f, "pomacentridae" to 0.60f,
-    "butterfly" to 0.62f, "insect" to 0.65f, "dragon" to 0.62f,
-    "dinosaur" to 0.62f
+    "butterfly" to 0.62f, "insect" to 0.65f
 )
 
-private val CHARACTER_LABELS = setOf(
+private val FICTION_LABELS = setOf(
     "comics", "fiction", "superhero", "supervillain", "superman",
-    "joker", "clown", "santa claus"
+    "cartoon", "animation", "anime", "illustration", "drawing",
+    "painting", "sketch"
 )
 
 private val PERSON_SUPPORT_LABELS = setOf(
@@ -852,15 +952,13 @@ private suspend fun detectVision(
         }
         val labelHint = (labels["person"] ?: 0f) >= 0.38f ||
             (labels["selfie"] ?: 0f) >= 0.38f ||
-            CHARACTER_LABELS.any { (labels[it] ?: 0f) >= 0.38f } ||
             PERSON_SUPPORT_LABELS.any { (labels[it] ?: 0f) >= 0.42f } ||
             ANIMAL_LABEL_THRESHOLDS.keys.any { (labels[it] ?: 0f) >= 0.38f }
         val objectHint = objects.any {
             (it.classId == 0 && it.score >= 0.32f) ||
                 (it.classId in 15..24 && it.score >= 0.28f)
         }
-        val illustrationHint = screenScore >= 0.30f && visualScores.second < 0.38f
-        val subjectHint = labelHint || objectHint || illustrationHint
+        val subjectHint = labelHint || objectHint
         val aspectRatio = bitmap.width.toFloat() / max(1, bitmap.height)
         if (petDetector != null && (!hasPersonObject() || !hasAnimalObject()) &&
             (subjectHint || aspectRatio !in 0.72f..1.38f)
@@ -887,12 +985,7 @@ private suspend fun detectVision(
             }
         }
 
-        val animeCandidate = if (faces.isEmpty()) {
-            runCatching { animeFaceCandidate(bitmap) }.getOrNull()
-        } else {
-            null
-        }
-        val faceHint = subjectHint || animeCandidate != null || hasPersonObject()
+        val faceHint = subjectHint || hasPersonObject()
         if (faces.isEmpty() && faceHint) {
             val enhanced = enhancedBitmap(bitmap)
             try {
@@ -1033,24 +1126,20 @@ private suspend fun detectVision(
             }
         }
 
-        val characterLabel = CHARACTER_LABELS.maxOfOrNull { labels[it] ?: 0f } ?: 0f
+        val fictionLabel = FICTION_LABELS.maxOfOrNull { labels[it] ?: 0f } ?: 0f
         val personSupport = PERSON_SUPPORT_LABELS.maxOfOrNull { labels[it] ?: 0f } ?: 0f
-        if (faces.isEmpty()) {
-            val animeFace = animeCandidate
-            if (animeFace != null && (
-                    characterLabel >= 0.42f || personSupport >= 0.42f ||
-                        (labels["person"] ?: 0f) >= 0.42f ||
-                        (labels["selfie"] ?: 0f) >= 0.42f ||
-                        animeFace.score >= 0.68f
-                    )
-            ) {
-                addFace(animeFace)
-            }
-        }
+        val toyLabel = max(labels["stuffed toy"] ?: 0f, labels["plush"] ?: 0f)
+        val statueLabel = labels["statue"] ?: 0f
+        val realPersonEvidence = max(labels["person"] ?: 0f, labels["selfie"] ?: 0f)
+        val illustrated = fictionLabel >= 0.62f ||
+            (fictionLabel >= 0.42f && screenScore >= 0.32f) ||
+            (fictionLabel >= 0.50f && realPersonEvidence < 0.72f)
+        val nonLiving = illustrated || toyLabel >= 0.72f || statueLabel >= 0.72f
+        val livingFaces = if (nonLiving) emptyList() else faces
 
         val embeddings = mutableListOf<FloatArray>()
-        if (sFace != null) {
-            for (face in faces.filter { it.landmarks != null && it.score >= 0.55f }.take(8)) {
+        if (sFace != null && !nonLiving) {
+            for (face in livingFaces.filter { it.landmarks != null && it.score >= 0.55f }.take(8)) {
                 if (face.box.width() < 36f || face.box.height() < 36f) continue
                 val embedding = runCatching { sFace.embed(bitmap, face) }.getOrNull()
                 if (embedding != null) embeddings += embedding
@@ -1062,24 +1151,18 @@ private suspend fun detectVision(
                 it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.008f &&
                 it.box.width() / max(1f, it.box.height()) in 0.16f..2.4f
         }.maxByOrNull { it.score }
-        val toyLabel = max(labels["stuffed toy"] ?: 0f, labels["plush"] ?: 0f)
-        val statueLabel = labels["statue"] ?: 0f
         val labelPerson = (labels["person"] ?: 0f) >= 0.62f ||
             (labels["selfie"] ?: 0f) >= 0.58f ||
-            ((labels["person"] ?: 0f) >= 0.48f && personSupport >= 0.48f) ||
-            (characterLabel >= 0.62f && personSupport >= 0.42f) ||
-            (characterLabel >= 0.72f && (labels["comics"] ?: 0f) >= 0.72f) ||
-            ((labels["comics"] ?: 0f) >= 0.58f &&
-                max(labels["person"] ?: 0f, personSupport) >= 0.42f)
-        val hasPerson = faces.isNotEmpty() ||
-            (personObject != null && toyLabel < 0.72f && statueLabel < 0.72f) ||
-            labelPerson
+            ((labels["person"] ?: 0f) >= 0.48f && personSupport >= 0.48f)
+        val hasPerson = !nonLiving && (livingFaces.isNotEmpty() ||
+            personObject != null ||
+            labelPerson)
 
-        var isPet = looksLikePet(item)
-        if (!isPet) {
+        var isPet = !nonLiving && looksLikePet(item)
+        if (!isPet && !nonLiving) {
             isPet = hasAnimalObject()
         }
-        if (!isPet) {
+        if (!isPet && !nonLiving) {
             val lowAnimals = objects.filter {
                 it.classId in 15..24 && it.score >= 0.28f &&
                     it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f
@@ -1111,20 +1194,18 @@ private suspend fun detectVision(
                 }
             }
         }
-        if (!isPet && toyLabel < 0.72f) {
+        if (!isPet && !nonLiving) {
             isPet = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
-                val confidence = labels[name] ?: 0f
-                confidence >= threshold ||
-                    (characterLabel >= 0.55f && confidence >= threshold - 0.10f)
+                (labels[name] ?: 0f) >= threshold
             }
         }
 
         var analysis: PhotoAnalysis? = null
         var photoEmbedding: FloatArray? = null
         if (wantAnalysis) {
-            val analysisFaces = if (faces.isNotEmpty()) {
-                faces
-            } else if (personObject != null) {
+            val analysisFaces = if (livingFaces.isNotEmpty()) {
+                livingFaces
+            } else if (!nonLiving && personObject != null) {
                 listOf(
                     DetectedFace(
                         RectF(
@@ -1652,7 +1733,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + featureModelReady + "|" + locationGranted + "|vision5"
+        "|" + featureModelReady + "|" + locationGranted + "|vision6"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -1705,14 +1786,14 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) {
         val key = scanKey(item)
         val faceCached = if (featureModelReady) {
-            ("v5:" + key) in faceScanned
+            ("v6:" + key) in faceScanned
         } else {
-            ("v5nomodel:" + key) in faceScanned
+            ("v6nomodel:" + key) in faceScanned
         }
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
-        if (featureModelReady && ("v5nomodel:" + key) in faceScanned) {
-            faceScanned.remove("v5nomodel:" + key); dirty = true
+        if (featureModelReady && ("v6nomodel:" + key) in faceScanned) {
+            faceScanned.remove("v6nomodel:" + key); dirty = true
         }
         if (locationCached && key !in locationScanned) { locationScanned.add(key); dirty = true }
         val petMismatch = looksLikePet(item) && item.uriString !in pets
@@ -1764,7 +1845,7 @@ private suspend fun scanMediaInsightsLocked(
         )
         val cachedResult = MediaInsights(
             people.toSet(), pets.toSet(), locations.toMap(), scanning = false,
-            personGroups = clusterPeople(loadFaceEmbeddings(context)),
+            personGroups = personGroupsFor(context, loadFaceEmbeddings(context)),
             analysis = photoAnalysis.toMap(),
             photoEmbeddings = photoEmbeddings.toMap(),
             duplicateGroups = duplicateGroups,
@@ -1790,7 +1871,7 @@ private suspend fun scanMediaInsightsLocked(
             locations = locations.toMap(),
             scanning = scanning,
             progress = progress,
-            personGroups = clusterPeople(embeddings),
+            personGroups = personGroupsFor(context, embeddings),
             analysis = photoAnalysis.toMap(),
             photoEmbeddings = photoEmbeddings.toMap(),
             duplicateGroups = duplicateGroups,
@@ -1864,7 +1945,7 @@ private suspend fun scanMediaInsightsLocked(
                     embeddings.remove(uri)
                 }
             }
-            faceScanned.add((if (featureModelReady) "v5:" else "v5nomodel:") + work.key)
+            faceScanned.add((if (featureModelReady) "v6:" else "v6nomodel:") + work.key)
             if (vision.analysis != null) {
                 photoAnalysis[uri] = vision.analysis
                 analysisFailed.remove(work.key)
@@ -2021,7 +2102,7 @@ private suspend fun scanMediaInsightsLocked(
     storeCompletedGate()
     val result = MediaInsights(
         people.toSet(), pets.toSet(), locations.toMap(),
-        scanning = false, progress = 1f, personGroups = clusterPeople(embeddings),
+        scanning = false, progress = 1f, personGroups = personGroupsFor(context, embeddings),
         analysis = photoAnalysis.toMap(),
         photoEmbeddings = photoEmbeddings.toMap(),
         duplicateGroups = duplicateGroups,

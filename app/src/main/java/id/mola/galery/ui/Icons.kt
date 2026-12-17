@@ -134,6 +134,36 @@ fun PersonIcon(color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun PencilIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = 1.8.dp.toPx()
+        val body = Path().apply {
+            moveTo(size.width * 0.16f, size.height * 0.84f)
+            lineTo(size.width * 0.22f, size.height * 0.62f)
+            lineTo(size.width * 0.68f, size.height * 0.16f)
+            lineTo(size.width * 0.84f, size.height * 0.32f)
+            lineTo(size.width * 0.38f, size.height * 0.78f)
+            close()
+        }
+        drawPath(body, color, style = Stroke(width = strokeWidth, join = StrokeJoin.Round))
+        drawLine(
+            color,
+            Offset(size.width * 0.60f, size.height * 0.24f),
+            Offset(size.width * 0.76f, size.height * 0.40f),
+            strokeWidth,
+            StrokeCap.Round
+        )
+        drawLine(
+            color,
+            Offset(size.width * 0.22f, size.height * 0.62f),
+            Offset(size.width * 0.38f, size.height * 0.78f),
+            strokeWidth,
+            StrokeCap.Round
+        )
+    }
+}
+
+@Composable
 fun TakenByMeIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val strokeWidth = 2.2.dp.toPx()

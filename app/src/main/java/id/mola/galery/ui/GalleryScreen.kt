@@ -179,6 +179,13 @@ import id.mola.galery.data.IndexingWorker
 import id.mola.galery.data.MediaInsightsState
 import id.mola.galery.data.resetPeoplePetsData
 import id.mola.galery.data.PersonGroup
+import id.mola.galery.data.profileImageFile
+import id.mola.galery.data.extractProfileFaceEmbedding
+import id.mola.galery.data.saveProfileFaceEmbedding
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import id.mola.galery.data.MediaInsights
 import id.mola.galery.data.rankFeatured
 import id.mola.galery.data.rankWallpaper
@@ -864,8 +871,18 @@ fun MolaScreen() {
         }
     }
     val memorySelection = remember(baseItems, favorites, insights, collectionsDataNeeded) {
-        if (!collectionsDataNeeded) "Memories" to emptyList()
-        else selectMemories(baseItems, favorites, insights.locations.keys)
+        if (!collectionsDataNeeded) {
+            "Memories" to emptyList()
+        } else {
+            val profileGroup = insights.personGroups.firstOrNull { it.profile }
+            selectMemories(
+                baseItems,
+                favorites,
+                insights.locations.keys,
+                profileGroup?.name,
+                profileGroup?.uris.orEmpty()
+            )
+        }
     }
     val memoryItems = memorySelection.second
     val memoryUris = remember(memoryItems) { memoryItems.map { it.uri }.toSet() }
@@ -1500,8 +1517,11 @@ fun MolaScreen() {
                         specialFilter == "recent_days" -> "Recent Days"
                         specialFilter == "wallpaper" -> "Wallpaper Suggestions"
                         specialFilter == "people" -> "People"
-                        specialFilter?.startsWith("person:") == true ->
-                            "Person " + ((specialFilter?.removePrefix("person:")?.toIntOrNull() ?: 0) + 1)
+                        specialFilter?.startsWith("person:") == true -> {
+                            val groupId = specialFilter?.removePrefix("person:")?.toIntOrNull()
+                            insights.personGroups.firstOrNull { it.id == groupId }?.name
+                                ?: "Person " + ((groupId ?: 0) + 1)
+                        }
                         specialFilter == "pets" -> "Pets"
                         specialFilter == "trips" -> "Trips"
                         specialFilter == "map" -> "Map"
@@ -2736,9 +2756,20 @@ fun SmallPill(name: String, onClick: () -> Unit = {}) {
 private fun selectMemories(
     items: List<MediaItem>,
     favorites: Set<Uri>,
-    locationUris: Set<String>
+    locationUris: Set<String>,
+    profileName: String? = null,
+    profileUris: Set<String> = emptySet()
 ): Pair<String, List<MediaItem>> {
     if (items.isEmpty()) return "Memories" to emptyList()
+    fun withProfile(label: String, selected: List<MediaItem>): Pair<String, List<MediaItem>> {
+        if (profileName.isNullOrBlank() || profileUris.isEmpty()) return label to selected
+        val sorted = selected.sortedByDescending { it.uriString in profileUris }
+        return if (sorted.any { it.uriString in profileUris }) {
+            "Memories with $profileName" to sorted
+        } else {
+            label to sorted
+        }
+    }
     val today = Calendar.getInstance()
     fun millisOf(item: MediaItem): Long =
         if (item.dateTakenMillis > 0) item.dateTakenMillis else item.timestampSeconds * 1000
@@ -2756,20 +2787,22 @@ private fun selectMemories(
             }
         }
     }
-    if (sameDay.isNotEmpty()) return "Today's Memories" to sameDay
-    if (sameMonth.isNotEmpty()) return "This Month in Previous Years" to sameMonth
+    if (sameDay.isNotEmpty()) return withProfile("Today's Memories", sameDay)
+    if (sameMonth.isNotEmpty()) return withProfile("This Month in Previous Years", sameMonth)
     val olderThanMonth = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
     val favoriteMemories = items.filter { it.uri in favorites && millisOf(it) < olderThanMonth }
-    if (favoriteMemories.isNotEmpty()) return "Favorite Memories" to favoriteMemories
+    if (favoriteMemories.isNotEmpty()) return withProfile("Favorite Memories", favoriteMemories)
     val placeMemories = items.filter {
         it.uri.toString() in locationUris && millisOf(it) < olderThanMonth
     }
-    if (placeMemories.isNotEmpty()) return "Places You've Been" to placeMemories
-    val highlights = items.filter { !it.video }
-        .sortedByDescending { it.widthPx.toLong() * it.heightPx }
+    if (placeMemories.isNotEmpty()) return withProfile("Places You've Been", placeMemories)
+    val profilePhotos = items.filter { !it.video && it.uriString in profileUris }
+    val highlights = (profilePhotos + items.filter { !it.video && it.uriString !in profileUris }
+        .sortedByDescending { it.widthPx.toLong() * it.heightPx })
+        .distinctBy { it.uriString }
         .take(24)
-    if (highlights.isNotEmpty()) return "Highlights from Your Library" to highlights
-    return "Memories" to items.take(24)
+    if (highlights.isNotEmpty()) return withProfile("Highlights from Your Library", highlights)
+    return withProfile("Memories", items.take(24))
 }
 
 @Composable
@@ -3242,10 +3275,17 @@ fun CollectionsScreen(
                                         personGroups.take(24).forEach { group ->
                                             val cover = peopleItems.firstOrNull { it.uriString == group.coverUri }
                                                 ?: peopleItems.firstOrNull { it.uriString in group.uris }
+                                            val coverUri = cover?.uri ?: if (group.profile) {
+                                                profileImageFile(context)
+                                                    .takeIf { it.exists() }
+                                                    ?.let { Uri.fromFile(it) }
+                                            } else {
+                                                null
+                                            }
                                             PinnedCard(
-                                                "Person ${group.id + 1} \u00b7 ${group.uris.size}",
+                                                "${group.name ?: "Person ${group.id + 1}"} \u00b7 ${group.uris.size}",
                                                 false,
-                                                cover?.uri,
+                                                coverUri,
                                                 false,
                                                 Modifier.width(110.dp)
                                             ) { onSpecialClick("person:" + group.id) }
@@ -3400,8 +3440,87 @@ fun CollectionsOverlay(
     onAboutClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    BackHandler(enabled = hiddenSettingsOpen || settingsSheetOpen || collectionsMenuOpen) {
-        if (hiddenSettingsOpen) onHiddenSettingsChange(false)
+    val profilePreferences = remember(context) {
+        context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+    }
+    var profileName by remember {
+        mutableStateOf(profilePreferences.getString("profile_name", null)?.takeIf { it.isNotBlank() } ?: "Mola Galery")
+    }
+    var editProfileNameOpen by remember { mutableStateOf(false) }
+    var profileNameDraft by remember { mutableStateOf(profileName) }
+    var profileNameError by remember { mutableStateOf<String?>(null) }
+    var profileMessage by remember { mutableStateOf<String?>(null) }
+    var profileImageVersion by remember { mutableStateOf(0) }
+    val profileScope = rememberCoroutineScope()
+    val profileImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        profileScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, bounds)
+                    }
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1024) {
+                        sample *= 2
+                    }
+                    val decoded = context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(
+                            it, null,
+                            BitmapFactory.Options().apply { inSampleSize = sample }
+                        )
+                    } ?: error("image")
+                    val orientation = runCatching {
+                        context.contentResolver.openInputStream(uri)?.use {
+                            ExifInterface(it).getAttributeInt(
+                                ExifInterface.TAG_ORIENTATION,
+                                ExifInterface.ORIENTATION_NORMAL
+                            )
+                        } ?: ExifInterface.ORIENTATION_NORMAL
+                    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                    val rotation = when (orientation) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                    val bitmap = if (rotation == 0f) {
+                        decoded
+                    } else {
+                        val matrix = Matrix().apply { postRotate(rotation) }
+                        Bitmap.createBitmap(
+                            decoded, 0, 0, decoded.width, decoded.height, matrix, true
+                        ).also { if (it != decoded) decoded.recycle() }
+                    }
+                    try {
+                        profileImageFile(context).outputStream().use { output ->
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, output)
+                        }
+                        val embedding = extractProfileFaceEmbedding(context, bitmap)
+                        saveProfileFaceEmbedding(context, embedding)
+                        MediaInsightsState.publish(loadCachedInsights(context))
+                        embedding != null
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }.getOrNull()
+            }
+            profileImageVersion++
+            profileMessage = when {
+                result == null -> "That image could not be used as your profile photo."
+                result -> "Indexing will match this face as $profileName in People and Memories."
+                !FeatureModel.isDownloaded(context) ->
+                    "Profile photo saved. Download Mola Galery Feature so indexing can match this face."
+                else -> "Profile photo saved, but no clear face was detected for matching."
+            }
+        }
+    }
+    BackHandler(enabled = editProfileNameOpen || hiddenSettingsOpen || settingsSheetOpen || collectionsMenuOpen) {
+        if (editProfileNameOpen) editProfileNameOpen = false
+        else if (hiddenSettingsOpen) onHiddenSettingsChange(false)
         else if (settingsSheetOpen) onSettingsSheetChange(false) else onCollectionsMenuChange(false)
     }
     Box(modifier = Modifier.fillMaxSize()) {
@@ -3522,14 +3641,97 @@ fun CollectionsOverlay(
                     Box(
                         modifier = Modifier
                             .size(96.dp)
-                            .clip(CircleShape)
-                            .background(AppTheme.text),
-                        contentAlignment = Alignment.Center
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                if (profileName.equals("Mola Galery", true)) {
+                                    profileNameDraft = ""
+                                    profileNameError = "Change your name first. The default name cannot be used."
+                                    editProfileNameOpen = true
+                                } else {
+                                    profileImageLauncher.launch(arrayOf("image/*"))
+                                }
+                            }
                     ) {
-                        PersonIcon(AppTheme.bg, Modifier.size(56.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(AppTheme.text),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val profileFile = remember(profileImageVersion) {
+                                profileImageFile(context).takeIf { it.exists() }
+                            }
+                            if (profileFile != null) {
+                                AsyncImage(
+                                    model = remember(profileFile, profileImageVersion) {
+                                        ImageRequest.Builder(context)
+                                            .data(profileFile)
+                                            .memoryCacheKey("profile-image-$profileImageVersion")
+                                            .diskCacheKey("profile-image-$profileImageVersion")
+                                            .size(384)
+                                            .crossfade(false)
+                                            .build()
+                                    },
+                                    contentDescription = profileName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                PersonIcon(AppTheme.bg, Modifier.size(56.dp))
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(AppTheme.card2)
+                                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PencilIcon(AppTheme.text, Modifier.size(14.dp))
+                        }
                     }
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text(text = "No Items", color = AppTheme.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = profileName,
+                            color = AppTheme.text,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    profileNameDraft =
+                                        if (profileName.equals("Mola Galery", true)) "" else profileName
+                                    profileNameError = null
+                                    editProfileNameOpen = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PencilIcon(AppTheme.text, Modifier.size(17.dp))
+                        }
+                    }
+                    if (profileMessage != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = profileMessage.orEmpty(),
+                            color = GrayColor,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        )
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -3593,6 +3795,86 @@ fun CollectionsOverlay(
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onAboutClick() }
                         .padding(horizontal = 22.dp, vertical = 12.dp)
                 )
+            }
+        }
+    }
+    if (editProfileNameOpen) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.5f))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { editProfileNameOpen = false }
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 360.dp)
+                    .fillMaxWidth()
+                    .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .padding(22.dp)
+            ) {
+                Text(text = "Edit Name", color = AppTheme.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Spacer(modifier = Modifier.height(14.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AppTheme.overlay.copy(alpha = 0.10f))
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (profileNameDraft.isEmpty()) {
+                        Text(text = "Your name", color = GrayColor, fontSize = 16.sp)
+                    }
+                    BasicTextField(
+                        value = profileNameDraft,
+                        onValueChange = {
+                            profileNameDraft = it.take(40)
+                            profileNameError = null
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(color = AppTheme.text, fontSize = 16.sp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (profileNameError != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = profileNameError.orEmpty(),
+                        color = Color(0xFFFF453A),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(modifier = Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    GlassPopupButton("Cancel", null, Modifier.weight(1f)) { editProfileNameOpen = false }
+                    GlassPopupButton("Save", Color(0xFF0055D4), Modifier.weight(1f)) {
+                        val cleanName = profileNameDraft.trim()
+                        if (cleanName.isBlank() || cleanName.equals("Mola Galery", true)) {
+                            profileNameError =
+                                "Change your name first. The default name cannot be used."
+                        } else {
+                            profileName = cleanName
+                            profilePreferences.edit().putString("profile_name", cleanName).apply()
+                            profileNameError = null
+                            editProfileNameOpen = false
+                            profileScope.launch {
+                                withContext(Dispatchers.IO) {
+                                    MediaInsightsState.publish(loadCachedInsights(context))
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
