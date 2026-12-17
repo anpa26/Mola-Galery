@@ -17,6 +17,20 @@ import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -161,7 +175,8 @@ fun MediaViewer(
     val currentItem = items[pagerState.currentPage]
     var currentHasGainmap by remember(currentItem.uri) { mutableStateOf(false) }
     var currentWideGamut by remember(currentItem.uri) { mutableStateOf(false) }
-    DisposableEffect(fullHdr, currentItem.uri, currentHasGainmap, currentWideGamut) {
+    var currentVideoHdr by remember(currentItem.uri) { mutableStateOf(false) }
+    DisposableEffect(fullHdr, currentItem.uri, currentHasGainmap, currentWideGamut, currentVideoHdr) {
         var activityContext: android.content.Context? = context
         while (activityContext is android.content.ContextWrapper &&
             activityContext !is android.app.Activity
@@ -169,9 +184,9 @@ fun MediaViewer(
             activityContext = activityContext.baseContext
         }
         val window = (activityContext as? android.app.Activity)?.window
-        val hdrActive = fullHdr && !currentItem.video && currentHasGainmap &&
-            Build.VERSION.SDK_INT >= 34
-        val brightnessActive = fullHdr && !currentItem.video
+        val hdrActive = fullHdr && ((!currentItem.video && currentHasGainmap &&
+            Build.VERSION.SDK_INT >= 34) || (currentItem.video && currentVideoHdr))
+        val brightnessActive = fullHdr && ((!currentItem.video && (currentHasGainmap || currentWideGamut)) || (currentItem.video && currentVideoHdr))
         if (window != null) {
             window.colorMode = when {
                 hdrActive -> android.content.pm.ActivityInfo.COLOR_MODE_HDR
@@ -385,7 +400,7 @@ fun MediaViewer(
             val item = items[page]
             key(item.uri) {
                 when {
-                    item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress && kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f, { videoView = it }) { if (videoView == it) videoView = null }
+                    item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress && kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f, { videoView = it }, { if (videoView == it) videoView = null }) { hdr -> if (item.uri == currentItem.uri) currentVideoHdr = hdr }
                     item.video -> AsyncImage(
                         model = item.uri,
                         contentDescription = item.name,
@@ -1340,41 +1355,101 @@ fun ZoomableImage(
     }
 }
 
-class VideoController(private val context: Context, private val uri: Uri) {
-    private enum class State { IDLE, PREPARING, PREPARED, ERROR, RELEASED }
-    private var player: MediaPlayer? = null
+data class VideoProbe(val hdr: Boolean, val dolbyVision: Boolean, val frameRate: Float, val width: Int, val height: Int)
+
+fun probeVideo(context: Context, uri: Uri): VideoProbe {
+    val extractor = MediaExtractor()
+    return try {
+        extractor.setDataSource(context, uri, null)
+        var probe = VideoProbe(false, false, 0f, 0, 0)
+        for (i in 0 until extractor.trackCount) {
+            val format = extractor.getTrackFormat(i)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+            if (!mime.startsWith("video/")) continue
+            val transfer = if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                runCatching { format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) }.getOrDefault(0)
+            } else 0
+            val dolbyVision = mime.contains("dolby-vision") || mime.contains("dvhe") || mime.contains("dvh1")
+            val hdr = dolbyVision || transfer == MediaFormat.COLOR_TRANSFER_ST2084 ||
+                transfer == MediaFormat.COLOR_TRANSFER_HLG
+            val fps = when {
+                format.containsKey(MediaFormat.KEY_FRAME_RATE) ->
+                    runCatching { format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() }
+                        .getOrElse { runCatching { format.getFloat(MediaFormat.KEY_FRAME_RATE) }.getOrDefault(0f) }
+                else -> 0f
+            }
+            var width = runCatching { format.getInteger(MediaFormat.KEY_WIDTH) }.getOrDefault(0)
+            var height = runCatching { format.getInteger(MediaFormat.KEY_HEIGHT) }.getOrDefault(0)
+            val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) {
+                runCatching { format.getInteger(MediaFormat.KEY_ROTATION) }.getOrDefault(0)
+            } else 0
+            if (rotation == 90 || rotation == 270) {
+                val swap = width
+                width = height
+                height = swap
+            }
+            probe = VideoProbe(hdr, dolbyVision, fps, width, height)
+            break
+        }
+        probe
+    } catch (e: Exception) {
+        VideoProbe(false, false, 0f, 0, 0)
+    } finally {
+        runCatching { extractor.release() }
+    }
+}
+
+class VideoController(private val context: Context, private val uri: Uri, val probe: VideoProbe) {
+    private var exo: ExoPlayer? = null
+    private var fallback: MediaPlayer? = null
+    private var triedFallback = false
     private var surface: Surface? = null
     private var surfaceTexture: SurfaceTexture? = null
     private var textureView: TextureView? = null
-    private var state = State.IDLE
+    private var surfaceView: SurfaceView? = null
     private var prepared = false
+    private var released = false
+    private var muted = false
+    private var looping = false
     var desiredPlaying: Boolean? = null
         private set
-    var onPrepared: ((MediaPlayer) -> Unit)? = null
+    var onPrepared: (() -> Unit)? = null
     var onRendering: (() -> Unit)? = null
-    val isPlaying: Boolean get() = runCatching { player?.isPlaying == true }.getOrDefault(false)
-    val currentPosition: Int get() = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
-    val duration: Int get() = runCatching { player?.duration ?: 0 }.getOrDefault(0)
+    val isPlaying: Boolean get() = runCatching { exo?.isPlaying == true || fallback?.isPlaying == true }.getOrDefault(false)
+    val currentPosition: Int get() = runCatching {
+        (exo?.currentPosition ?: fallback?.currentPosition?.toLong() ?: 0L).toInt()
+    }.getOrDefault(0)
+    val duration: Int get() = runCatching {
+        val exoDuration = exo?.duration ?: C.TIME_UNSET
+        if (exoDuration != C.TIME_UNSET && exoDuration > 0) exoDuration.toInt()
+        else fallback?.duration ?: 0
+    }.getOrDefault(0)
 
-    fun attach(view: TextureView) {
-        if (textureView == view) {
-            if (view.isAvailable && player == null) scheduleCreate(view)
-            return
+    private fun applyFrameRate(target: Surface?) {
+        if (target == null || probe.frameRate <= 0f) return
+        if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                target.setFrameRate(probe.frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            }
         }
+    }
+
+    fun attachTexture(view: TextureView) {
+        if (textureView == view) return
         textureView = view
-        if (state == State.RELEASED) state = State.IDLE
+        released = false
         view.isOpaque = false
         view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
                 if (textureView != view) return
-                updateSurface(texture)
-                scheduleCreate(view)
+                updateTextureSurface(texture)
+                view.post { if (textureView == view && !released) createPlayer() }
             }
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
                 applyTransform()
             }
             override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                releasePlayer()
+                releasePlayers()
                 surface?.release()
                 surface = null
                 surfaceTexture = null
@@ -1383,84 +1458,167 @@ class VideoController(private val context: Context, private val uri: Uri) {
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
         }
         if (view.isAvailable) {
-            view.surfaceTexture?.let { updateSurface(it) }
-            scheduleCreate(view)
+            view.surfaceTexture?.let { updateTextureSurface(it) }
+            view.post { if (textureView == view && !released) createPlayer() }
         }
     }
 
-    private fun updateSurface(texture: SurfaceTexture) {
+    fun attachSurface(view: SurfaceView) {
+        if (surfaceView == view) return
+        surfaceView = view
+        released = false
+        view.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (surfaceView != view) return
+                surface = holder.surface
+                applyFrameRate(surface)
+                view.post { if (surfaceView == view && !released) createPlayer() }
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                releasePlayers()
+                surface = null
+            }
+        })
+        if (view.holder.surface?.isValid == true) {
+            surface = view.holder.surface
+            applyFrameRate(surface)
+            view.post { if (surfaceView == view && !released) createPlayer() }
+        }
+    }
+
+    private fun updateTextureSurface(texture: SurfaceTexture) {
         if (surfaceTexture == texture && surface != null) return
         val old = surface
         surfaceTexture = texture
         surface = Surface(texture)
+        applyFrameRate(surface)
         if (old != null && old != surface) {
-            runCatching { player?.setSurface(surface) }
+            runCatching { exo?.setVideoSurface(surface) }
+            runCatching { fallback?.setSurface(surface) }
             old.release()
         }
     }
 
-    private fun scheduleCreate(view: TextureView) {
-        view.post {
-            if (textureView == view) createPlayer()
+    private fun createPlayer() {
+        if (exo != null || fallback != null || released) return
+        val currentSurface = surface ?: return
+        try {
+            val renderers = DefaultRenderersFactory(context)
+                .setEnableDecoderFallback(true)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            val trackSelector = DefaultTrackSelector(context)
+            trackSelector.parameters = trackSelector.buildUponParameters()
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowVideoMixedDecoderSupportAdaptiveness(true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .build()
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15000, 50000, 1000, 2000)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+            val player = ExoPlayer.Builder(context, renderers)
+                .setTrackSelector(trackSelector)
+                .setLoadControl(loadControl)
+                .build()
+            exo = player
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true
+            )
+            player.setWakeMode(C.WAKE_MODE_LOCAL)
+            player.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            if (textureView != null) player.setVideoTextureView(textureView)
+            else player.setVideoSurface(currentSurface)
+            player.volume = if (muted) 0f else 1f
+            player.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            player.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY && !prepared) {
+                        prepared = true
+                        applyTransform()
+                        onPrepared?.invoke()
+                        if (desiredPlaying == true) player.play()
+                    }
+                    if (playbackState == Player.STATE_ENDED && !looping) desiredPlaying = false
+                }
+                override fun onRenderedFirstFrame() {
+                    onRendering?.invoke()
+                }
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    applyTransform()
+                }
+                override fun onPlayerError(error: PlaybackException) {
+                    if (!triedFallback && !released) {
+                        triedFallback = true
+                        runCatching { player.release() }
+                        if (exo == player) exo = null
+                        prepared = false
+                        createFallback()
+                    }
+                }
+            })
+            player.setMediaItem(ExoMediaItem.fromUri(uri))
+            player.prepare()
+        } catch (e: Exception) {
+            runCatching { exo?.release() }
+            exo = null
+            if (!triedFallback) {
+                triedFallback = true
+                createFallback()
+            }
         }
     }
 
-    private fun createPlayer() {
-        if (player != null || state == State.PREPARING || state == State.PREPARED) return
+    private fun createFallback() {
+        if (fallback != null || released) return
         val currentSurface = surface ?: return
         val created = MediaPlayer()
-        player = created
-        state = State.PREPARING
-        prepared = false
+        fallback = created
         try {
             created.setSurface(currentSurface)
             created.setDataSource(context, uri)
+            created.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
+            created.isLooping = looping
             created.setOnPreparedListener {
-                if (player != it) return@setOnPreparedListener
-                state = State.PREPARED
+                if (fallback != it) return@setOnPreparedListener
                 prepared = true
                 applyTransform()
-                onPrepared?.invoke(it)
-                if (desiredPlaying == true) {
-                    runCatching { it.start() }
-                }
+                onPrepared?.invoke()
+                if (desiredPlaying == true) runCatching { it.start() }
             }
             created.setOnCompletionListener {
                 if (!it.isLooping) desiredPlaying = false
-            }
-            created.setOnErrorListener { mp, _, _ ->
-                if (player == mp) {
-                    state = State.ERROR
-                    prepared = false
-                    runCatching { mp.setSurface(null) }
-                    runCatching { mp.release() }
-                    player = null
-                    state = State.IDLE
-                    textureView?.let { view ->
-                        if (view.isAvailable) scheduleCreate(view)
-                    }
-                }
-                true
             }
             created.setOnInfoListener { _, what, _ ->
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) onRendering?.invoke()
                 false
             }
             created.setOnVideoSizeChangedListener { _, _, _ -> applyTransform() }
+            created.setOnErrorListener { _, _, _ -> true }
             created.prepareAsync()
         } catch (e: Exception) {
-            if (player == created) player = null
-            state = State.IDLE
-            prepared = false
+            if (fallback == created) fallback = null
             runCatching { created.release() }
         }
     }
 
     private fun applyTransform() {
         val view = textureView ?: return
-        val current = player ?: return
-        val videoWidth = runCatching { current.videoWidth }.getOrDefault(0)
-        val videoHeight = runCatching { current.videoHeight }.getOrDefault(0)
+        val videoSize = exo?.videoSize
+        var videoWidth = videoSize?.width ?: 0
+        var videoHeight = videoSize?.height ?: 0
+        if (videoWidth == 0 || videoHeight == 0) {
+            videoWidth = runCatching { fallback?.videoWidth ?: 0 }.getOrDefault(0)
+            videoHeight = runCatching { fallback?.videoHeight ?: 0 }.getOrDefault(0)
+        }
+        if (videoWidth == 0 || videoHeight == 0) {
+            videoWidth = probe.width
+            videoHeight = probe.height
+        }
         if (view.width == 0 || view.height == 0 || videoWidth == 0 || videoHeight == 0) return
         val viewAspect = view.width.toFloat() / view.height.toFloat()
         val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
@@ -1473,52 +1631,81 @@ class VideoController(private val context: Context, private val uri: Uri) {
         view.setTransform(matrix)
     }
 
+    fun setMuted(value: Boolean) {
+        muted = value
+        runCatching { exo?.volume = if (value) 0f else 1f }
+        runCatching { fallback?.setVolume(if (value) 0f else 1f, if (value) 0f else 1f) }
+    }
+
+    fun setLooping(value: Boolean) {
+        looping = value
+        runCatching { exo?.repeatMode = if (value) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF }
+        runCatching { fallback?.isLooping = value }
+    }
+
     fun start() {
         desiredPlaying = true
-        if (player == null) {
+        if (exo == null && fallback == null) {
             textureView?.let { view ->
                 if (view.isAvailable) {
-                    view.surfaceTexture?.let { updateSurface(it) }
-                    scheduleCreate(view)
+                    view.surfaceTexture?.let { updateTextureSurface(it) }
+                    view.post { if (!released) createPlayer() }
+                }
+            }
+            surfaceView?.let { view ->
+                if (view.holder.surface?.isValid == true) {
+                    surface = view.holder.surface
+                    view.post { if (!released) createPlayer() }
                 }
             }
         }
-        if (prepared && state == State.PREPARED) runCatching {
-            val current = player ?: return@runCatching
-            if (current.duration > 0 && current.currentPosition >= current.duration - 500) current.seekTo(0)
-            current.start()
+        runCatching {
+            val player = exo
+            if (player != null && prepared) {
+                if (player.duration != C.TIME_UNSET && player.duration > 0 &&
+                    player.currentPosition >= player.duration - 500
+                ) player.seekTo(0)
+                player.play()
+            }
+        }
+        runCatching {
+            val player = fallback
+            if (player != null && prepared) {
+                if (player.duration > 0 && player.currentPosition >= player.duration - 500) {
+                    player.seekTo(0)
+                }
+                player.start()
+            }
         }
     }
 
     fun pause() {
         desiredPlaying = false
-        if (prepared && state == State.PREPARED) runCatching {
-            val current = player ?: return@runCatching
-            if (current.isPlaying) current.pause()
-        }
+        runCatching { exo?.pause() }
+        runCatching { if (fallback?.isPlaying == true) fallback?.pause() }
     }
 
     fun pauseForScroll() {
-        if (prepared && state == State.PREPARED) runCatching {
-            val current = player ?: return@runCatching
-            if (current.isPlaying) current.pause()
-        }
+        runCatching { exo?.pause() }
+        runCatching { if (fallback?.isPlaying == true) fallback?.pause() }
     }
 
     fun toggle(): Boolean {
-        if (isPlaying || (state == State.PREPARING && desiredPlaying == true)) pause() else start()
+        if (isPlaying || desiredPlaying == true) pause() else start()
         return desiredPlaying == true
     }
 
     fun seekTo(positionMs: Int) {
-        if (prepared && state == State.PREPARED) runCatching { player?.seekTo(positionMs) }
+        runCatching { exo?.seekTo(positionMs.toLong()) }
+        if (prepared) runCatching { fallback?.seekTo(positionMs) }
     }
 
-    private fun releasePlayer() {
-        val current = player
-        player = null
+    private fun releasePlayers() {
         prepared = false
-        state = State.IDLE
+        runCatching { exo?.release() }
+        exo = null
+        val current = fallback
+        fallback = null
         if (current != null) {
             runCatching { current.setOnPreparedListener(null) }
             runCatching { current.setOnErrorListener(null) }
@@ -1530,33 +1717,36 @@ class VideoController(private val context: Context, private val uri: Uri) {
     }
 
     fun release() {
-        releasePlayer()
+        released = true
+        releasePlayers()
         desiredPlaying = null
-        state = State.RELEASED
-        surface?.release()
+        if (textureView != null) {
+            surface?.release()
+        }
         surface = null
         surfaceTexture = null
         textureView?.surfaceTextureListener = null
         textureView = null
+        surfaceView = null
     }
 }
 
 @Composable
-fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, scrolling: Boolean, onReady: (VideoController) -> Unit, onRelease: (VideoController) -> Unit) {
+fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, scrolling: Boolean, onReady: (VideoController) -> Unit, onRelease: (VideoController) -> Unit, onHdrChanged: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
-    var mediaPlayer by remember(item.uri) { mutableStateOf<MediaPlayer?>(null) }
-    val controller = remember(item.uri) { VideoController(context, item.uri) }
+    val probe = remember(item.uri) { probeVideo(context, item.uri) }
+    val controller = remember(item.uri) { VideoController(context, item.uri, probe) }
     var rendering by remember(item.uri) { mutableStateOf(false) }
     var resumeAfterScroll by remember(item.uri) { mutableStateOf(false) }
     val autoplayState = androidx.compose.runtime.rememberUpdatedState(autoplayMotion)
     val scrollingState = androidx.compose.runtime.rememberUpdatedState(scrolling)
     val mutedState = androidx.compose.runtime.rememberUpdatedState(muted)
     val loopState = androidx.compose.runtime.rememberUpdatedState(loopVideo)
-    LaunchedEffect(muted, mediaPlayer) {
-        mediaPlayer?.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
+    LaunchedEffect(muted, controller) {
+        controller.setMuted(muted)
     }
-    LaunchedEffect(loopVideo, mediaPlayer) {
-        mediaPlayer?.isLooping = loopVideo
+    LaunchedEffect(loopVideo, controller) {
+        controller.setLooping(loopVideo)
     }
     LaunchedEffect(scrolling, controller) {
         val current = controller
@@ -1571,38 +1761,58 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
         }
     }
     DisposableEffect(controller) {
+        onHdrChanged(probe.hdr)
         controller.onRendering = { rendering = true }
         controller.onPrepared = {
-            mediaPlayer = it
-            it.setVolume(if (mutedState.value) 0f else 1f, if (mutedState.value) 0f else 1f)
-            it.isLooping = loopState.value
+            controller.setMuted(mutedState.value)
+            controller.setLooping(loopState.value)
             if (controller.desiredPlaying == null) {
                 if (autoplayState.value) controller.start() else controller.seekTo(1)
-            } else if (controller.desiredPlaying == false && it.currentPosition == 0) {
+            } else if (controller.desiredPlaying == false && controller.currentPosition == 0) {
                 controller.seekTo(1)
             }
         }
         onReady(controller)
         onDispose {
+            onHdrChanged(false)
             controller.release()
             onRelease(controller)
         }
     }
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         AsyncImage(
             model = item.uri,
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
-        AndroidView(
-            factory = { viewContext ->
-                TextureView(viewContext).also { textureView ->
-                    controller.attach(textureView)
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        if (probe.hdr) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val ratio = if (probe.width > 0 && probe.height > 0) {
+                    probe.width.toFloat() / probe.height.toFloat()
+                } else 16f / 9f
+                val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else ratio
+                val surfaceWidth = if (ratio > boxRatio) maxWidth else maxHeight * ratio
+                val surfaceHeight = if (ratio > boxRatio) maxWidth / ratio else maxHeight
+                AndroidView(
+                    factory = { viewContext ->
+                        SurfaceView(viewContext).also { surfaceView ->
+                            controller.attachSurface(surfaceView)
+                        }
+                    },
+                    modifier = Modifier.size(surfaceWidth, surfaceHeight)
+                )
+            }
+        } else {
+            AndroidView(
+                factory = { viewContext ->
+                    TextureView(viewContext).also { textureView ->
+                        controller.attachTexture(textureView)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         if (!rendering) {
             AsyncImage(
                 model = item.uri,
