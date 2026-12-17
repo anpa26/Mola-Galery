@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import id.mola.galery.data.AiEnhance
+import id.mola.galery.data.VideoStabilize
 import id.mola.galery.model.MediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -474,7 +475,7 @@ fun PhotoEditor(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var draft by remember(item.uri) { mutableStateOf(initialState) }
-    var tab by remember(item.uri) { mutableIntStateOf(2) }
+    var tab by remember(item.uri) { mutableIntStateOf(if (item.video) 4 else 2) }
     var axis by remember(item.uri) { mutableIntStateOf(0) }
     var adjustTool by remember(item.uri) { mutableIntStateOf(0) }
     var moreOpen by remember { mutableStateOf(false) }
@@ -485,6 +486,8 @@ fun PhotoEditor(
     var enhanceMessage by remember { mutableStateOf<String?>(null) }
     var enhanceJob by remember { mutableStateOf<Job?>(null) }
     var enhancedBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var stabilizeStrength by remember { mutableStateOf(60f) }
+    var stabilizedFile by remember(item.uri) { mutableStateOf<java.io.File?>(null) }
     var showBefore by remember(item.uri) { mutableStateOf(false) }
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
     var future by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
@@ -539,16 +542,19 @@ fun PhotoEditor(
             Spacer(modifier = Modifier.weight(1f))
             EditorPill(
                 if (saving) "Saving..." else "Done",
-                dim = (!draft.hasEdits && enhancedBitmap == null) || saving || enhanceProgress != null
+                dim = (!draft.hasEdits && enhancedBitmap == null && stabilizedFile == null) || saving || enhanceProgress != null
             ) {
                 if (!saving && enhanceProgress == null) {
                     saving = true
                     val stateToSave = draft
                     val bitmapToSave = enhancedBitmap
+                    val videoToSave = stabilizedFile
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
                             runCatching {
-                                if (bitmapToSave != null) {
+                                if (videoToSave != null) {
+                                    VideoStabilize.saveToGallery(context, videoToSave)
+                                } else if (bitmapToSave != null) {
                                     AiEnhance.saveBitmap(context, bitmapToSave)
                                 } else {
                                     saveEditedCopy(context, item.uri, stateToSave)
@@ -556,11 +562,11 @@ fun PhotoEditor(
                             }.isSuccess
                         }
                         saving = false
-                        if (ok || bitmapToSave == null) {
+                        if (ok || (bitmapToSave == null && videoToSave == null)) {
                             onDone(stateToSave)
                         } else {
                             tab = 4
-                            enhanceMessage = "Could not save enhanced photo."
+                            enhanceMessage = if (videoToSave != null) "Could not save stabilized video." else "Could not save enhanced photo."
                         }
                     }
                 }
@@ -602,14 +608,29 @@ fun PhotoEditor(
         }
 
         if (item.video) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "The editor is for photos only. Videos cannot be edited in Mola yet.",
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 32.dp)
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = item.uri,
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
                 )
+                enhanceProgress?.let { progress ->
+                    LiquidFillLoading(progress, Modifier.fillMaxSize(), "Stabilizing")
+                }
+                if (stabilizedFile != null && enhanceProgress == null) {
+                    Box(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("Stabilized", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
             }
         } else {
             BoxWithConstraints(
@@ -983,7 +1004,89 @@ fun PhotoEditor(
                             }
                         }
                     }
-                    4 -> Column(
+                    4 -> if (item.video) Column(
+                        modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Stabilize", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.weight(1f))
+                            Box(
+                                modifier = Modifier.height(34.dp)
+                                    .liquidGlass(
+                                        RoundedCornerShape(50), tintAlpha = 0.55f, blurDp = 2f,
+                                        tintColor = if (enhanceProgress != null) Color(0xFF48484A) else Color(0xFF0A84FF)
+                                    )
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        if (enhanceProgress != null) {
+                                            enhanceJob?.cancel()
+                                        } else {
+                                            enhanceMessage = null
+                                            enhanceProgress = 0f
+                                            val progressFlow = MutableStateFlow(0f)
+                                            enhanceJob = scope.launch {
+                                                val watcher = launch {
+                                                    progressFlow.collect { enhanceProgress = it }
+                                                }
+                                                try {
+                                                    val result = withContext(Dispatchers.Default) {
+                                                        VideoStabilize.stabilize(
+                                                            context, item.uri, stabilizeStrength
+                                                        ) { value -> progressFlow.value = value }
+                                                    }
+                                                    stabilizedFile = result
+                                                    enhanceMessage = "Tap Done to save stabilized video."
+                                                } catch (error: CancellationException) {
+                                                    enhanceMessage = "Stabilize cancelled."
+                                                } catch (error: Throwable) {
+                                                    enhanceMessage = "Stabilize failed: ${error.message ?: "unknown error"}"
+                                                } finally {
+                                                    watcher.cancel()
+                                                    enhanceProgress = null
+                                                    enhanceJob = null
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 15.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    when {
+                                        enhanceProgress != null -> "Cancel"
+                                        stabilizedFile == null -> "Stabilize"
+                                        else -> "Again"
+                                    },
+                                    color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(22.dp).padding(top = 9.dp),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            Text(
+                                "Strength ${stabilizeStrength.roundToInt()}",
+                                color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
+                            )
+                        }
+                        Ruler(stabilizeStrength, {}, suffix = "", heightDp = 40) {
+                            if (enhanceProgress == null) stabilizeStrength = it.coerceIn(0f, 100f)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                enhanceMessage ?: "",
+                                color = Color(0xFFFF9F0A), fontSize = 12.sp, lineHeight = 14.sp,
+                                maxLines = 1, modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else Column(
                         modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1212,7 +1315,7 @@ fun PhotoEditor(
 }
 
 @Composable
-private fun LiquidFillLoading(progress: Float, modifier: Modifier = Modifier) {
+private fun LiquidFillLoading(progress: Float, modifier: Modifier = Modifier, label: String = "Enhancing") {
     val transition = rememberInfiniteTransition(label = "liquidFill")
     val phase by transition.animateFloat(
         initialValue = 0f,
@@ -1231,7 +1334,7 @@ private fun LiquidFillLoading(progress: Float, modifier: Modifier = Modifier) {
     Box(modifier = modifier) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val fillTop = size.height * (1f - animatedProgress)
-            val amplitude = 10.dp.toPx()
+            val amplitude = 6.dp.toPx()
             val wavelength = size.width * 0.55f
             val path = Path().apply {
                 moveTo(0f, size.height)
@@ -1249,8 +1352,8 @@ private fun LiquidFillLoading(progress: Float, modifier: Modifier = Modifier) {
                 path,
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF4CC3FF).copy(alpha = 0.55f),
-                        Color(0xFF0A84FF).copy(alpha = 0.72f)
+                        Color.White.copy(alpha = 0.16f),
+                        Color.White.copy(alpha = 0.34f)
                     ),
                     startY = fillTop,
                     endY = size.height
@@ -1266,21 +1369,9 @@ private fun LiquidFillLoading(progress: Float, modifier: Modifier = Modifier) {
             }
             drawPath(
                 wavePath,
-                color = Color.White.copy(alpha = 0.75f),
+                color = Color.White.copy(alpha = 0.9f),
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
             )
-            for (i in 0 until 14) {
-                val bubblePhase = (phase / (Math.PI * 2).toFloat() + i * 0.137f) % 1f
-                val bx = size.width * ((i * 0.173f + 0.06f) % 0.92f)
-                val by = size.height - bubblePhase * (size.height - fillTop).coerceAtLeast(0f)
-                if (by > fillTop + 8.dp.toPx()) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.35f),
-                        radius = (2f + (i % 4)).dp.toPx(),
-                        center = Offset(bx, by)
-                    )
-                }
-            }
         }
         Box(
             modifier = Modifier
@@ -1290,7 +1381,7 @@ private fun LiquidFillLoading(progress: Float, modifier: Modifier = Modifier) {
                 .padding(horizontal = 14.dp, vertical = 7.dp)
         ) {
             Text(
-                "Enhancing ${(progress * 100).roundToInt()}%",
+                "$label ${(progress * 100).roundToInt()}%",
                 color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
             )
         }
