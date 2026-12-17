@@ -36,7 +36,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 object VideoStabilize {
-    private const val ANALYSIS_WIDTH = 320
+    private const val ANALYSIS_LONG_SIDE = 480
     private const val MAX_FRAMES = 3600
     private const val ZOOM = 1.09f
 
@@ -75,7 +75,7 @@ object VideoStabilize {
                 MAX_FRAMES,
                 max(2, (durationMs / 1000.0 * fps).roundToInt())
             )
-            val corrections = analyze(retriever, frameCount, width, height, strength) { value ->
+            val corrections = analyze(context, retriever, frameCount, width, height, fps, strength) { value ->
                 onProgress(value * 0.45f)
             }
             val output = File(context.cacheDir, "stabilized_${System.currentTimeMillis()}.mp4")
@@ -90,60 +90,106 @@ object VideoStabilize {
     }
 
     private suspend fun analyze(
+        context: Context,
         retriever: MediaMetadataRetriever,
         frameCount: Int,
         width: Int,
         height: Int,
+        fps: Float,
         strength: Float,
         onProgress: (Float) -> Unit
     ): List<Pair<Float, Float>> {
-        val analysisHeight = max(64, (ANALYSIS_WIDTH.toFloat() * height / width).roundToInt())
-        var previous: IntArray? = null
-        val cumulativeX = FloatArray(frameCount)
-        val cumulativeY = FloatArray(frameCount)
+        val scale = ANALYSIS_LONG_SIDE.toFloat() / max(width, height)
+        val analysisWidth = max(128, (width * scale / 8).roundToInt() * 8)
+        val analysisHeight = max(128, (height * scale / 8).roundToInt() * 8)
+        val step = max(
+            max(1, kotlin.math.ceil(fps / 8f).toInt()),
+            kotlin.math.ceil(frameCount / 240f).toInt()
+        )
+        val sampleIndices = mutableListOf<Int>()
+        var sample = 0
+        while (sample < frameCount) {
+            sampleIndices.add(sample)
+            sample += step
+        }
+        if (sampleIndices.last() != frameCount - 1) sampleIndices.add(frameCount - 1)
+        val sampleX = FloatArray(sampleIndices.size)
+        val sampleY = FloatArray(sampleIndices.size)
+        var raft: RaftFlow? = runCatching { RaftFlow(context) }.getOrNull()
+        var previousBitmap: Bitmap? = null
+        var previousGray: IntArray? = null
         var sumX = 0f
         var sumY = 0f
-        var index = 0
-        while (index < frameCount) {
-            currentCoroutineContext().ensureActive()
-            val batch = min(30, frameCount - index)
-            val frames = runCatching {
-                retriever.getFramesAtIndex(index, batch)
-            }.getOrNull() ?: emptyList()
-            if (frames.isEmpty()) break
-            for (frame in frames) {
-                if (index >= frameCount) break
-                val scaled = Bitmap.createScaledBitmap(frame, ANALYSIS_WIDTH, analysisHeight, true)
-                val gray = grayscale(scaled)
-                val prev = previous
-                if (prev != null) {
-                    val motion = estimateMotion(prev, gray, ANALYSIS_WIDTH, analysisHeight)
+        try {
+            for ((position, frameIndex) in sampleIndices.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val frame = runCatching {
+                    retriever.getFramesAtIndex(frameIndex, 1).firstOrNull()
+                }.getOrNull() ?: continue
+                val scaled = Bitmap.createScaledBitmap(frame, analysisWidth, analysisHeight, true)
+                val previous = previousBitmap
+                if (previous != null) {
+                    var motion: Pair<Float, Float>? = null
+                    val engine = raft
+                    if (engine != null) {
+                        motion = runCatching { engine.medianMotion(previous, scaled) }
+                            .getOrElse {
+                                engine.close()
+                                raft = null
+                                null
+                            }
+                    }
+                    if (motion == null) {
+                        val gray = grayscale(scaled)
+                        val prevGray = previousGray ?: grayscale(previous)
+                        motion = estimateMotion(prevGray, gray, analysisWidth, analysisHeight)
+                        previousGray = gray
+                    } else {
+                        previousGray = null
+                    }
                     sumX += motion.first
                     sumY += motion.second
                 }
-                cumulativeX[index] = sumX
-                cumulativeY[index] = sumY
-                previous = gray
-                index++
-                onProgress(index.toFloat() / frameCount)
+                sampleX[position] = sumX
+                sampleY[position] = sumY
+                previousBitmap = scaled
+                onProgress((position + 1).toFloat() / sampleIndices.size)
+            }
+        } finally {
+            raft?.close()
+        }
+        val cumulativeX = FloatArray(frameCount)
+        val cumulativeY = FloatArray(frameCount)
+        for (position in sampleIndices.indices) {
+            val startIndex = sampleIndices[position]
+            val endIndex = if (position + 1 < sampleIndices.size) {
+                sampleIndices[position + 1]
+            } else {
+                frameCount - 1
+            }
+            val nextX = if (position + 1 < sampleIndices.size) sampleX[position + 1] else sampleX[position]
+            val nextY = if (position + 1 < sampleIndices.size) sampleY[position + 1] else sampleY[position]
+            val span = max(1, endIndex - startIndex)
+            for (i in startIndex..endIndex) {
+                val fraction = (i - startIndex).toFloat() / span
+                cumulativeX[i] = sampleX[position] + (nextX - sampleX[position]) * fraction
+                cumulativeY[i] = sampleY[position] + (nextY - sampleY[position]) * fraction
             }
         }
-        val analyzed = max(1, index)
-        val window = (5 + (strength.coerceIn(0f, 100f) / 100f * 25f)).roundToInt().let {
+        val window = max(5, (fps * (0.3f + strength.coerceIn(0f, 100f) / 100f * 0.9f)).roundToInt()).let {
             if (it % 2 == 0) it + 1 else it
         }
         val amount = 0.35f + strength.coerceIn(0f, 100f) / 100f * 0.65f
-        val scaleX = width.toFloat() / ANALYSIS_WIDTH
+        val scaleX = width.toFloat() / analysisWidth
         val scaleY = height.toFloat() / analysisHeight
         val maxShiftX = width * (ZOOM - 1f) / 2f * 0.92f
         val maxShiftY = height * (ZOOM - 1f) / 2f * 0.92f
         return List(frameCount) { i ->
-            val source = min(i, analyzed - 1)
-            val smoothX = movingAverage(cumulativeX, source, window, analyzed)
-            val smoothY = movingAverage(cumulativeY, source, window, analyzed)
-            val correctionX = ((smoothX - cumulativeX[source]) * scaleX * amount)
+            val smoothX = movingAverage(cumulativeX, i, window, frameCount)
+            val smoothY = movingAverage(cumulativeY, i, window, frameCount)
+            val correctionX = ((smoothX - cumulativeX[i]) * scaleX * amount)
                 .coerceIn(-maxShiftX, maxShiftX)
-            val correctionY = ((smoothY - cumulativeY[source]) * scaleY * amount)
+            val correctionY = ((smoothY - cumulativeY[i]) * scaleY * amount)
                 .coerceIn(-maxShiftY, maxShiftY)
             correctionX to correctionY
         }

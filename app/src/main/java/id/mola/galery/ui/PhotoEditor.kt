@@ -572,7 +572,7 @@ fun PhotoEditor(
                 }
             }
         }
-        Row(
+        if (!item.video) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
@@ -1082,7 +1082,7 @@ fun PhotoEditor(
                         ) {
                             Text(
                                 enhanceMessage ?: "",
-                                color = Color(0xFFFF9F0A), fontSize = 12.sp, lineHeight = 14.sp,
+                                color = Color(0xFFC7C7CC), fontSize = 11.5.sp, lineHeight = 14.sp,
                                 maxLines = 1, modifier = Modifier.weight(1f)
                             )
                         }
@@ -1193,7 +1193,7 @@ fun PhotoEditor(
                         ) {
                             Text(
                                 enhanceMessage ?: "",
-                                color = Color(0xFFFF9F0A), fontSize = 12.sp, lineHeight = 14.sp,
+                                color = Color(0xFFC7C7CC), fontSize = 11.5.sp, lineHeight = 14.sp,
                                 maxLines = 1, modifier = Modifier.weight(1f)
                             )
                         }
@@ -1227,16 +1227,27 @@ fun PhotoEditor(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center
             ) {
-                LiquidBottomTabs(
-                    selectedTabIndex = { if (tab == 3) 2 else if (tab == 4) 3 else tab },
-                    onTabSelected = { tab = if (it == 3) 4 else it },
-                    tabsCount = 4,
-                    modifier = Modifier.width(344.dp)
-                ) {
-                    EditorTab("Adjust", tab == 0, { DialIcon(it, Modifier.size(20.dp)) }) { tab = 0 }
-                    EditorTab("Filters", tab == 1, { FilterCirclesIcon(it, Modifier.size(20.dp)) }) { tab = 1 }
-                    EditorTab("Crop", tab == 2 || tab == 3, { CropIcon(it, Modifier.size(20.dp)) }) { tab = 2 }
-                    EditorTab("AI", tab == 4, { SparklesIcon(it, Modifier.size(20.dp)) }) { tab = 4 }
+                if (item.video) {
+                    LiquidBottomTabs(
+                        selectedTabIndex = { 0 },
+                        onTabSelected = { tab = 4 },
+                        tabsCount = 1,
+                        modifier = Modifier.width(120.dp)
+                    ) {
+                        EditorTab("AI", true, { SparklesIcon(it, Modifier.size(20.dp)) }) { tab = 4 }
+                    }
+                } else {
+                    LiquidBottomTabs(
+                        selectedTabIndex = { if (tab == 3) 2 else if (tab == 4) 3 else tab },
+                        onTabSelected = { tab = if (it == 3) 4 else it },
+                        tabsCount = 4,
+                        modifier = Modifier.width(344.dp)
+                    ) {
+                        EditorTab("Adjust", tab == 0, { DialIcon(it, Modifier.size(20.dp)) }) { tab = 0 }
+                        EditorTab("Filters", tab == 1, { FilterCirclesIcon(it, Modifier.size(20.dp)) }) { tab = 1 }
+                        EditorTab("Crop", tab == 2 || tab == 3, { CropIcon(it, Modifier.size(20.dp)) }) { tab = 2 }
+                        EditorTab("AI", tab == 4, { SparklesIcon(it, Modifier.size(20.dp)) }) { tab = 4 }
+                    }
                 }
             }
         }
