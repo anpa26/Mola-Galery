@@ -272,6 +272,28 @@ fun InfoIcon(color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun WarningIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = 1.8.dp.toPx()
+        val path = Path().apply {
+            moveTo(size.width / 2f, size.height * 0.14f)
+            lineTo(size.width * 0.88f, size.height * 0.82f)
+            lineTo(size.width * 0.12f, size.height * 0.82f)
+            close()
+        }
+        drawPath(path, color, style = Stroke(width = strokeWidth, join = StrokeJoin.Round))
+        drawLine(
+            color,
+            Offset(size.width / 2f, size.height * 0.42f),
+            Offset(size.width / 2f, size.height * 0.62f),
+            2.dp.toPx(),
+            StrokeCap.Round
+        )
+        drawCircle(color, size.minDimension * 0.045f, Offset(size.width / 2f, size.height * 0.72f))
+    }
+}
+
+@Composable
 fun SlidersIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val strokeWidth = 1.7.dp.toPx()

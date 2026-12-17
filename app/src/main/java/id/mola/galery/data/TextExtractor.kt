@@ -317,6 +317,35 @@ private fun resultScore(text: String): Int {
     return alphanumeric + words * 4 + lines * 2
 }
 
+suspend fun recognizeBitmapText(
+    recognizer: com.google.mlkit.vision.text.TextRecognizer,
+    bitmap: Bitmap
+): String {
+    var candidate = bitmap
+    var scaled: Bitmap? = null
+    if (bitmap.width in 1 until 900) {
+        val targetWidth = min(1920, (bitmap.width * 1.5f).toInt())
+        val targetHeight = max(1, bitmap.height * targetWidth / bitmap.width)
+        scaled = Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
+        candidate = scaled
+    }
+    var contrast: Bitmap? = null
+    try {
+        val first = runCatching {
+            recognizer.process(InputImage.fromBitmap(candidate, 0)).awaitTask()
+        }.getOrNull()?.let { resultText(it) }.orEmpty()
+        if (resultScore(first) >= 60) return first
+        contrast = contrastVariant(candidate)
+        val second = runCatching {
+            recognizer.process(InputImage.fromBitmap(contrast, 0)).awaitTask()
+        }.getOrNull()?.let { resultText(it) }.orEmpty()
+        return if (resultScore(second) > resultScore(first)) second else first
+    } finally {
+        contrast?.recycle()
+        scaled?.recycle()
+    }
+}
+
 suspend fun extractText(context: Context, item: MediaItem): String {
     val bitmap = decodeForOcr(context, item) ?: return ""
     val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)

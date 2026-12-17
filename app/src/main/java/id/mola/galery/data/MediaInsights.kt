@@ -14,7 +14,10 @@ import java.nio.ByteOrder
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
+import android.location.Geocoder
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import java.util.Locale
 import android.os.Build
 import android.util.Log
 import android.provider.MediaStore
@@ -23,6 +26,8 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import id.mola.galery.model.MediaItem
 import kotlinx.coroutines.currentCoroutineContext
@@ -48,7 +53,10 @@ data class MediaInsights(
     val personGroups: List<PersonGroup> = emptyList(),
     val analysis: Map<String, PhotoAnalysis> = emptyMap(),
     val photoEmbeddings: Map<String, FloatArray> = emptyMap(),
-    val duplicateGroups: List<DuplicateGroup> = emptyList()
+    val duplicateGroups: List<DuplicateGroup> = emptyList(),
+    val ocrTexts: Map<String, String> = emptyMap(),
+    val placeNames: Map<String, String> = emptyMap(),
+    val damagedUris: Set<String> = emptySet()
 )
 
 object MediaInsightsState {
@@ -72,7 +80,7 @@ private fun modifiedScanKey(item: MediaItem): String =
 private fun legacyScanKey(item: MediaItem): String =
     item.uriString + "|" + item.timestampSeconds + "|" + item.widthPx + "x" + item.heightPx
 
-fun loadCachedInsights(context: Context): MediaInsights {
+fun loadCachedInsights(context: Context, includeSearchIndex: Boolean = true): MediaInsights {
     val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
     val locations = prefs.getStringSet("locations", emptySet()).orEmpty().mapNotNull { entry ->
         val parts = entry.split("|")
@@ -83,6 +91,7 @@ fun loadCachedInsights(context: Context): MediaInsights {
     }.toMap()
     val analysis = loadPhotoAnalysis(context)
     val photoEmbeddings = loadPhotoEmbeddings(context)
+    val searchIndex = if (includeSearchIndex) loadSearchIndex(context) else emptyMap<String, String>() to emptyMap()
     return MediaInsights(
         peopleUris = prefs.getStringSet("people", emptySet()).orEmpty().toSet(),
         petUris = prefs.getStringSet("pets", emptySet()).orEmpty().toSet(),
@@ -90,8 +99,87 @@ fun loadCachedInsights(context: Context): MediaInsights {
         personGroups = clusterPeople(loadFaceEmbeddings(context)),
         analysis = analysis,
         photoEmbeddings = photoEmbeddings,
-        duplicateGroups = loadDuplicateGroups(context)
+        duplicateGroups = loadDuplicateGroups(context),
+        ocrTexts = searchIndex.first,
+        placeNames = searchIndex.second,
+        damagedUris = prefs.getStringSet("damaged", emptySet()).orEmpty().toSet()
     )
+}
+
+fun loadDamagedUris(context: Context): Set<String> =
+    context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+        .getStringSet("damaged", emptySet()).orEmpty().toSet()
+
+private fun ocrTextsFile(context: Context): File = File(context.filesDir, "ocr_texts.txt")
+private fun placeNamesFile(context: Context): File = File(context.filesDir, "place_names.txt")
+
+fun loadSearchIndex(context: Context): Pair<Map<String, String>, Map<String, String>> {
+    val ocrTexts = mutableMapOf<String, String>()
+    runCatching {
+        val file = ocrTextsFile(context)
+        if (file.exists()) {
+            file.forEachLine { line ->
+                val parts = line.split("|", limit = 2)
+                if (parts.size != 2) return@forEachLine
+                val text = runCatching {
+                    String(Base64.decode(parts[1], Base64.NO_WRAP), Charsets.UTF_8)
+                }.getOrNull()
+                if (!text.isNullOrBlank()) ocrTexts[parts[0]] = text
+            }
+        }
+    }
+    val placeNames = mutableMapOf<String, String>()
+    runCatching {
+        val file = placeNamesFile(context)
+        if (file.exists()) {
+            file.forEachLine { line ->
+                val parts = line.split("|", limit = 2)
+                if (parts.size == 2 && parts[1].isNotBlank()) placeNames[parts[0]] = parts[1]
+            }
+        }
+    }
+    return ocrTexts to placeNames
+}
+
+private fun saveSearchIndex(
+    context: Context,
+    ocrTexts: Map<String, String>,
+    placeNames: Map<String, String>
+) {
+    runCatching {
+        ocrTextsFile(context).bufferedWriter().use { writer ->
+            for ((uri, text) in ocrTexts) {
+                val encoded = Base64.encodeToString(
+                    text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP
+                )
+                writer.write(uri + "|" + encoded)
+                writer.newLine()
+            }
+        }
+    }
+    runCatching {
+        placeNamesFile(context).bufferedWriter().use { writer ->
+            for ((uri, name) in placeNames) {
+                writer.write(uri + "|" + name.replace("|", " ").replace("\n", " "))
+                writer.newLine()
+            }
+        }
+    }
+}
+
+fun reverseGeocodePlace(context: Context, lat: Double, lng: Double): String? {
+    if (!Geocoder.isPresent()) return ""
+    val address = runCatching {
+        @Suppress("DEPRECATION")
+        Geocoder(context, Locale.getDefault()).getFromLocation(lat, lng, 1)?.firstOrNull()
+    }.getOrElse { return null } ?: return ""
+    return listOfNotNull(
+        address.subLocality,
+        address.locality,
+        address.subAdminArea,
+        address.adminArea,
+        address.countryName
+    ).map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", ")
 }
 
 
@@ -359,7 +447,11 @@ private fun saveInsights(
     pets: Set<String>,
     locations: Map<String, Pair<Double, Double>>,
     faceScanned: Set<String>,
-    locationScanned: Set<String>
+    locationScanned: Set<String>,
+    ocrScanned: Set<String> = emptySet(),
+    placeScanned: Set<String> = emptySet(),
+    damaged: Set<String> = emptySet(),
+    damagedScanned: Set<String> = emptySet()
 ) {
     context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE).edit()
         .putStringSet("people", people)
@@ -369,6 +461,10 @@ private fun saveInsights(
         }.toSet())
         .putStringSet("face_scanned", faceScanned)
         .putStringSet("location_scanned", locationScanned)
+        .putStringSet("ocr_scanned", ocrScanned)
+        .putStringSet("place_scanned", placeScanned)
+        .putStringSet("damaged", damaged)
+        .putStringSet("damaged_scanned", damagedScanned)
         .commit()
 }
 
@@ -449,7 +545,9 @@ private data class VisionResult(
     val isPet: Boolean,
     val embeddings: List<FloatArray>,
     val analysis: PhotoAnalysis? = null,
-    val photoEmbedding: FloatArray? = null
+    val photoEmbedding: FloatArray? = null,
+    val ocrText: String? = null,
+    val decodeFailed: Boolean = false
 )
 
 private suspend fun detectVision(
@@ -462,10 +560,12 @@ private suspend fun detectVision(
     petDetector: EfficientDetPets?,
     embedder: PhotoEmbedder? = null,
     nima: NimaAesthetic? = null,
-    wantAnalysis: Boolean = false
+    wantAnalysis: Boolean = false,
+    textRecognizer: com.google.mlkit.vision.text.TextRecognizer? = null,
+    wantOcr: Boolean = false
 ): VisionResult {
     val bitmap = decodeSmallBitmap(context, item)
-        ?: return VisionResult(false, looksLikePet(item), emptyList())
+        ?: return VisionResult(false, looksLikePet(item), emptyList(), decodeFailed = true)
     try {
         val faces = mutableListOf<DetectedFace>()
         if (yuNet != null) {
@@ -598,7 +698,14 @@ private suspend fun detectVision(
             analysis = analyzed.first.copy(exactHash = exactFileHash(context, item))
             photoEmbedding = analyzed.second?.let { reduceEmbedding(it) }
         }
-        return VisionResult(faces.isNotEmpty(), isPet, embeddings, analysis, photoEmbedding)
+        val ocrText = if (wantOcr && textRecognizer != null) {
+            runCatching { recognizeBitmapText(textRecognizer, bitmap) }.getOrDefault("")
+        } else {
+            null
+        }
+        return VisionResult(
+            faces.isNotEmpty(), isPet, embeddings, analysis, photoEmbedding, ocrText
+        )
     } finally {
         bitmap.recycle()
     }
@@ -621,6 +728,46 @@ private fun analyzeOnly(
     } finally {
         bitmap.recycle()
     }
+}
+
+private suspend fun ocrOnly(
+    context: Context,
+    item: MediaItem,
+    recognizer: com.google.mlkit.vision.text.TextRecognizer
+): String {
+    val bitmap = decodeSmallBitmap(context, item) ?: return ""
+    try {
+        return runCatching { recognizeBitmapText(recognizer, bitmap) }.getOrDefault("")
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+private fun isDamagedMedia(context: Context, item: MediaItem): Boolean {
+    if (item.sizeBytes <= 0L) return true
+    if (item.video) {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, item.uri)
+            val duration = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+            val width = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+            )?.toIntOrNull() ?: 0
+            val height = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+            )?.toIntOrNull() ?: 0
+            duration <= 0L || width <= 0 || height <= 0
+        } catch (error: Exception) {
+            true
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+    val bitmap = decodeSmallBitmap(context, item) ?: return true
+    bitmap.recycle()
+    return false
 }
 
 fun readMediaLocation(context: Context, item: MediaItem): Pair<Double, Double>? {
@@ -678,9 +825,17 @@ private suspend fun scanMediaInsightsLocked(
         parts[0] to (lat to lng)
     }.toMap().toMutableMap()
     val photos = items.filter { !it.video }.take(1500)
+    val videos = items.filter { it.video }.take(1500)
     val photoAnalysis = loadPhotoAnalysis(context).toMutableMap()
     val photoEmbeddings = loadPhotoEmbeddings(context).toMutableMap()
     var duplicateGroups = loadDuplicateGroups(context)
+    val searchIndex = loadSearchIndex(context)
+    val ocrTexts = searchIndex.first.toMutableMap()
+    val placeNames = searchIndex.second.toMutableMap()
+    val ocrScanned = prefs.getStringSet("ocr_scanned", emptySet()).orEmpty().toMutableSet()
+    val placeScanned = prefs.getStringSet("place_scanned", emptySet()).orEmpty().toMutableSet()
+    val damaged = prefs.getStringSet("damaged", emptySet()).orEmpty().toMutableSet()
+    val damagedScanned = prefs.getStringSet("damaged_scanned", emptySet()).orEmpty().toMutableSet()
 
     var dirty = false
     val locationGranted = Build.VERSION.SDK_INT < 29 ||
@@ -699,7 +854,11 @@ private suspend fun scanMediaInsightsLocked(
         prefs.edit().putBoolean("location_scanned_with_permission", false).apply()
     }
 
-    data class Pending(val item: MediaItem, val key: String, val face: Boolean, val location: Boolean, val analysis: Boolean)
+    data class Pending(
+        val item: MediaItem, val key: String, val face: Boolean,
+        val location: Boolean, val analysis: Boolean,
+        val ocr: Boolean, val place: Boolean, val damaged: Boolean
+    )
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
@@ -710,10 +869,26 @@ private suspend fun scanMediaInsightsLocked(
         if (locationCached && key !in locationScanned) { locationScanned.add(key); dirty = true }
         val petMismatch = looksLikePet(item) != (item.uriString in pets)
         val analysisCached = item.uriString in photoAnalysis
-        if (!faceCached || !locationCached || petMismatch || !analysisCached) {
+        val ocrCached = key in ocrScanned
+        val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
+        val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned
+        val damagedCached = key in damagedScanned
+        if (!faceCached || !locationCached || petMismatch || !analysisCached ||
+            !ocrCached || !placeCached || !damagedCached
+        ) {
             pending += Pending(
                 item, key, face = !faceCached, location = !locationCached,
-                analysis = !analysisCached
+                analysis = !analysisCached, ocr = !ocrCached, place = !placeCached,
+                damaged = !damagedCached
+            )
+        }
+    }
+    for (item in videos) {
+        val key = scanKey(item)
+        if (key !in damagedScanned) {
+            pending += Pending(
+                item, key, face = false, location = false,
+                analysis = false, ocr = false, place = false, damaged = true
             )
         }
     }
@@ -723,16 +898,25 @@ private suspend fun scanMediaInsightsLocked(
             " face=" + pending.count { it.face } +
             " location=" + pending.count { it.location } +
             " analysis=" + pending.count { it.analysis } +
+            " ocr=" + pending.count { it.ocr } +
+            " place=" + pending.count { it.place } +
+            " damaged=" + pending.count { it.damaged } +
             " cached=" + (photos.size - pending.size) + " total=" + photos.size
     )
     if (pending.isEmpty()) {
-        if (dirty) saveInsights(context, people, pets, locations, faceScanned, locationScanned)
+        if (dirty) saveInsights(
+            context, people, pets, locations, faceScanned, locationScanned,
+            ocrScanned, placeScanned, damaged, damagedScanned
+        )
         val cachedResult = MediaInsights(
             people.toSet(), pets.toSet(), locations.toMap(), scanning = false,
             personGroups = clusterPeople(loadFaceEmbeddings(context)),
             analysis = photoAnalysis.toMap(),
             photoEmbeddings = photoEmbeddings.toMap(),
-            duplicateGroups = duplicateGroups
+            duplicateGroups = duplicateGroups,
+            ocrTexts = ocrTexts.toMap(),
+            placeNames = placeNames.toMap(),
+            damagedUris = damaged.toSet()
         )
         if (MediaInsightsState.state.value?.scanning == true) {
             MediaInsightsState.publish(cachedResult)
@@ -754,7 +938,10 @@ private suspend fun scanMediaInsightsLocked(
             personGroups = clusterPeople(embeddings),
             analysis = photoAnalysis.toMap(),
             photoEmbeddings = photoEmbeddings.toMap(),
-            duplicateGroups = duplicateGroups
+            duplicateGroups = duplicateGroups,
+            ocrTexts = ocrTexts.toMap(),
+            placeNames = placeNames.toMap(),
+            damagedUris = damaged.toSet()
         )
         Log.d("MolaInsights", "publish scanning=" + scanning + " progress=" + (progress * 100).toInt() + "%")
         MediaInsightsState.publish(value)
@@ -779,6 +966,17 @@ private suspend fun scanMediaInsightsLocked(
     val labeler = if (needsVision) ImageLabeling.getClient(
         ImageLabelerOptions.Builder().setConfidenceThreshold(0.5f).build()
     ) else null
+    val needsOcr = pending.any { it.ocr }
+    val textRecognizer = if (needsOcr) runCatching {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }.getOrNull() else null
+    val geocodeCache = mutableMapOf<String, String>()
+    for ((uri, name) in placeNames) {
+        val point = locations[uri] ?: continue
+        val coordKey = String.format(Locale.US, "%.3f,%.3f", point.first, point.second)
+        geocodeCache.putIfAbsent(coordKey, name)
+    }
+    var geocodeFailures = 0
     var changedSincePublish = 0
     try {
     for ((index, work) in pending.withIndex()) {
@@ -789,11 +987,16 @@ private suspend fun scanMediaInsightsLocked(
         }
         val item = work.item
         val uri = item.uriString
+        var visionOcr: String? = null
+        var visionDecodeFailed: Boolean? = null
         if (work.face && faceDetector != null && labeler != null) {
             val vision = detectVision(
                 context, item, faceDetector, labeler, yuNet, sFace, petDetector,
-                photoEmbedder, nima, wantAnalysis = work.analysis
+                photoEmbedder, nima, wantAnalysis = work.analysis,
+                textRecognizer = textRecognizer, wantOcr = work.ocr
             )
+            visionOcr = vision.ocrText
+            visionDecodeFailed = vision.decodeFailed
             if (vision.hasFace) people.add(uri) else people.remove(uri)
             if (vision.isPet) pets.add(uri) else pets.remove(uri)
             if (vision.embeddings.isNotEmpty()) {
@@ -804,9 +1007,9 @@ private suspend fun scanMediaInsightsLocked(
             faceScanned.add("v3:" + work.key)
             if (vision.analysis != null) photoAnalysis[uri] = vision.analysis
             if (vision.photoEmbedding != null) photoEmbeddings[uri] = vision.photoEmbedding
-        } else if (looksLikePet(item)) {
+        } else if (!item.video && looksLikePet(item)) {
             pets.add(uri)
-        } else {
+        } else if (!item.video) {
             pets.remove(uri)
         }
         if (work.analysis && !work.face) {
@@ -822,6 +1025,49 @@ private suspend fun scanMediaInsightsLocked(
             if (point != null) locations[uri] = point else locations.remove(uri)
             locationScanned.add(work.key)
         }
+        if (work.ocr) {
+            val rawText = visionOcr ?: if (textRecognizer != null) {
+                ocrOnly(context, item, textRecognizer)
+            } else {
+                ""
+            }
+            val normalized = normalizeSearchText(rawText).take(3000)
+            if (normalized.isNotBlank()) ocrTexts[uri] = normalized else ocrTexts.remove(uri)
+            ocrScanned.add(work.key)
+        }
+        val placePoint = locations[uri] ?: if (item.lat != 0.0 || item.lng != 0.0) {
+            item.lat to item.lng
+        } else {
+            null
+        }
+        if (placePoint != null && uri !in placeNames && work.key !in placeScanned) {
+            val coordKey = String.format(
+                Locale.US, "%.3f,%.3f", placePoint.first, placePoint.second
+            )
+            val cachedName = geocodeCache[coordKey]
+            if (cachedName != null) {
+                if (cachedName.isNotBlank()) placeNames[uri] = cachedName
+                else placeScanned.add(work.key)
+            } else if (geocodeFailures < 3) {
+                val name = reverseGeocodePlace(context, placePoint.first, placePoint.second)
+                if (name == null) {
+                    geocodeFailures++
+                } else {
+                    geocodeCache[coordKey] = name
+                    if (name.isNotBlank()) placeNames[uri] = name
+                    else placeScanned.add(work.key)
+                }
+            }
+        }
+        if (work.damaged) {
+            val isDamaged = when {
+                item.sizeBytes <= 0L -> true
+                visionDecodeFailed != null -> visionDecodeFailed == true
+                else -> isDamagedMedia(context, item)
+            }
+            if (isDamaged) damaged.add(uri) else damaged.remove(uri)
+            damagedScanned.add(work.key)
+        }
         dirty = true
         changedSincePublish++
         if (index % 10 == 9) kotlinx.coroutines.delay(2)
@@ -831,10 +1077,14 @@ private suspend fun scanMediaInsightsLocked(
             publish(true, percent / 100f)
         }
         if (changedSincePublish >= 50) {
-            saveInsights(context, people, pets, locations, faceScanned, locationScanned)
+            saveInsights(
+                context, people, pets, locations, faceScanned, locationScanned,
+                ocrScanned, placeScanned, damaged, damagedScanned
+            )
             saveFaceEmbeddings(context, embeddings)
             savePhotoAnalysis(context, photoAnalysis)
             savePhotoEmbeddings(context, photoEmbeddings)
+            saveSearchIndex(context, ocrTexts, placeNames)
             changedSincePublish = 0
         }
     }
@@ -846,12 +1096,17 @@ private suspend fun scanMediaInsightsLocked(
         petDetector?.close()
         photoEmbedder?.close()
         nima?.close()
+        textRecognizer?.close()
         if (dirty) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                saveInsights(context, people, pets, locations, faceScanned, locationScanned)
+                saveInsights(
+                    context, people, pets, locations, faceScanned, locationScanned,
+                    ocrScanned, placeScanned, damaged, damagedScanned
+                )
                 saveFaceEmbeddings(context, embeddings)
                 savePhotoAnalysis(context, photoAnalysis)
                 savePhotoEmbeddings(context, photoEmbeddings)
+                saveSearchIndex(context, ocrTexts, placeNames)
             }
         }
     }
@@ -864,7 +1119,10 @@ private suspend fun scanMediaInsightsLocked(
         scanning = false, progress = 1f, personGroups = clusterPeople(embeddings),
         analysis = photoAnalysis.toMap(),
         photoEmbeddings = photoEmbeddings.toMap(),
-        duplicateGroups = duplicateGroups
+        duplicateGroups = duplicateGroups,
+        ocrTexts = ocrTexts.toMap(),
+        placeNames = placeNames.toMap(),
+            damagedUris = damaged.toSet()
     )
     MediaInsightsState.publish(result)
     onProgress(result)

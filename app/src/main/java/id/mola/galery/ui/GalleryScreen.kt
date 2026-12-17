@@ -161,6 +161,10 @@ import id.mola.galery.data.unhideMedia
 import id.mola.galery.data.isMolaHideName
 import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedInsights
+import id.mola.galery.data.loadSearchIndex
+import id.mola.galery.data.loadDamagedUris
+import id.mola.galery.data.parseSearchQuery
+import id.mola.galery.data.searchScore
 import id.mola.galery.data.scanMediaInsights
 import id.mola.galery.data.IndexingWorker
 import id.mola.galery.data.MediaInsightsState
@@ -265,6 +269,15 @@ fun MolaScreen() {
     var searchMode by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchSegment by remember { mutableIntStateOf(0) }
+    var cachedOcrTexts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var cachedPlaceNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(searchMode) {
+        if (searchMode && cachedOcrTexts.isEmpty() && cachedPlaceNames.isEmpty()) {
+            val index = withContext(Dispatchers.IO) { loadSearchIndex(context) }
+            cachedOcrTexts = index.first
+            cachedPlaceNames = index.second
+        }
+    }
     var mediaTypeFilter by remember { mutableIntStateOf(0) }
     var filterMenuOpen by remember { mutableStateOf(false) }
     var selectMenuOpen by remember { mutableStateOf(false) }
@@ -275,6 +288,16 @@ fun MolaScreen() {
     var featuredContent by remember { mutableStateOf(preferences.getBoolean("featured_content", true)) }
     var autoplayMotion by remember { mutableStateOf(preferences.getBoolean("autoplay_motion", true)) }
     var loopVideo by remember { mutableStateOf(preferences.getBoolean("loop_video", true)) }
+    var hideDamagedFiles by remember {
+        mutableStateOf(preferences.getBoolean("hide_damaged_files", false))
+    }
+    var cachedDamagedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var insightsFromScan by remember { mutableStateOf(false) }
+    LaunchedEffect(fullMediaLoaded) {
+        if (fullMediaLoaded) {
+            cachedDamagedUris = withContext(Dispatchers.IO) { loadDamagedUris(context) }
+        }
+    }
     remember { AppTheme.mode = preferences.getInt("theme_mode", 0); true }
     AppTheme.systemDark = androidx.compose.foundation.isSystemInDarkTheme()
     var favorites by remember {
@@ -302,7 +325,10 @@ fun MolaScreen() {
     }
     val sharedInsights by MediaInsightsState.state.collectAsState()
     LaunchedEffect(sharedInsights) {
-        sharedInsights?.let { insights = it }
+        sharedInsights?.let {
+            insights = it
+            insightsFromScan = true
+        }
     }
     var workerIndexingPercent by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(collectionsOpened) {
@@ -513,6 +539,9 @@ fun MolaScreen() {
     LaunchedEffect(featuredContent) { preferences.edit().putBoolean("featured_content", featuredContent).apply() }
     LaunchedEffect(autoplayMotion) { preferences.edit().putBoolean("autoplay_motion", autoplayMotion).apply() }
     LaunchedEffect(loopVideo) { preferences.edit().putBoolean("loop_video", loopVideo).apply() }
+    LaunchedEffect(hideDamagedFiles) {
+        preferences.edit().putBoolean("hide_damaged_files", hideDamagedFiles).apply()
+    }
     LaunchedEffect(favorites) {
         preferences.edit().putStringSet("favorites", favorites.map { it.toString() }.toSet()).apply()
     }
@@ -595,48 +624,56 @@ fun MolaScreen() {
             }
         }
     }
+    val damagedUris = if (insightsFromScan) insights.damagedUris else cachedDamagedUris
+    val baseItems = remember(nonHiddenItems, hideDamagedFiles, damagedUris) {
+        if (hideDamagedFiles) {
+            nonHiddenItems.filter { it.uriString !in damagedUris }
+        } else {
+            nonHiddenItems
+        }
+    }
     val collectionsDataNeeded = collectionsOpened || specialFilter != null
-    val peopleItems = remember(nonHiddenItems, insights, collectionsDataNeeded) {
+    val peopleItems = remember(baseItems, insights, collectionsDataNeeded) {
         if (!collectionsDataNeeded) emptyList()
-        else nonHiddenItems.filter { it.uriString in insights.peopleUris }
+        else baseItems.filter { it.uriString in insights.peopleUris }
     }
-    val petItems = remember(nonHiddenItems, insights, collectionsDataNeeded) {
+    val petItems = remember(baseItems, insights, collectionsDataNeeded) {
         if (!collectionsDataNeeded) emptyList()
-        else nonHiddenItems.filter { it.uriString in insights.petUris }
+        else baseItems.filter { it.uriString in insights.petUris }
     }
-    val tripGroups = remember(nonHiddenItems, insights, collectionsDataNeeded) {
-        if (!collectionsDataNeeded) emptyList() else groupTrips(nonHiddenItems, insights)
+    val tripGroups = remember(baseItems, insights, collectionsDataNeeded) {
+        if (!collectionsDataNeeded) emptyList() else groupTrips(baseItems, insights)
     }
-    val tripItems = remember(nonHiddenItems, insights, collectionsDataNeeded, tripGroups) {
+    val tripItems = remember(baseItems, insights, collectionsDataNeeded, tripGroups) {
         if (!collectionsDataNeeded) emptyList()
         else if (tripGroups.isNotEmpty()) {
-            val byUri = nonHiddenItems.associateBy { it.uriString }
+            val byUri = baseItems.associateBy { it.uriString }
             tripGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
-        } else nonHiddenItems.filter {
+        } else baseItems.filter {
             it.uriString in insights.locations ||
                 (it.lat != 0.0 || it.lng != 0.0) ||
                 it.album.contains("Travel", true) || it.album.contains("Trips", true) ||
                 it.album.contains("Trip", true)
         }
     }
-    val featuredRanked = remember(nonHiddenItems, favorites, insights, collectionsDataNeeded) {
+    val featuredRanked = remember(baseItems, favorites, insights, collectionsDataNeeded) {
         if (!collectionsDataNeeded) emptyList()
-        else rankFeatured(nonHiddenItems, favorites, insights).take(120)
+        else rankFeatured(baseItems, favorites, insights).take(120)
     }
-    val wallpaperRanked = remember(nonHiddenItems, insights, collectionsDataNeeded) {
+    val wallpaperRanked = remember(baseItems, insights, collectionsDataNeeded) {
         if (!collectionsDataNeeded) emptyList()
-        else rankWallpaper(nonHiddenItems, insights).take(120)
+        else rankWallpaper(baseItems, insights).take(120)
     }
-    val duplicateRanked = remember(nonHiddenItems, insights, showDuplicates) {
+    val duplicateRanked = remember(baseItems, insights, showDuplicates) {
         if (!showDuplicates) emptyList()
         else {
-            val byUri = nonHiddenItems.associateBy { it.uriString }
+            val byUri = baseItems.associateBy { it.uriString }
             insights.duplicateGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
         }
     }
-    val memorySelection = remember(nonHiddenItems, favorites, insights, collectionsDataNeeded) {
+    val memorySelection = remember(baseItems, favorites, insights, collectionsDataNeeded) {
         if (!collectionsDataNeeded) "Memories" to emptyList()
-        else selectMemories(nonHiddenItems, favorites, insights.locations.keys)
+        else selectMemories(baseItems, favorites, insights.locations.keys)
     }
     val memoryItems = memorySelection.second
     val memoryUris = remember(memoryItems) { memoryItems.map { it.uri }.toSet() }
@@ -644,7 +681,8 @@ fun MolaScreen() {
         allItems, selectedAlbum, searchQuery, mediaTypeFilter, searchMode,
         favorites, filter, sortByAdded, hiddenUris, showHidden, showDuplicates,
         showTrash, trashItems, specialFilter, dateFilter, nonHiddenItems, hiddenKeys,
-        insights, memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems
+        insights, memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems,
+        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris
     ) {
         val duplicateUris = duplicateRanked.map { it.uriString }.toSet()
         val featuredUris = featuredRanked.map { it.uriString }.toSet()
@@ -654,6 +692,29 @@ fun MolaScreen() {
             return@remember allItems.filter { it.uriString in hiddenKeys }
         }
         val sourceItems = if (showTrash) trashItems else allItems
+        val searching = searchMode && searchQuery.isNotBlank()
+        val parsedSearch = if (searching) parseSearchQuery(searchQuery) else null
+        val effectiveOcrTexts = if (insights.ocrTexts.isNotEmpty()) {
+            insights.ocrTexts
+        } else {
+            cachedOcrTexts
+        }
+        val effectivePlaceNames = if (insights.placeNames.isNotEmpty()) {
+            insights.placeNames
+        } else {
+            cachedPlaceNames
+        }
+        val searchScores = if (parsedSearch != null && !parsedSearch.isEmpty) {
+            sourceItems.mapNotNull { item ->
+                searchScore(
+                    item, parsedSearch,
+                    effectivePlaceNames[item.uriString],
+                    effectiveOcrTexts[item.uriString]
+                )?.let { item.uriString to it }
+            }.toMap()
+        } else {
+            emptyMap()
+        }
         val todayCalendar = Calendar.getInstance()
         val filtered = sourceItems.filter { item ->
             (showTrash || if (showHidden) item.uriString in hiddenKeys else item.uriString !in hiddenKeys) &&
@@ -671,8 +732,11 @@ fun MolaScreen() {
                     "trips" -> item.uriString in tripUris
                     "map" -> item.uriString in insights.locations ||
                         (item.lat != 0.0 || item.lng != 0.0)
+                    "damaged" -> item.uriString in damagedUris
                     else -> true
                 } &&
+                (specialFilter == "damaged" || showTrash || showHidden ||
+                    !hideDamagedFiles || item.uriString !in damagedUris) &&
                 (!showDuplicates || item.uriString in duplicateUris) &&
                 (dateFilter == 0 || run {
                     val days = when (dateFilter) { 1 -> 7L; 2 -> 30L; else -> 365L }
@@ -692,9 +756,8 @@ fun MolaScreen() {
                     4 -> item.album.isBlank()
                     else -> true
                 } &&
-                (!searchMode || searchQuery.isBlank() ||
-                    item.name.contains(searchQuery, ignoreCase = true) ||
-                    item.album.contains(searchQuery, ignoreCase = true))
+                (!searching || parsedSearch == null || parsedSearch.isEmpty ||
+                    item.uriString in searchScores)
         }
         val rankedOrder = when {
             showDuplicates -> duplicateRanked
@@ -706,6 +769,11 @@ fun MolaScreen() {
         if (rankedOrder != null) {
             val rank = rankedOrder.withIndex().associate { it.value.uriString to it.index }
             filtered.sortedBy { rank[it.uriString] ?: Int.MAX_VALUE }
+        } else if (searching && searchScores.isNotEmpty()) {
+            filtered.sortedWith(
+                compareByDescending<MediaItem> { searchScores[it.uriString] ?: 0 }
+                    .thenByDescending { it.timestampSeconds }
+            )
         } else if (sortByAdded) filtered else filtered.sortedByDescending { it.timestampSeconds }
     }
 
@@ -992,7 +1060,7 @@ fun MolaScreen() {
                                     verticalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
                                     if (searchMode && searchSegment == 1) {
-                                        val matchingAlbums = nonHiddenItems.groupBy { it.album }
+                                        val matchingAlbums = baseItems.groupBy { it.album }
                                             .filter { searchQuery.isBlank() || it.key.contains(searchQuery, true) }
                                             .entries.toList()
                                         items(matchingAlbums, key = { it.key }, contentType = { "album" }) { albumEntry ->
@@ -1089,6 +1157,7 @@ fun MolaScreen() {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = when {
+                                        specialFilter == "damaged" -> "Photos and videos that could not be read will appear here."
                                         showHidden -> "Photos and videos you hide will appear here."
                                         showTrash -> "Deleted photos and videos will appear here."
                                         searchMode -> "No photos or videos match your search."
@@ -1120,7 +1189,7 @@ fun MolaScreen() {
                             ) {
                                 CollectionsScreen(
                                         listState = collectionsListState,
-                                        allItems = nonHiddenItems,
+                                        allItems = baseItems,
                                         favorites = favorites,
                                         memoryItems = memoryItems,
                                         memoryLabel = memorySelection.first,
@@ -1159,6 +1228,7 @@ fun MolaScreen() {
                                                 "Duplicates" -> { showDuplicates = true; showHidden = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                                 "Recently Deleted" -> { showTrash = true; showHidden = false; showDuplicates = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                                 "Map" -> { specialFilter = "map"; showHidden = false; showDuplicates = false; showTrash = false; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
+                                                "Damaged Files" -> { specialFilter = "damaged"; showHidden = false; showDuplicates = false; showTrash = false; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                             }
                                         },
                                         onOpenSectionsChange = { openSections = it },
@@ -1207,6 +1277,8 @@ fun MolaScreen() {
                     onAutoplayMotionChange = { autoplayMotion = it },
                     loopVideo = loopVideo,
                     onLoopVideoChange = { loopVideo = it },
+                    hideDamagedFiles = hideDamagedFiles,
+                    onHideDamagedFilesChange = { hideDamagedFiles = it },
                     onOpenSectionsChange = { openSections = it },
                     collectionsMenuOpen = collectionsMenuOpen,
                     onCollectionsMenuChange = { collectionsMenuOpen = it },
@@ -1234,6 +1306,7 @@ fun MolaScreen() {
                         specialFilter == "pets" -> "Pets"
                         specialFilter == "trips" -> "Trips"
                         specialFilter == "map" -> "Map"
+                        specialFilter == "damaged" -> "Damaged Files"
                         specialFilter == "recent_saved" -> "Recently Saved"
                         selectedAlbum != null -> selectedAlbum.orEmpty()
                         collectionsDetail && filter == 1 -> "Favorites"
@@ -2154,7 +2227,11 @@ fun ScreenHeader(
     )
     val density = androidx.compose.ui.platform.LocalDensity.current
     val statusTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
-    val headerTop = if (statusTop < 24.dp) 24.dp else statusTop
+    val headerTop = when {
+        statusTop < 12.dp -> 44.dp
+        statusTop < 24.dp -> 24.dp
+        else -> statusTop
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -3044,6 +3121,12 @@ fun CollectionsScreen(
                                         CopyIcon(AppTheme.text, Modifier.size(20.dp))
                                     }
                                 }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    UtilityCard("Damaged Files", onClick = { onUtilityClick("Damaged Files") }, locked = false, modifier = Modifier.weight(1f)) {
+                                        WarningIcon(AppTheme.text, Modifier.size(20.dp))
+                                    }
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                         "wallpaper" -> CollectionSection(
@@ -3095,6 +3178,8 @@ fun CollectionsOverlay(
     onAutoplayMotionChange: (Boolean) -> Unit,
     loopVideo: Boolean,
     onLoopVideoChange: (Boolean) -> Unit,
+    hideDamagedFiles: Boolean,
+    onHideDamagedFilesChange: (Boolean) -> Unit,
     onOpenSectionsChange: (Map<String, Boolean>) -> Unit,
     collectionsMenuOpen: Boolean,
     onCollectionsMenuChange: (Boolean) -> Unit,
@@ -3268,6 +3353,14 @@ fun CollectionsOverlay(
             SettingsRow("Autoplay Motion", autoplayMotion, onAutoplayMotionChange)
             Spacer(modifier = Modifier.height(10.dp))
             SettingsRow("Loop Video", loopVideo, onLoopVideoChange)
+            Spacer(modifier = Modifier.height(10.dp))
+            SettingsRow("Hide Damaged Files", hideDamagedFiles, onHideDamagedFilesChange)
+            Text(
+                text = "Hide photos and videos that could not be read from Library, Search, and Collections. They stay listed under Utilities, Damaged Files.",
+                color = GrayColor,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+            )
             Spacer(modifier = Modifier.height(18.dp))
             Box(
                 modifier = Modifier.fillMaxWidth(),
@@ -3345,6 +3438,7 @@ fun AppearancePicker() {
 @Composable
 fun HiddenSettingsPage(onClose: () -> Unit) {
     val context = LocalContext.current
+    var resetConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
     var customOptions by remember { mutableStateOf(customFontOptions(context)) }
     var importError by remember { mutableStateOf<String?>(null) }
     val fontOptions = AppFontOptions + customOptions
@@ -3469,19 +3563,32 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                resetPeoplePetsData(context)
+                                resetConfirm = GlassConfirm(
+                                    title = "Reset People & Pets Data?",
+                                    message = "Deletes face groups stored on this device and rescans. Your photos and videos are not deleted.",
+                                    confirmLabel = "Reset",
+                                    destructive = true
+                                ) {
+                                    resetPeoplePetsData(context)
+                                }
                             }
                             .padding(horizontal = 18.dp, vertical = 15.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(text = "Reset People & Pets Data", color = Color(0xFFFF453A), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                            Text(text = "Deletes face groups stored on this device and rescans.", color = GrayColor, fontSize = 14.sp)
                         }
                     }
                 }
+                Text(
+                    text = "Deletes face groups stored on this device and rescans.",
+                    color = GrayColor,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                )
             }
         }
+        GlassConfirmPopup(resetConfirm) { resetConfirm = null }
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)

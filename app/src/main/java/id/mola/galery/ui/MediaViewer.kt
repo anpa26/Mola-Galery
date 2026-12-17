@@ -317,7 +317,7 @@ fun MediaViewer(
         Triple(ukuran, widthPx to heightPx, jinis)
     }
     var infoLocation by remember(currentItem.uri) {
-        mutableStateOf(loadCachedInsights(context).locations[currentItem.uri.toString()])
+        mutableStateOf(loadCachedInsights(context, includeSearchIndex = false).locations[currentItem.uri.toString()])
     }
     var infoPlaceName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
     var showLocationInPill by remember(currentItem.uri) { mutableStateOf(false) }
