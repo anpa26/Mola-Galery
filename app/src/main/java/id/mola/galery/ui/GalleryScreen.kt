@@ -4548,7 +4548,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            ModelTier.entries.forEach { option ->
+            pack.tiers.keys.sortedBy { it.ordinal }.forEach { option ->
                 val selected = tier == option
                 Box(
                     modifier = Modifier.weight(1f).height(32.dp)

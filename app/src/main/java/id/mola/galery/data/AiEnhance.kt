@@ -17,11 +17,9 @@ import kotlinx.coroutines.ensureActive
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,8 +29,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 object AiEnhance {
-    private const val TILE = 128
-    private const val OVERLAP = 16
+    private const val TILE = 64
+    private const val OVERLAP = 8
     private const val SCALE = 4
 
     suspend fun enhance(
@@ -49,19 +47,7 @@ object AiEnhance {
         }
         val source = decodeCapped(context, uri, outScale)
         val prepared = denoiseBlend(source, denoise.coerceIn(0f, 100f) / 100f)
-        val enhanced = if (FeatureModel.effectiveTier(context) == ModelTier.SMART) {
-            runCatching { runOnnxModel(context, prepared, onProgress) }
-                .getOrElse { error ->
-                    if (error is CancellationException) throw error
-                    if (FeatureModel.hasFile(context, "realesr_general_x4v3.tflite")) {
-                        runModel(context, prepared, onProgress)
-                    } else {
-                        throw error
-                    }
-                }
-        } else {
-            runModel(context, prepared, onProgress)
-        }
+        val enhanced = runOnnxModel(context, prepared, onProgress)
         val finalBitmap = if (outScale == 2) {
             Bitmap.createScaledBitmap(enhanced, enhanced.width / 2, enhanced.height / 2, true)
                 .also { if (it != enhanced && !enhanced.isRecycled) enhanced.recycle() }
@@ -140,100 +126,26 @@ object AiEnhance {
         return result
     }
 
-    private suspend fun runModel(
-        context: Context,
-        source: Bitmap,
-        onProgress: (Float) -> Unit
-    ): Bitmap {
-        val model = loadModel(context)
-        var tfliteModel: TfliteModel? = null
-        try {
-            tfliteModel = createTfliteModel(context, FeatureModel, model, threads = 6)
-            val active = tfliteModel.interpreter
-            val inputShape = active.getInputTensor(0).shape()
-            val tileSize = if (inputShape.size >= 3 && inputShape[1] > 0) inputShape[1] else TILE
-            if (inputShape.any { it <= 0 }) {
-                active.resizeInput(0, intArrayOf(1, tileSize, tileSize, 3))
-                active.allocateTensors()
-            }
-            val step = tileSize - OVERLAP * 2
-            val tilesX = max(1, ceil(source.width.toFloat() / step).toInt())
-            val tilesY = max(1, ceil(source.height.toFloat() / step).toInt())
-            val totalTiles = tilesX * tilesY
-            val sourcePixels = IntArray(source.width * source.height)
-            source.getPixels(sourcePixels, 0, source.width, 0, 0, source.width, source.height)
-            val outWidth = source.width * SCALE
-            val outHeight = source.height * SCALE
-            val outPixels = IntArray(outWidth * outHeight)
-            val input = ByteBuffer.allocateDirect(tileSize * tileSize * 3 * 4)
-                .order(ByteOrder.nativeOrder())
-            val output = ByteBuffer.allocateDirect(tileSize * SCALE * tileSize * SCALE * 3 * 4)
-                .order(ByteOrder.nativeOrder())
-            var done = 0
-            for (tileY in 0 until tilesY) {
-                for (tileX in 0 until tilesX) {
-                    currentCoroutineContext().ensureActive()
-                    val startX = tileX * step - OVERLAP
-                    val startY = tileY * step - OVERLAP
-                    input.rewind()
-                    for (y in 0 until tileSize) {
-                        val sourceY = (startY + y).coerceIn(0, source.height - 1)
-                        for (x in 0 until tileSize) {
-                            val sourceX = (startX + x).coerceIn(0, source.width - 1)
-                            val pixel = sourcePixels[sourceY * source.width + sourceX]
-                            input.putFloat(((pixel shr 16) and 0xFF) / 255f)
-                            input.putFloat(((pixel shr 8) and 0xFF) / 255f)
-                            input.putFloat((pixel and 0xFF) / 255f)
-                        }
-                    }
-                    output.rewind()
-                    active.run(input, output)
-                    output.rewind()
-                    val validX = tileX * step
-                    val validY = tileY * step
-                    val validWidth = min(step, source.width - validX)
-                    val validHeight = min(step, source.height - validY)
-                    val outTile = tileSize * SCALE
-                    for (y in 0 until validHeight * SCALE) {
-                        val tileRow = (OVERLAP * SCALE + y) * outTile
-                        val outRow = (validY * SCALE + y) * outWidth + validX * SCALE
-                        for (x in 0 until validWidth * SCALE) {
-                            val index = tileRow + OVERLAP * SCALE + x
-                            val plane = outTile * outTile
-                            val red = (output.getFloat(index * 4) * 255f).roundToInt().coerceIn(0, 255)
-                            val green = (output.getFloat((plane + index) * 4) * 255f).roundToInt().coerceIn(0, 255)
-                            val blue = (output.getFloat((plane * 2 + index) * 4) * 255f).roundToInt().coerceIn(0, 255)
-                            outPixels[outRow + x] =
-                                (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
-                        }
-                    }
-                    done++
-                    onProgress(done.toFloat() / totalTiles)
-                }
-            }
-            val result = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
-            result.setPixels(outPixels, 0, outWidth, 0, 0, outWidth, outHeight)
-            return result
-        } catch (error: CancellationException) {
-            throw error
-        } finally {
-            tfliteModel?.close()
-        }
-    }
-
     private suspend fun runOnnxModel(
         context: Context,
         source: Bitmap,
         onProgress: (Float) -> Unit
     ): Bitmap {
+        val fileName = when (FeatureModel.effectiveTier(context)) {
+            ModelTier.LIGHT -> "swinir.onnx"
+            ModelTier.BALANCED -> "dat.onnx"
+            else -> "drct.onnx"
+        }
         val environment = OrtEnvironment.getEnvironment()
         val session = createOrtSession(
             context, FeatureModel,
-            FeatureModel.file(context, "realesrgan_x4plus_fp16.onnx").readBytes(),
+            FeatureModel.file(context, fileName).absolutePath,
             threads = 6
         )
         try {
-            val tileSize = 128
+            val inputInfo = session.inputInfo.values.first().info as ai.onnxruntime.TensorInfo
+            val fp16 = inputInfo.type == ai.onnxruntime.OnnxJavaType.FLOAT16
+            val tileSize = TILE
             val step = tileSize - OVERLAP * 2
             val tilesX = max(1, ceil(source.width.toFloat() / step).toInt())
             val tilesY = max(1, ceil(source.height.toFloat() / step).toInt())
@@ -250,29 +162,46 @@ object AiEnhance {
                     val startX = tileX * step - OVERLAP
                     val startY = tileY * step - OVERLAP
                     val plane = tileSize * tileSize
-                    val buffer = FloatBuffer.allocate(3 * plane)
+                    val values = FloatArray(3 * plane)
                     for (y in 0 until tileSize) {
                         val sourceY = (startY + y).coerceIn(0, source.height - 1)
                         for (x in 0 until tileSize) {
                             val sourceX = (startX + x).coerceIn(0, source.width - 1)
                             val pixel = sourcePixels[sourceY * source.width + sourceX]
                             val index = y * tileSize + x
-                            buffer.put(index, ((pixel shr 16) and 0xFF) / 255f)
-                            buffer.put(plane + index, ((pixel shr 8) and 0xFF) / 255f)
-                            buffer.put(2 * plane + index, (pixel and 0xFF) / 255f)
+                            values[index] = ((pixel shr 16) and 0xFF) / 255f
+                            values[plane + index] = ((pixel shr 8) and 0xFF) / 255f
+                            values[2 * plane + index] = (pixel and 0xFF) / 255f
                         }
                     }
-                    buffer.rewind()
-                    val tensor = OnnxTensor.createTensor(
-                        environment, buffer,
-                        longArrayOf(1, 3, tileSize.toLong(), tileSize.toLong())
-                    )
+                    val shape = longArrayOf(1, 3, tileSize.toLong(), tileSize.toLong())
+                    val tensor = if (fp16) {
+                        val buffer = ByteBuffer.allocateDirect(values.size * 2)
+                            .order(ByteOrder.nativeOrder())
+                        for (value in values) buffer.putShort(floatToHalf(value).toShort())
+                        buffer.rewind()
+                        OnnxTensor.createTensor(
+                            environment, buffer, shape, ai.onnxruntime.OnnxJavaType.FLOAT16
+                        )
+                    } else {
+                        OnnxTensor.createTensor(environment, FloatBuffer.wrap(values), shape)
+                    }
                     try {
-                        val result = session.run(mapOf("input" to tensor))
+                        val result = session.run(mapOf(session.inputNames.first() to tensor))
                         try {
-                            val output = (result[0] as OnnxTensor).floatBuffer
+                            val outputTensor = result[0] as OnnxTensor
                             val outTile = tileSize * SCALE
                             val outPlane = outTile * outTile
+                            val output = FloatArray(3 * outPlane)
+                            if (fp16) {
+                                val buffer = outputTensor.byteBuffer
+                                    .order(ByteOrder.nativeOrder())
+                                for (i in output.indices) {
+                                    output[i] = halfToFloat(buffer.getShort(i * 2).toInt() and 0xFFFF)
+                                }
+                            } else {
+                                outputTensor.floatBuffer.get(output)
+                            }
                             val validX = tileX * step
                             val validY = tileY * step
                             val validWidth = min(step, source.width - validX)
@@ -282,9 +211,11 @@ object AiEnhance {
                                 val outRow = (validY * SCALE + y) * outWidth + validX * SCALE
                                 for (x in 0 until validWidth * SCALE) {
                                     val index = tileRow + OVERLAP * SCALE + x
-                                    val red = (output.get(index) * 255f).roundToInt().coerceIn(0, 255)
-                                    val green = (output.get(outPlane + index) * 255f).roundToInt().coerceIn(0, 255)
-                                    val blue = (output.get(outPlane * 2 + index) * 255f).roundToInt().coerceIn(0, 255)
+                                    val red = (output[index] * 255f).roundToInt().coerceIn(0, 255)
+                                    val green = (output[outPlane + index] * 255f)
+                                        .roundToInt().coerceIn(0, 255)
+                                    val blue = (output[outPlane * 2 + index] * 255f)
+                                        .roundToInt().coerceIn(0, 255)
                                     outPixels[outRow + x] =
                                         (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
                                 }
@@ -307,15 +238,43 @@ object AiEnhance {
         }
     }
 
-    private fun loadModel(context: Context): ByteBuffer {
-        val modelFile = FeatureModel.file(context, "realesr_general_x4v3.tflite")
-        FileInputStream(modelFile).use { stream ->
-            return stream.channel.map(
-                FileChannel.MapMode.READ_ONLY,
-                0L,
-                modelFile.length()
-            )
+    private fun floatToHalf(value: Float): Int {
+        val bits = value.toRawBits()
+        val sign = (bits shr 16) and 0x8000
+        val exponent = ((bits shr 23) and 0xFF) - 112
+        val fraction = bits and 0x7FFFFF
+        return when {
+            exponent >= 31 -> sign or 0x7C00
+            exponent <= 0 -> {
+                if (exponent < -10) sign
+                else sign or ((fraction or 0x800000) shr (14 - exponent))
+            }
+            else -> sign or (exponent shl 10) or (fraction shr 13)
         }
+    }
+
+    private fun halfToFloat(half: Int): Float {
+        val sign = (half shr 15) and 1
+        val exponent = (half shr 10) and 0x1F
+        val fraction = half and 0x3FF
+        val value = when {
+            exponent == 0 -> fraction / 1024f * 0.00006097555f
+            exponent == 31 -> if (fraction == 0) Float.POSITIVE_INFINITY else Float.NaN
+            else -> {
+                var result = 1f + fraction / 1024f
+                var power = exponent - 15
+                while (power > 0) {
+                    result *= 2f
+                    power--
+                }
+                while (power < 0) {
+                    result /= 2f
+                    power++
+                }
+                result
+            }
+        }
+        return if (sign == 1) -value else value
     }
 
     fun saveBitmap(context: Context, bitmap: Bitmap): Uri {

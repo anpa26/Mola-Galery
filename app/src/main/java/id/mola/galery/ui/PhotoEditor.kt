@@ -509,7 +509,6 @@ fun PhotoEditor(
     var aiMode by remember(item.uri) { mutableIntStateOf(0) }
     var brushSize by remember { mutableIntStateOf(35) }
     var brushSizeText by remember { mutableStateOf("35") }
-    var eraserPrompt by remember(item.uri) { mutableStateOf("") }
     var eraserStrokes by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var eraserRedo by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var currentStrokePoints by remember(item.uri) { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
@@ -1461,7 +1460,7 @@ fun PhotoEditor(
                                                     val result = withContext(Dispatchers.Default) {
                                                         MagicEraser.erase(
                                                             context, item.uri, baseToErase, strokesToErase,
-                                                            frameAspect, flipToErase, rotationToErase, eraserPrompt
+                                                            frameAspect, flipToErase, rotationToErase
                                                         ) { value -> progressFlow.value = value }
                                                     }
                                                     erasedBeforeBitmap = baseToErase
@@ -1622,30 +1621,6 @@ fun PhotoEditor(
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
-                            }
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(36.dp).offset(y = 8.dp)
-                                    .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.18f, blurDp = 2f)
-                                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (eraserPrompt.isEmpty()) {
-                                    Text(
-                                        "Prompt (optional), e.g. grass, blue sky",
-                                        color = Color(0xFF8E8E93), fontSize = 12.5.sp, maxLines = 1
-                                    )
-                                }
-                                BasicTextField(
-                                    value = eraserPrompt,
-                                    onValueChange = { if (enhanceProgress == null) eraserPrompt = it },
-                                    singleLine = true,
-                                    textStyle = androidx.compose.ui.text.TextStyle(
-                                        color = Color.White, fontSize = 13.sp
-                                    ),
-                                    cursorBrush = SolidColor(Color.White),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
                             }
                         }
                         Spacer(modifier = Modifier.height(8.dp))

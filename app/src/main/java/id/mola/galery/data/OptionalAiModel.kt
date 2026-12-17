@@ -26,7 +26,8 @@ import java.net.URL
 enum class ModelTier(val key: String, val label: String) {
     LIGHT("ringan", "Light"),
     BALANCED("lumayan", "Balanced"),
-    SMART("pintar", "Smart");
+    SMART("pintar", "Smart"),
+    ULTRA("ultra", "Ultra");
 
     companion object {
         fun fromKey(key: String?): ModelTier =
@@ -60,11 +61,8 @@ data class OptionalModelState(
 )
 
 object ModelCdn {
-    const val AI_ERASER_BASE_URL =
-        "https://huggingface.co/latentdivergence/realvis51-inpaint-int8-onnx/resolve/" +
-            "e88bf97b8ab87725d635a825768511539c5163c6/"
-    const val AI_ERASER_SMART_BASE_URL =
-        "https://huggingface.co/RanaLLC/Realistic_Vision_V5.1-inpainting-onnx-fp16/resolve/main/"
+    const val EXPORTED_BASE_URL =
+        "https://github.com/anpa26/Mola-Galery/releases/download/models-v2/"
 }
 
 abstract class OptionalModelPack(
@@ -118,7 +116,8 @@ abstract class OptionalModelPack(
     }
 
     fun downloadedTier(context: Context): ModelTier? =
-        listOf(ModelTier.SMART, ModelTier.BALANCED, ModelTier.LIGHT)
+        listOf(ModelTier.ULTRA, ModelTier.SMART, ModelTier.BALANCED, ModelTier.LIGHT)
+            .filter { it in tiers }
             .firstOrNull { isTierDownloaded(context, it) }
 
     fun isDownloaded(context: Context): Boolean = downloadedTier(context) != null
@@ -126,7 +125,10 @@ abstract class OptionalModelPack(
     fun selectedTier(context: Context): ModelTier {
         val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
         val stored = prefs.getString("model_tier_$packKey", null)
-        if (stored != null) return ModelTier.fromKey(stored)
+        if (stored != null) {
+            val parsed = ModelTier.fromKey(stored)
+            if (parsed in tiers) return parsed
+        }
         return downloadedTier(context) ?: ModelTier.BALANCED
     }
 
@@ -140,7 +142,7 @@ abstract class OptionalModelPack(
             .edit().putString("model_tier_$packKey", tier.key).apply()
         refresh(context, tier)
         if (packKey == IndexingModel.packKey && isTierDownloaded(context, tier)) {
-            IndexingWorker.schedule(context.applicationContext, replace = true)
+            IndexingWorker.schedule(context.applicationContext, replace = false)
         }
     }
 
@@ -523,25 +525,46 @@ object IndexingModel : OptionalModelPack(
     )
 )
 
-private val featureLightFiles = listOf(
-    ModelFile(
-        "realesr_general_x4v3.tflite", 3549456L,
-        "https://huggingface.co/litert-community/real-esrgan-x4v3-litert/resolve/main/" +
-            "realesr_general_x4v3.tflite"
-    )
+private const val FLOW_SEA_RAFT_SIZE = 35701215L
+private const val FLOW_MEMFLOW_SIZE = 67236104L
+private const val FLOW_WAFT_SIZE = 257462084L
+private const val FLOW_MEMFOF_SIZE = 303657316L
+
+private val swinIrFile = ModelFile(
+    "swinir.onnx", 61316800L,
+    "https://huggingface.co/rocca/swin-ir-onnx/resolve/main/" +
+        "003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_GAN.onnx"
 )
 
-private val featureSmartFiles = listOf(
-    ModelFile(
-        "raft_large.onnx", 64119337L,
-        "https://huggingface.co/opencv/optical_flow_estimation_raft/resolve/main/" +
-            "optical_flow_estimation_raft_2023aug.onnx"
-    ),
-    ModelFile(
-        "realesrgan_x4plus_fp16.onnx", 33754434L,
-        "https://huggingface.co/othytenk/realesrgan-x4plus/resolve/main/" +
-            "realesrgan_x4plus_fp16.onnx"
-    )
+private val datFile = ModelFile(
+    "dat.onnx", 48760847L,
+    "https://huggingface.co/Phips/4xRealWebPhoto_v4_dat2/resolve/main/" +
+        "4xRealWebPhoto_v4_fp32_opset17.onnx"
+)
+
+private val drctFile = ModelFile(
+    "drct.onnx", 93061181L,
+    ModelCdn.EXPORTED_BASE_URL + "drct.onnx"
+)
+
+private val seaRaftFile = ModelFile(
+    "sea_raft.onnx", FLOW_SEA_RAFT_SIZE,
+    ModelCdn.EXPORTED_BASE_URL + "sea_raft.onnx"
+)
+
+private val memFlowFile = ModelFile(
+    "memflow.onnx", FLOW_MEMFLOW_SIZE,
+    ModelCdn.EXPORTED_BASE_URL + "memflow.onnx"
+)
+
+private val waftFile = ModelFile(
+    "waft.onnx", FLOW_WAFT_SIZE,
+    ModelCdn.EXPORTED_BASE_URL + "waft.onnx"
+)
+
+private val memfofFile = ModelFile(
+    "memfof.onnx", FLOW_MEMFOF_SIZE,
+    ModelCdn.EXPORTED_BASE_URL + "memfof.onnx"
 )
 
 object FeatureModel : OptionalModelPack(
@@ -550,10 +573,12 @@ object FeatureModel : OptionalModelPack(
     baseUrl = "",
     displayName = "Mola Galery Feature",
     notificationId = MolaNotifications.FEATURE_DOWNLOAD_ID,
+    showCompute = false,
     tiers = mapOf(
-        ModelTier.LIGHT to featureLightFiles,
-        ModelTier.BALANCED to featureLightFiles,
-        ModelTier.SMART to featureSmartFiles
+        ModelTier.LIGHT to listOf(swinIrFile, seaRaftFile),
+        ModelTier.BALANCED to listOf(datFile, memFlowFile),
+        ModelTier.SMART to listOf(drctFile, waftFile),
+        ModelTier.ULTRA to listOf(drctFile, memfofFile)
     )
 )
 
@@ -606,56 +631,40 @@ fun ensureIndexingSplitMigration(context: Context) {
 
 private val eraserLightFiles = listOf(
     ModelFile(
-        "migan_fp16.tflite", 16312640L,
-        "https://huggingface.co/litert-community/MI-GAN-512-Places2-LiteRT/resolve/main/" +
-            "migan_fp16.tflite"
+        "zits_inpaint.onnx", 199443001L,
+        ModelCdn.EXPORTED_BASE_URL + "zits_inpaint.onnx"
+    ),
+    ModelFile(
+        "zits_edge_line.onnx", 74227264L,
+        ModelCdn.EXPORTED_BASE_URL + "zits_edge_line.onnx"
+    ),
+    ModelFile(
+        "zits_ssu.onnx", 313945L,
+        ModelCdn.EXPORTED_BASE_URL + "zits_ssu.onnx"
     )
 )
 
 private val eraserBalancedFiles = listOf(
-    ModelFile("text_encoder/model.onnx", 419223L),
-    ModelFile("text_encoder/model_int8.onnx.data", 123424512L),
-    ModelFile("tokenizer/merges.txt", 573514L),
-    ModelFile("tokenizer/vocab.json", 1109372L),
-    ModelFile("unet/model.onnx", 1890121L),
-    ModelFile("unet/model_int8.onnx.data", 860944640L),
-    ModelFile("vae_decoder/model.onnx", 198078197L),
-    ModelFile("vae_encoder/model.onnx", 136756675L)
+    ModelFile(
+        "lama.onnx", 208044816L,
+        "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx"
+    )
 )
 
 private val eraserSmartFiles = listOf(
     ModelFile(
-        "pintar/text_encoder/model.onnx", 246368629L,
-        ModelCdn.AI_ERASER_SMART_BASE_URL + "text_encoder/model.onnx"
-    ),
-    ModelFile(
-        "pintar/tokenizer/merges.txt", 524619L,
-        ModelCdn.AI_ERASER_SMART_BASE_URL + "tokenizer/merges.txt"
-    ),
-    ModelFile(
-        "pintar/tokenizer/vocab.json", 1059962L,
-        ModelCdn.AI_ERASER_SMART_BASE_URL + "tokenizer/vocab.json"
-    ),
-    ModelFile(
-        "pintar/unet/model.onnx", 1720173976L,
-        ModelCdn.AI_ERASER_SMART_BASE_URL + "unet/model.onnx"
-    ),
-    ModelFile(
-        "pintar/vae_decoder/model.onnx", 99093889L,
-        ModelCdn.AI_ERASER_SMART_BASE_URL + "vae_decoder/model.onnx"
-    ),
-    ModelFile(
-        "pintar/vae_encoder/model.onnx", 68430178L,
-        ModelCdn.AI_ERASER_SMART_BASE_URL + "vae_encoder/model.onnx"
+        "mat.onnx", 309342964L,
+        ModelCdn.EXPORTED_BASE_URL + "mat.onnx"
     )
 )
 
 object AiEraserModel : OptionalModelPack(
     packKey = "ai-eraser",
     dirName = "ai-eraser",
-    baseUrl = ModelCdn.AI_ERASER_BASE_URL,
+    baseUrl = "",
     displayName = "AI Eraser",
     notificationId = MolaNotifications.ERASER_DOWNLOAD_ID,
+    showCompute = false,
     tiers = mapOf(
         ModelTier.LIGHT to eraserLightFiles,
         ModelTier.BALANCED to eraserBalancedFiles,

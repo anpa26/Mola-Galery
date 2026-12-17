@@ -80,7 +80,7 @@ private fun qwenSpec(tier: ModelTier): QwenSpec = when (tier) {
         floatArrayOf(0.26862954f, 0.26130258f, 0.27577711f),
         embedWithImage = false, fp16Kv = true
     )
-    ModelTier.SMART -> QwenSpec(
+    else -> QwenSpec(
         "smart", "vision.onnx", "embedding.onnx", "text.onnx",
         16, 2560, 36, 8,
         floatArrayOf(0.5f, 0.5f, 0.5f), floatArrayOf(0.5f, 0.5f, 0.5f),
@@ -110,9 +110,24 @@ class QwenVl(context: Context) {
         try {
             val pooled = poolFeatures(features.tensor, features.tokens)
             val prompt = "Look at this image carefully. Answer with only one JSON object, " +
-                "no markdown. Decide if it shows a real living person and/or a real living " +
-                "animal. Anime, cartoon, illustration, game, cosplay illustration, plush toy, " +
-                "statue, screenshot of an app, and document are not real living beings. " +
+                "no markdown, no explanation. Judge what the image actually is, not what " +
+                "it depicts. real_person is true only for a real living human photographed " +
+                "in real life. real_animal is true only for a real living animal " +
+                "photographed in real life. A drawn, animated, rendered, or printed human " +
+                "or animal is never real, even if the species or character is recognizable " +
+                "and even if it looks realistic. Anime, cartoon, manga, illustration, " +
+                "painting, digital art, game graphics, CGI, cosplay illustration, sticker, " +
+                "poster, plush toy, figurine, statue, mannequin, screenshot, photo of a " +
+                "screen, and document are never real living beings: for those, " +
+                "real_person and real_animal must both be false. If the image mixes a " +
+                "drawing with a real photo, count a real being only when a clearly " +
+                "photographic real person or animal is a separate subject in the scene; " +
+                "when unsure, answer false. Set anime true for anime, cartoon, manga, or " +
+                "animated style. Set illustration true for any drawn, painted, rendered, " +
+                "or digital artwork. Set screenshot true for app, game, website, or " +
+                "screen captures and photos of screens. Set toy true for plush, figurine, " +
+                "doll, or toy. Set statue true for statue, sculpture, or mannequin. " +
+                "Set document true for documents, receipts, papers, or text pages. " +
                 "Fields: {\"real_person\":true/false,\"real_animal\":true/false," +
                 "\"anime\":true/false,\"screenshot\":true/false,\"illustration\":true/false," +
                 "\"toy\":true/false,\"statue\":true/false,\"food\":true/false," +
@@ -131,8 +146,11 @@ class QwenVl(context: Context) {
         try {
             val answer = generate(
                 features,
-                "Transcribe all visible text in this image exactly. " +
-                    "Reply with only the text, no explanation. If there is no text, reply empty.",
+                "Transcribe all visible text in this image exactly, in reading order, " +
+                    "keeping line breaks. Include text on signs, labels, screens, and " +
+                    "documents. Do not translate, summarize, correct, or invent text. " +
+                    "Reply with only the transcribed text, no explanation and no " +
+                    "markdown. If there is no visible text, reply with nothing.",
                 320
             ) ?: return ""
             return answer.trim()
@@ -526,9 +544,12 @@ class QwenVl(context: Context) {
         if (jsonText.isBlank()) return QwenVerdict(keywords = answer.take(200))
         return runCatching {
             val json = JSONObject("{$jsonText}")
+            val fiction = json.optBoolean("anime") || json.optBoolean("illustration") ||
+                json.optBoolean("screenshot") || json.optBoolean("toy") ||
+                json.optBoolean("statue") || json.optBoolean("document")
             QwenVerdict(
-                realPerson = json.optBoolean("real_person"),
-                realAnimal = json.optBoolean("real_animal"),
+                realPerson = json.optBoolean("real_person") && !fiction,
+                realAnimal = json.optBoolean("real_animal") && !fiction,
                 anime = json.optBoolean("anime"),
                 screenshot = json.optBoolean("screenshot"),
                 illustration = json.optBoolean("illustration"),

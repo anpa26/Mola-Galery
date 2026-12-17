@@ -17,20 +17,10 @@ import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import ai.onnxruntime.TensorInfo
-import org.json.JSONObject
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.io.File
 import java.nio.FloatBuffer
-import java.nio.LongBuffer
-import kotlin.math.ln
-import kotlin.math.sqrt
-import kotlin.random.Random
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,6 +28,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.exp
 import kotlin.math.roundToInt
 
 data class EraserStroke(
@@ -67,7 +58,6 @@ object MagicEraser {
         frameAspect: Float,
         flip: Boolean,
         rotation: Float,
-        prompt: String = "",
         onProgress: (Float) -> Unit
     ): Bitmap {
         if (!AiEraserModel.isDownloaded(context)) {
@@ -86,16 +76,16 @@ object MagicEraser {
             ?: throw IllegalStateException("Could not read this photo")
         try {
             val pipeline: EraserPipeline = when (AiEraserModel.effectiveTier(context)) {
-                ModelTier.SMART -> DiffusionPipeline(context, "pintar/", 24, 8f)
-                ModelTier.BALANCED -> DiffusionPipeline(context, "", 15, 7.5f)
-                else -> MiGanPipeline(context)
+                ModelTier.SMART -> MatPipeline(context)
+                ModelTier.BALANCED -> LamaPipeline(context)
+                else -> ZitsPipeline(context)
             }
             try {
             clusters.forEachIndexed { index, cluster ->
                 currentCoroutineContext().ensureActive()
                 val start = 0.05f + 0.93f * index / clusters.size
                 val span = 0.93f / clusters.size
-                eraseCluster(pipeline, result, cluster, prompt) { value ->
+                eraseCluster(pipeline, result, cluster) { value ->
                     onProgress(start + span * value)
                 }
             }
@@ -219,7 +209,6 @@ object MagicEraser {
         pipeline: EraserPipeline,
         result: Bitmap,
         cluster: List<MappedStroke>,
-        prompt: String,
         onProgress: (Float) -> Unit
     ) {
         val boundsLeft = cluster.minOf { it.left }
@@ -235,7 +224,7 @@ object MagicEraser {
         val crop = renderCrop(result, originX, originY, side)
         val mask = renderMask(cluster, originX, originY, side, dilate = true)
         try {
-            val generated = pipeline.inpaint(crop, mask, prompt, onProgress)
+            val generated = pipeline.inpaint(crop, mask, onProgress)
             try {
                 composite(result, cluster, originX, originY, side, generated)
             } finally {
@@ -541,550 +530,474 @@ private interface EraserPipeline {
     suspend fun inpaint(
         crop: Bitmap,
         mask: Bitmap,
-        prompt: String,
         onProgress: (Float) -> Unit
     ): Bitmap
 }
 
-private class MiGanPipeline(private val context: Context) : EraserPipeline {
-    override suspend fun inpaint(
-        crop: Bitmap,
-        mask: Bitmap,
-        prompt: String,
-        onProgress: (Float) -> Unit
-    ): Bitmap {
-        onProgress(0.1f)
-        currentCoroutineContext().ensureActive()
-        val size = 512
-        val cropPixels = IntArray(size * size)
-        crop.getPixels(cropPixels, 0, size, 0, 0, size, size)
-        val maskPixels = IntArray(size * size)
-        mask.getPixels(maskPixels, 0, size, 0, 0, size, size)
-        val plane = size * size
-        val input = ByteBuffer.allocateDirect(4 * plane * 4).order(ByteOrder.nativeOrder())
-        for (index in 0 until plane) {
-            val erase = ((maskPixels[index] ushr 24) and 0xFF) / 255f
-            input.putFloat(index * 4, (1f - erase) - 0.5f)
+private class OrtInpaintSession(context: Context, fileName: String) {
+    private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
+    private val session: OrtSession = createOrtSession(
+        context, AiEraserModel,
+        AiEraserModel.file(context, fileName).absolutePath, threads = 6
+    )
+
+    fun run(inputs: Map<String, Pair<FloatBuffer, LongArray>>): List<FloatBuffer> {
+        val tensors = inputs.mapValues { (_, value) ->
+            OnnxTensor.createTensor(environment, value.first, value.second)
         }
-        for (channel in 0 until 3) {
-            val shift = 16 - channel * 8
-            for (index in 0 until plane) {
-                val erase = ((maskPixels[index] ushr 24) and 0xFF) / 255f
-                val value = ((cropPixels[index] shr shift) and 0xFF) / 127.5f - 1f
-                input.putFloat(((channel + 1) * plane + index) * 4, value * (1f - erase))
-            }
-        }
-        input.rewind()
-        val output = ByteBuffer.allocateDirect(3 * plane * 4).order(ByteOrder.nativeOrder())
-        val modelBytes = AiEraserModel.file(context, "migan_fp16.tflite").readBytes()
-        val modelBuffer = ByteBuffer.allocateDirect(modelBytes.size).order(ByteOrder.nativeOrder())
-        modelBuffer.put(modelBytes)
-        modelBuffer.rewind()
-        var tfliteModel: TfliteModel? = null
         try {
-            tfliteModel = createTfliteModel(context, AiEraserModel, modelBuffer, threads = 6)
-            onProgress(0.35f)
-            tfliteModel.interpreter.run(input, output)
+            val result = session.run(tensors)
+            try {
+                return result.map { entry ->
+                    val buffer = (entry.value as OnnxTensor).floatBuffer
+                    val copy = FloatBuffer.allocate(buffer.remaining())
+                    copy.put(buffer)
+                    copy.rewind()
+                    copy
+                }
+            } finally {
+                result.close()
+            }
         } finally {
-            tfliteModel?.close()
+            tensors.values.forEach { it.close() }
         }
-        currentCoroutineContext().ensureActive()
-        val pixels = IntArray(plane)
-        for (index in 0 until plane) {
-            val red = ((output.getFloat(index * 4) + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
-            val green = ((output.getFloat((plane + index) * 4) + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
-            val blue = ((output.getFloat((plane * 2 + index) * 4) + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
-            pixels[index] = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
+    }
+
+    fun runRaw(tensors: Map<String, OnnxTensor>): List<FloatBuffer> {
+        val result = session.run(tensors)
+        try {
+            return result.map { entry ->
+                val buffer = (entry.value as OnnxTensor).floatBuffer
+                val copy = FloatBuffer.allocate(buffer.remaining())
+                copy.put(buffer)
+                copy.rewind()
+                copy
+            }
+        } finally {
+            result.close()
         }
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
-        onProgress(1f)
-        return bitmap
+    }
+
+    fun close() {
+        runCatching { session.close() }
     }
 }
 
-private class DiffusionPipeline(
-    private val context: Context,
-    private val prefix: String,
-    private val steps: Int,
-    private val guidance: Float
-) : EraserPipeline {
-    private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private val latentSize = 64
-    private val latentPlane = latentSize * latentSize
-    private val alphasCumprod: DoubleArray = run {
-        val betas = DoubleArray(1000) { index ->
-            val start = sqrt(0.00085)
-            val end = sqrt(0.012)
-            val value = start + (end - start) * index / 999.0
-            value * value
-        }
-        val alphas = DoubleArray(1000)
-        var product = 1.0
-        for (index in 0 until 1000) {
-            product *= 1.0 - betas[index]
-            alphas[index] = product
-        }
-        alphas
+private fun bitmapToChw(bitmap: Bitmap, scale: Float, offset: Float): FloatBuffer {
+    val width = bitmap.width
+    val height = bitmap.height
+    val pixels = IntArray(width * height)
+    bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+    val plane = width * height
+    val buffer = FloatBuffer.allocate(3 * plane)
+    for (i in pixels.indices) {
+        val pixel = pixels[i]
+        buffer.put(i, ((pixel shr 16) and 0xFF) * scale + offset)
+        buffer.put(plane + i, ((pixel shr 8) and 0xFF) * scale + offset)
+        buffer.put(2 * plane + i, (pixel and 0xFF) * scale + offset)
+    }
+    buffer.rewind()
+    return buffer
+}
+
+private fun maskToBuffer(mask: Bitmap, invert: Boolean): FloatBuffer {
+    val width = mask.width
+    val height = mask.height
+    val pixels = IntArray(width * height)
+    mask.getPixels(pixels, 0, width, 0, 0, width, height)
+    val buffer = FloatBuffer.allocate(width * height)
+    for (i in pixels.indices) {
+        val hole = if (((pixels[i] ushr 24) and 0xFF) > 127) 1f else 0f
+        buffer.put(i, if (invert) 1f - hole else hole)
+    }
+    buffer.rewind()
+    return buffer
+}
+
+private fun chwToBitmap(buffer: FloatBuffer, size: Int, scale: Float, offset: Float): Bitmap {
+    val plane = size * size
+    val pixels = IntArray(plane)
+    for (i in 0 until plane) {
+        val red = (buffer.get(i) * scale + offset).roundToInt().coerceIn(0, 255)
+        val green = (buffer.get(plane + i) * scale + offset).roundToInt().coerceIn(0, 255)
+        val blue = (buffer.get(2 * plane + i) * scale + offset).roundToInt().coerceIn(0, 255)
+        pixels[i] = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
+    }
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
+    return bitmap
+}
+
+private class LamaPipeline(context: Context) : EraserPipeline {
+    private val model = OrtInpaintSession(context, "lama.onnx")
+
+    override suspend fun inpaint(
+        crop: Bitmap,
+        mask: Bitmap,
+        onProgress: (Float) -> Unit
+    ): Bitmap {
+        onProgress(0.15f)
+        val size = crop.width
+        val shape = longArrayOf(1, 3, size.toLong(), size.toLong())
+        val maskShape = longArrayOf(1, 1, size.toLong(), size.toLong())
+        val output = model.run(
+            mapOf(
+                "image" to (bitmapToChw(crop, 1f / 255f, 0f) to shape),
+                "mask" to (maskToBuffer(mask, invert = false) to maskShape)
+            )
+        )[0]
+        onProgress(0.95f)
+        return chwToBitmap(output, size, 1f, 0f)
     }
 
-    private var unetSession: OrtSession? = null
-    private var cachedPrompt: String? = null
-    private var cachedEmbeddings: FloatArray? = null
+    override fun close() = model.close()
+}
+
+private class MatPipeline(context: Context) : EraserPipeline {
+    private val model = OrtInpaintSession(context, "mat.onnx")
+
+    override suspend fun inpaint(
+        crop: Bitmap,
+        mask: Bitmap,
+        onProgress: (Float) -> Unit
+    ): Bitmap {
+        onProgress(0.15f)
+        val size = crop.width
+        val shape = longArrayOf(1, 3, size.toLong(), size.toLong())
+        val maskShape = longArrayOf(1, 1, size.toLong(), size.toLong())
+        val output = model.run(
+            mapOf(
+                "image" to (bitmapToChw(crop, 2f / 255f, -1f) to shape),
+                "mask" to (maskToBuffer(mask, invert = true) to maskShape)
+            )
+        )[0]
+        onProgress(0.95f)
+        return chwToBitmap(output, size, 127.5f, 127.5f)
+    }
+
+    override fun close() = model.close()
+}
+
+private class ZitsPipeline(context: Context) : EraserPipeline {
+    private val edgeLine = OrtInpaintSession(context, "zits_edge_line.onnx")
+    private val ssu = OrtInpaintSession(context, "zits_ssu.onnx")
+    private val inpaintModel = OrtInpaintSession(context, "zits_inpaint.onnx")
+
+    override suspend fun inpaint(
+        crop: Bitmap,
+        mask: Bitmap,
+        onProgress: (Float) -> Unit
+    ): Bitmap {
+        val size = crop.width
+        val half = size / 2
+        onProgress(0.05f)
+        val cropHalf = Bitmap.createScaledBitmap(crop, half, half, true)
+        val maskHalf = downscaleMask(mask, half)
+        val edge = cannyEdge(cropHalf)
+        val line = FloatBuffer.allocate(half * half)
+        val halfShape = longArrayOf(1, 1, half.toLong(), half.toLong())
+        val structure = edgeLine.run(
+            mapOf(
+                "image" to (bitmapToChw(cropHalf, 2f / 255f, -1f) to
+                    longArrayOf(1, 3, half.toLong(), half.toLong())),
+                "edge" to (edge to halfShape),
+                "line" to (line to halfShape),
+                "mask" to (maskHalf to halfShape)
+            )
+        )
+        cropHalf.recycle()
+        onProgress(0.35f)
+        val maskHalfArray = FloatArray(half * half)
+        maskHalf.rewind()
+        maskHalf.get(maskHalfArray)
+        val edgePred = structure[0]
+        val linePred = structure[1]
+        val edgeHalf = FloatBuffer.allocate(half * half)
+        val lineHalf = FloatBuffer.allocate(half * half)
+        for (i in 0 until half * half) {
+            val hole = maskHalfArray[i] > 0.5f
+            val edgeValue = if (hole) sigmoid(edgePred.get(i)) else edge.get(i)
+            edgeHalf.put(i, if (edgeValue >= 0.25f) 1f else 0f)
+            val lineValue = if (hole) sigmoid((linePred.get(i) + 0.05f) * 4f) else 0f
+            lineHalf.put(i, lineValue)
+        }
+        edgeHalf.rewind()
+        lineHalf.rewind()
+        val edgeFull = sharpenUpsample(edgeHalf, half)
+        val lineFull = sharpenUpsample(lineHalf, half)
+        onProgress(0.55f)
+        val maskArray = FloatArray(size * size)
+        val maskBuffer = maskToBuffer(mask, invert = false)
+        maskBuffer.get(maskArray)
+        val (relPos, direct) = maskedPositionalEncoding(maskArray, size)
+        val shape = longArrayOf(1, 1, size.toLong(), size.toLong())
+        val output = runInpaint(crop, maskArray, edgeFull, lineFull, relPos, direct, shape)
+        onProgress(0.95f)
+        return chwToBitmap(output, size, 255f, 0f)
+    }
+
+    private fun runInpaint(
+        crop: Bitmap,
+        maskArray: FloatArray,
+        edgeFull: FloatBuffer,
+        lineFull: FloatBuffer,
+        relPos: LongArray,
+        direct: LongArray,
+        shape: LongArray
+    ): FloatBuffer {
+        val size = crop.width
+        val environment = OrtEnvironment.getEnvironment()
+        val sessionField = inpaintModel
+        val maskBuffer = FloatBuffer.allocate(size * size)
+        maskBuffer.put(maskArray)
+        maskBuffer.rewind()
+        val tensors = mutableListOf<OnnxTensor>()
+        fun floatTensor(buffer: FloatBuffer, tensorShape: LongArray): OnnxTensor {
+            val tensor = OnnxTensor.createTensor(environment, buffer, tensorShape)
+            tensors += tensor
+            return tensor
+        }
+        fun longTensor(values: LongArray, tensorShape: LongArray): OnnxTensor {
+            val tensor = OnnxTensor.createTensor(environment, java.nio.LongBuffer.wrap(values), tensorShape)
+            tensors += tensor
+            return tensor
+        }
+        try {
+            return sessionField.runRaw(
+                mapOf(
+                    "image" to floatTensor(
+                        bitmapToChw(crop, 1f / 255f, 0f),
+                        longArrayOf(1, 3, size.toLong(), size.toLong())
+                    ),
+                    "mask" to floatTensor(maskBuffer, shape),
+                    "edge" to floatTensor(edgeFull, shape),
+                    "line" to floatTensor(lineFull, shape),
+                    "rel_pos" to longTensor(relPos, longArrayOf(1, size.toLong(), size.toLong())),
+                    "direct" to longTensor(direct, longArrayOf(1, size.toLong(), size.toLong(), 4))
+                )
+            )[0]
+        } finally {
+            tensors.forEach { it.close() }
+        }
+    }
+
+    private fun sharpenUpsample(input: FloatBuffer, half: Int): FloatBuffer {
+        val shape = longArrayOf(1, 1, half.toLong(), half.toLong())
+        val output = ssu.run(mapOf("input" to (input to shape)))[0]
+        val result = FloatBuffer.allocate(output.remaining())
+        while (output.hasRemaining()) {
+            result.put(sigmoid((output.get() + 2f) * 2f))
+        }
+        result.rewind()
+        return result
+    }
+
+    private fun downscaleMask(mask: Bitmap, half: Int): FloatBuffer {
+        val size = mask.width
+        val pixels = IntArray(size * size)
+        mask.getPixels(pixels, 0, size, 0, 0, size, size)
+        val buffer = FloatBuffer.allocate(half * half)
+        val block = size / half
+        for (y in 0 until half) {
+            for (x in 0 until half) {
+                var hole = 0f
+                for (dy in 0 until block) {
+                    for (dx in 0 until block) {
+                        val alpha = (pixels[(y * block + dy) * size + x * block + dx] ushr 24) and 0xFF
+                        if (alpha > 127) hole = 1f
+                    }
+                }
+                buffer.put(y * half + x, hole)
+            }
+        }
+        buffer.rewind()
+        return buffer
+    }
+
+    private fun cannyEdge(bitmap: Bitmap): FloatBuffer {
+        val width = bitmap.width
+        val height = bitmap.height
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val gray = FloatArray(width * height)
+        for (i in pixels.indices) {
+            val pixel = pixels[i]
+            gray[i] = (0.299f * ((pixel shr 16) and 0xFF) +
+                0.587f * ((pixel shr 8) and 0xFF) +
+                0.114f * (pixel and 0xFF)) / 255f
+        }
+        val blurred = gaussianBlur(gray, width, height)
+        val magnitude = FloatArray(width * height)
+        val direction = IntArray(width * height)
+        for (y in 1 until height - 1) {
+            for (x in 1 until width - 1) {
+                val i = y * width + x
+                val gx = -blurred[i - width - 1] - 2f * blurred[i - 1] - blurred[i + width - 1] +
+                    blurred[i - width + 1] + 2f * blurred[i + 1] + blurred[i + width + 1]
+                val gy = -blurred[i - width - 1] - 2f * blurred[i - width] - blurred[i - width + 1] +
+                    blurred[i + width - 1] + 2f * blurred[i + width] + blurred[i + width + 1]
+                magnitude[i] = kotlin.math.sqrt(gx * gx + gy * gy)
+                val angle = kotlin.math.atan2(gy, gx) * 180f / Math.PI.toFloat()
+                direction[i] = when {
+                    angle < 22.5f && angle >= -22.5f || angle >= 157.5f || angle < -157.5f -> 0
+                    angle >= 22.5f && angle < 67.5f || angle < -112.5f && angle >= -157.5f -> 1
+                    angle >= 67.5f && angle < 112.5f || angle < -67.5f && angle >= -112.5f -> 2
+                    else -> 3
+                }
+            }
+        }
+        val suppressed = FloatArray(width * height)
+        for (y in 1 until height - 1) {
+            for (x in 1 until width - 1) {
+                val i = y * width + x
+                val (a, b) = when (direction[i]) {
+                    0 -> magnitude[i - 1] to magnitude[i + 1]
+                    1 -> magnitude[i - width + 1] to magnitude[i + width - 1]
+                    2 -> magnitude[i - width] to magnitude[i + width]
+                    else -> magnitude[i - width - 1] to magnitude[i + width + 1]
+                }
+                if (magnitude[i] >= a && magnitude[i] >= b) suppressed[i] = magnitude[i]
+            }
+        }
+        val output = FloatBuffer.allocate(width * height)
+        val strong = BooleanArray(width * height)
+        val weak = BooleanArray(width * height)
+        for (i in suppressed.indices) {
+            if (suppressed[i] >= 0.2f) strong[i] = true
+            else if (suppressed[i] >= 0.1f) weak[i] = true
+        }
+        val queue = ArrayDeque<Int>()
+        val edge = BooleanArray(width * height)
+        for (i in strong.indices) {
+            if (strong[i]) {
+                edge[i] = true
+                queue.add(i)
+            }
+        }
+        while (queue.isNotEmpty()) {
+            val i = queue.removeFirst()
+            val x = i % width
+            val y = i / width
+            for (dy in -1..1) {
+                for (dx in -1..1) {
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
+                    val next = ny * width + nx
+                    if (weak[next] && !edge[next]) {
+                        edge[next] = true
+                        queue.add(next)
+                    }
+                }
+            }
+        }
+        for (i in edge.indices) output.put(i, if (edge[i]) 1f else 0f)
+        output.rewind()
+        return output
+    }
+
+    private fun gaussianBlur(gray: FloatArray, width: Int, height: Int): FloatArray {
+        val kernel = floatArrayOf(0.06136f, 0.24477f, 0.38774f, 0.24477f, 0.06136f)
+        val temp = FloatArray(width * height)
+        val result = FloatArray(width * height)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                var sum = 0f
+                for (k in -2..2) {
+                    sum += kernel[k + 2] * gray[y * width + (x + k).coerceIn(0, width - 1)]
+                }
+                temp[y * width + x] = sum
+            }
+        }
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                var sum = 0f
+                for (k in -2..2) {
+                    sum += kernel[k + 2] * temp[(y + k).coerceIn(0, height - 1) * width + x]
+                }
+                result[y * width + x] = sum
+            }
+        }
+        return result
+    }
+
+    private fun maskedPositionalEncoding(
+        mask: FloatArray,
+        size: Int
+    ): Pair<LongArray, LongArray> {
+        val half = size / 2
+        val distance = IntArray(half * half) { -1 }
+        val queue = ArrayDeque<Int>()
+        for (y in 0 until half) {
+            for (x in 0 until half) {
+                var hole = false
+                for (dy in 0..1) {
+                    for (dx in 0..1) {
+                        if (mask[(y * 2 + dy) * size + x * 2 + dx] > 0.5f) hole = true
+                    }
+                }
+                if (!hole) {
+                    distance[y * half + x] = 0
+                    queue.add(y * half + x)
+                }
+            }
+        }
+        val nearestX = IntArray(half * half)
+        val nearestY = IntArray(half * half)
+        for (i in distance.indices) {
+            if (distance[i] == 0) {
+                nearestX[i] = i % half
+                nearestY[i] = i / half
+            }
+        }
+        while (queue.isNotEmpty()) {
+            val i = queue.removeFirst()
+            val x = i % half
+            val y = i / half
+            for (dy in -1..1) {
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx < 0 || ny < 0 || nx >= half || ny >= half) continue
+                    val next = ny * half + nx
+                    if (distance[next] < 0) {
+                        distance[next] = distance[i] + 1
+                        nearestX[next] = nearestX[i]
+                        nearestY[next] = nearestY[i]
+                        queue.add(next)
+                    }
+                }
+            }
+        }
+        val relPos = LongArray(size * size)
+        val direct = LongArray(size * size * 4)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val i = y * size + x
+                if (mask[i] <= 0.5f) continue
+                val hx = x / 2
+                val hy = y / 2
+                val hi = hy * half + hx
+                val dist = if (distance[hi] < 0) 127 else min(127, distance[hi])
+                relPos[i] = dist.toLong()
+                val dx = nearestX[hi] - hx
+                val dy = nearestY[hi] - hy
+                val base = i * 4
+                direct[base] = if (dy < 0 && kotlin.math.abs(dy) >= kotlin.math.abs(dx)) 1L else 0L
+                direct[base + 1] = if (dy > 0 && kotlin.math.abs(dy) >= kotlin.math.abs(dx)) 1L else 0L
+                direct[base + 2] = if (dx < 0 && kotlin.math.abs(dx) > kotlin.math.abs(dy)) 1L else 0L
+                direct[base + 3] = if (dx > 0 && kotlin.math.abs(dx) > kotlin.math.abs(dy)) 1L else 0L
+            }
+        }
+        return relPos to direct
+    }
+
+    private fun sigmoid(value: Float): Float = 1f / (1f + exp(-value))
 
     override fun close() {
-        runCatching { unetSession?.close() }
-        unetSession = null
-    }
-
-    private fun session(path: String): OrtSession = createOrtSession(
-        context, AiEraserModel, AiEraserModel.file(context, path).absolutePath,
-        threads = 4, lowMemory = true
-    )
-
-    private fun runFloat(
-        session: OrtSession,
-        inputs: Map<String, OnnxTensor>,
-        outputName: String
-    ): FloatArray {
-        session.run(inputs).use { result ->
-            val tensor = result.get(outputName).get() as OnnxTensor
-            return when (tensor.info.type) {
-                OnnxJavaType.FLOAT16 -> {
-                    val buffer = tensor.shortBuffer
-                    FloatArray(buffer.remaining()) { halfToFloat(buffer.get(it)) }
-                }
-                OnnxJavaType.BFLOAT16 -> {
-                    val buffer = tensor.shortBuffer
-                    FloatArray(buffer.remaining()) {
-                        Float.fromBits((buffer.get(it).toInt() and 0xFFFF) shl 16)
-                    }
-                }
-                OnnxJavaType.DOUBLE -> {
-                    val buffer = tensor.doubleBuffer
-                    FloatArray(buffer.remaining()) { buffer.get(it).toFloat() }
-                }
-                else -> {
-                    val buffer = tensor.floatBuffer
-                    val values = FloatArray(buffer.remaining())
-                    buffer.get(values)
-                    values
-                }
-            }
-        }
-    }
-
-    private fun halfToFloat(bits: Short): Float {
-        val value = bits.toInt() and 0xFFFF
-        val sign = (value ushr 15) and 1
-        val exponent = (value ushr 10) and 0x1F
-        val fraction = value and 0x3FF
-        val result = when {
-            exponent == 0 -> fraction / 1024f * 0.00006103515625f
-            exponent == 31 -> if (fraction == 0) Float.POSITIVE_INFINITY else Float.NaN
-            else -> (1f + fraction / 1024f) * Math.pow(2.0, (exponent - 15).toDouble()).toFloat()
-        }
-        return if (sign == 1) -result else result
-    }
-
-    private fun floatToHalf(value: Float): Short {
-        if (value.isNaN()) return 0x7E00.toShort()
-        val bits = value.toRawBits()
-        val sign = (bits ushr 16) and 0x8000
-        var exponent = ((bits ushr 23) and 0xFF) - 112
-        var fraction = bits and 0x7FFFFF
-        if (exponent >= 31) return (sign or 0x7C00).toShort()
-        if (exponent <= 0) {
-            if (exponent < -10) return sign.toShort()
-            fraction = fraction or 0x800000
-            val shift = 14 - exponent
-            var halfFraction = fraction ushr shift
-            if ((fraction ushr (shift - 1)) and 1 != 0 &&
-                ((halfFraction and 1) != 0 || (fraction and ((1 shl (shift - 1)) - 1)) != 0)
-            ) {
-                halfFraction++
-            }
-            return (sign or halfFraction).toShort()
-        }
-        if ((fraction and 0x1000) != 0 && ((fraction and 0x2000) != 0 || (fraction and 0xFFF) != 0)) {
-            fraction += 0x2000
-            if ((fraction and 0x800000) != 0) {
-                fraction = 0
-                exponent++
-                if (exponent >= 31) return (sign or 0x7C00).toShort()
-            }
-        }
-        return (sign or (exponent shl 10) or (fraction ushr 13)).toShort()
-    }
-
-    private fun floatTensor(
-        session: OrtSession,
-        name: String,
-        values: FloatArray,
-        shape: LongArray
-    ): OnnxTensor {
-        val type = (session.inputInfo[name]?.info as? TensorInfo)?.type
-        return when (type) {
-            OnnxJavaType.FLOAT16 -> {
-                val buffer = ByteBuffer.allocateDirect(values.size * 2)
-                    .order(ByteOrder.nativeOrder())
-                val shorts = buffer.asShortBuffer()
-                for (value in values) shorts.put(floatToHalf(value))
-                buffer.rewind()
-                OnnxTensor.createTensor(env, buffer, shape, OnnxJavaType.FLOAT16)
-            }
-            OnnxJavaType.BFLOAT16 -> {
-                val buffer = ByteBuffer.allocateDirect(values.size * 2)
-                    .order(ByteOrder.nativeOrder())
-                val shorts = buffer.asShortBuffer()
-                for (value in values) shorts.put((value.toRawBits() ushr 16).toShort())
-                buffer.rewind()
-                OnnxTensor.createTensor(env, buffer, shape, OnnxJavaType.BFLOAT16)
-            }
-            OnnxJavaType.DOUBLE -> OnnxTensor.createTensor(
-                env,
-                java.nio.DoubleBuffer.wrap(DoubleArray(values.size) { values[it].toDouble() }),
-                shape
-            )
-            else -> OnnxTensor.createTensor(env, FloatBuffer.wrap(values), shape)
-        }
-    }
-
-    private fun intTensor(
-        session: OrtSession,
-        name: String,
-        values: LongArray,
-        shape: LongArray
-    ): OnnxTensor {
-        val type = (session.inputInfo[name]?.info as? TensorInfo)?.type
-        return if (type == OnnxJavaType.INT32) {
-            OnnxTensor.createTensor(
-                env,
-                java.nio.IntBuffer.wrap(IntArray(values.size) { values[it].toInt() }),
-                shape
-            )
-        } else {
-            OnnxTensor.createTensor(env, LongBuffer.wrap(values), shape)
-        }
-    }
-
-    private fun timestepTensor(session: OrtSession, timestep: Int): OnnxTensor {
-        val info = session.inputInfo["timestep"]?.info as? TensorInfo
-        val shape = info?.shape?.map { if (it <= 0L) 1L else it }?.toLongArray()
-            ?: longArrayOf()
-        val count = shape.fold(1L) { acc, value -> acc * value }.toInt().coerceAtLeast(1)
-        return when (info?.type) {
-            OnnxJavaType.INT64 -> OnnxTensor.createTensor(
-                env, LongBuffer.wrap(LongArray(count) { timestep.toLong() }), shape
-            )
-            OnnxJavaType.INT32 -> OnnxTensor.createTensor(
-                env, java.nio.IntBuffer.wrap(IntArray(count) { timestep }), shape
-            )
-            else -> floatTensor(
-                session, "timestep", FloatArray(count) { timestep.toFloat() }, shape
-            )
-        }
-    }
-
-    override suspend fun inpaint(
-        crop: Bitmap,
-        mask: Bitmap,
-        prompt: String,
-        onProgress: (Float) -> Unit
-    ): Bitmap {
-        val cleanPrompt = prompt.trim().ifEmpty {
-            "seamless natural background matching the surrounding photo, photorealistic, high detail"
-        }
-        val negative = "blurry, distorted, deformed, watermark, text, artifacts, low quality"
-        onProgress(0.02f)
-        val textEmbeddings = if (cachedPrompt == cleanPrompt && cachedEmbeddings != null) {
-            cachedEmbeddings!!
-        } else {
-            encodeText(cleanPrompt, negative).also {
-                cachedPrompt = cleanPrompt
-                cachedEmbeddings = it
-            }
-        }
-        currentCoroutineContext().ensureActive()
-        onProgress(0.06f)
-        val maskedLatent = encodeMaskedImage(crop, mask)
-        currentCoroutineContext().ensureActive()
-        onProgress(0.1f)
-        val maskLatent = downsampleMask(mask)
-        var latent = gaussianLatent()
-        val timesteps = IntArray(steps) { index ->
-            (951f - index * (951f / max(1, steps - 1))).roundToInt().coerceAtLeast(1)
-        }
-        val unet = unetSession ?: session(prefix + "unet/model.onnx").also { unetSession = it }
-        run {
-            val input = FloatArray(9 * latentPlane)
-            System.arraycopy(maskLatent, 0, input, 4 * latentPlane, latentPlane)
-            System.arraycopy(maskedLatent, 0, input, 5 * latentPlane, 4 * latentPlane)
-            for ((stepIndex, timestep) in timesteps.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                System.arraycopy(latent, 0, input, 0, 4 * latentPlane)
-                val predictions = Array(2) { batch ->
-                    currentCoroutineContext().ensureActive()
-                    val sampleTensor = floatTensor(unet, "sample", input, longArrayOf(1, 9, 64, 64))
-                    val timestepTensor = timestepTensor(unet, timestep)
-                    val textTensor = floatTensor(
-                        unet,
-                        "encoder_hidden_states",
-                        textEmbeddings.copyOfRange(batch * 77 * 768, (batch + 1) * 77 * 768),
-                        longArrayOf(1, 77, 768)
-                    )
-                    try {
-                        runFloat(
-                            unet,
-                            mapOf(
-                                "sample" to sampleTensor,
-                                "timestep" to timestepTensor,
-                                "encoder_hidden_states" to textTensor
-                            ),
-                            "out_sample"
-                        )
-                    } finally {
-                        sampleTensor.close()
-                        timestepTensor.close()
-                        textTensor.close()
-                    }
-                }
-                val noise = FloatArray(4 * latentPlane)
-                for (index in noise.indices) {
-                    val unconditional = predictions[0][index]
-                    val conditional = predictions[1][index]
-                    noise[index] = unconditional + guidance * (conditional - unconditional)
-                }
-                latent = ddimStep(latent, noise, timestep, timesteps.getOrNull(stepIndex + 1))
-                onProgress(0.1f + 0.82f * (stepIndex + 1) / steps)
-            }
-        }
-        currentCoroutineContext().ensureActive()
-        val bitmap = decodeLatent(latent)
-        onProgress(1f)
-        return bitmap
-    }
-
-    private fun encodeText(prompt: String, negative: String): FloatArray {
-        val tokenizer = ClipTokenizer(
-            AiEraserModel.file(context, prefix + "tokenizer/vocab.json"),
-            AiEraserModel.file(context, prefix + "tokenizer/merges.txt")
-        )
-        val encoded = listOf(tokenizer.encode(negative), tokenizer.encode(prompt))
-        val embeddings = FloatArray(2 * 77 * 768)
-        session(prefix + "text_encoder/model.onnx").use { encoder ->
-            for (batch in 0 until 2) {
-                val ids = LongArray(77) { encoded[batch][it].toLong() }
-                val input = intTensor(encoder, "input_ids", ids, longArrayOf(1, 77))
-                val mask = if ("attention_mask" in encoder.inputNames) {
-                    intTensor(encoder, "attention_mask", LongArray(77) { 1L }, longArrayOf(1, 77))
-                } else {
-                    null
-                }
-                try {
-                    val inputs = if (mask == null) {
-                        mapOf("input_ids" to input)
-                    } else {
-                        mapOf("input_ids" to input, "attention_mask" to mask)
-                    }
-                    val output = runFloat(encoder, inputs, "last_hidden_state")
-                    System.arraycopy(output, 0, embeddings, batch * 77 * 768, 77 * 768)
-                } finally {
-                    input.close()
-                    mask?.close()
-                }
-            }
-        }
-        return embeddings
-    }
-
-    private fun encodeMaskedImage(crop: Bitmap, mask: Bitmap): FloatArray {
-        val size = 512
-        val cropPixels = IntArray(size * size)
-        crop.getPixels(cropPixels, 0, size, 0, 0, size, size)
-        val maskPixels = IntArray(size * size)
-        mask.getPixels(maskPixels, 0, size, 0, 0, size, size)
-        val plane = size * size
-        val input = FloatArray(3 * plane)
-        for (index in 0 until plane) {
-            val erased = ((maskPixels[index] ushr 24) and 0xFF) > 127
-            val pixel = cropPixels[index]
-            input[index] = if (erased) 0f else ((pixel shr 16) and 0xFF) / 127.5f - 1f
-            input[plane + index] = if (erased) 0f else ((pixel shr 8) and 0xFF) / 127.5f - 1f
-            input[plane * 2 + index] = if (erased) 0f else (pixel and 0xFF) / 127.5f - 1f
-        }
-        session(prefix + "vae_encoder/model.onnx").use { encoder ->
-            val tensor = floatTensor(encoder, "sample", input, longArrayOf(1, 3, 512, 512))
-            try {
-                val outputName = if ("latent_dist" in encoder.outputNames) {
-                    "latent_dist"
-                } else {
-                    "latent_sample"
-                }
-                val distribution = runFloat(encoder, mapOf("sample" to tensor), outputName)
-                return FloatArray(4 * latentPlane) { index -> distribution[index] * 0.18215f }
-            } finally {
-                tensor.close()
-            }
-        }
-    }
-
-    private fun downsampleMask(mask: Bitmap): FloatArray {
-        val small = Bitmap.createScaledBitmap(mask, latentSize, latentSize, true)
-        val pixels = IntArray(latentPlane)
-        small.getPixels(pixels, 0, latentSize, 0, 0, latentSize, latentSize)
-        small.recycle()
-        return FloatArray(latentPlane) { index ->
-            if (((pixels[index] ushr 24) and 0xFF) > 127) 1f else 0f
-        }
-    }
-
-    private fun gaussianLatent(): FloatArray {
-        val random = Random(System.nanoTime())
-        return FloatArray(4 * latentPlane) {
-            var u = 0.0
-            while (u == 0.0) u = random.nextDouble()
-            val v = random.nextDouble()
-            (sqrt(-2.0 * ln(u)) * kotlin.math.cos(2.0 * Math.PI * v)).toFloat()
-        }
-    }
-
-    private fun ddimStep(
-        latent: FloatArray,
-        noise: FloatArray,
-        timestep: Int,
-        previousTimestep: Int?
-    ): FloatArray {
-        val alpha = alphasCumprod[timestep]
-        val alphaPrevious = if (previousTimestep == null) 1.0 else alphasCumprod[previousTimestep]
-        val sqrtAlpha = sqrt(alpha)
-        val sqrtOneMinusAlpha = sqrt(1.0 - alpha)
-        val sqrtAlphaPrevious = sqrt(alphaPrevious)
-        val sqrtOneMinusAlphaPrevious = sqrt(1.0 - alphaPrevious)
-        return FloatArray(latent.size) { index ->
-            val predictedOriginal =
-                (latent[index] - sqrtOneMinusAlpha * noise[index]) / sqrtAlpha
-            (sqrtAlphaPrevious * predictedOriginal +
-                sqrtOneMinusAlphaPrevious * noise[index]).toFloat()
-        }
-    }
-
-    private fun decodeLatent(latent: FloatArray): Bitmap {
-        val scaled = FloatArray(latent.size) { index -> latent[index] / 0.18215f }
-        session(prefix + "vae_decoder/model.onnx").use { decoder ->
-            val tensor = floatTensor(decoder, "latent_sample", scaled, longArrayOf(1, 4, 64, 64))
-            try {
-                val output = runFloat(decoder, mapOf("latent_sample" to tensor), "sample")
-                val size = 512
-                val plane = size * size
-                val pixels = IntArray(plane)
-                for (index in 0 until plane) {
-                    val red = ((output[index] + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
-                    val green = ((output[plane + index] + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
-                    val blue = ((output[plane * 2 + index] + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
-                    pixels[index] = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
-                }
-                val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
-                return bitmap
-            } finally {
-                tensor.close()
-            }
-        }
-    }
-}
-
-private class ClipTokenizer(vocabFile: File, mergesFile: File) {
-    private val encoder: Map<String, Int> = run {
-        val json = JSONObject(vocabFile.readText())
-        val map = HashMap<String, Int>(json.length())
-        val keys = json.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            map[key] = json.getInt(key)
-        }
-        map
-    }
-    private val ranks: Map<Pair<String, String>, Int> = run {
-        val map = HashMap<Pair<String, String>, Int>()
-        mergesFile.readLines().drop(1).forEachIndexed { index, line ->
-            val parts = line.trim().split(" ")
-            if (parts.size == 2) map[parts[0] to parts[1]] = index
-        }
-        map
-    }
-    private val byteEncoder: Map<Int, Char> = run {
-        val bytes = mutableListOf<Int>()
-        bytes.addAll((33..126).toList())
-        bytes.addAll((161..172).toList())
-        bytes.addAll((174..255).toList())
-        val chars = bytes.map { it.toChar() }.toMutableList()
-        var extra = 0
-        for (byte in 0..255) {
-            if (byte !in bytes) {
-                bytes.add(byte)
-                chars.add((256 + extra).toChar())
-                extra++
-            }
-        }
-        bytes.zip(chars).toMap()
-    }
-    private val pattern = Regex(
-        "<\\|startoftext\\|>|<\\|endoftext\\|>|'s|'t|'re|'ve|'m|'ll|'d|[\\p{L}]+|[\\p{N}]|[^\\s\\p{L}\\p{N}]+",
-        RegexOption.IGNORE_CASE
-    )
-    private val cache = HashMap<String, String>()
-
-    fun encode(text: String): IntArray {
-        val tokens = mutableListOf(49406)
-        val cleaned = text.lowercase().replace(Regex("\\s+"), " ").trim()
-        for (match in pattern.findAll(cleaned)) {
-            val bytes = match.value.toByteArray(Charsets.UTF_8)
-            val encoded = bytes.map { byteEncoder[it.toInt() and 0xFF]!! }.joinToString("")
-            for (piece in bpe(encoded).split(" ")) {
-                encoder[piece]?.let { tokens.add(it) }
-            }
-            if (tokens.size >= 76) break
-        }
-        val trimmed = tokens.take(76).toMutableList()
-        trimmed.add(49407)
-        while (trimmed.size < 77) trimmed.add(49407)
-        return trimmed.toIntArray()
-    }
-
-    private fun bpe(token: String): String {
-        cache[token]?.let { return it }
-        var word = token.map { it.toString() }.toMutableList()
-        if (word.isEmpty()) return token
-        word[word.lastIndex] = word.last() + "</w>"
-        while (word.size > 1) {
-            var bestRank = Int.MAX_VALUE
-            var bestPair: Pair<String, String>? = null
-            for (index in 0 until word.size - 1) {
-                val pair = word[index] to word[index + 1]
-                val rank = ranks[pair] ?: continue
-                if (rank < bestRank) {
-                    bestRank = rank
-                    bestPair = pair
-                }
-            }
-            val pair = bestPair ?: break
-            val merged = mutableListOf<String>()
-            var index = 0
-            while (index < word.size) {
-                if (index < word.size - 1 && word[index] == pair.first && word[index + 1] == pair.second) {
-                    merged.add(pair.first + pair.second)
-                    index += 2
-                } else {
-                    merged.add(word[index])
-                    index++
-                }
-            }
-            word = merged
-            if (word.size == 1) break
-        }
-        val result = word.joinToString(" ")
-        cache[token] = result
-        return result
+        edgeLine.close()
+        ssu.close()
+        inpaintModel.close()
     }
 }
