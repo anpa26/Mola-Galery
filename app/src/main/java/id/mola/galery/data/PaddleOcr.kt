@@ -39,7 +39,11 @@ class PaddleOcr(context: Context) {
 
     private fun createSession(context: Context, name: String): OrtSession =
         createOrtSession(
-            context, FeatureModel, FeatureModel.file(context, name).readBytes(), threads = 4
+            context,
+            FeatureModel,
+            FeatureModel.file(context, name).readBytes(),
+            threads = 2,
+            forcePlainCpu = true
         )
 
     fun recognize(source: Bitmap): String {
@@ -160,16 +164,27 @@ class PaddleOcr(context: Context) {
             .take(60)
     }
 
-    private fun recognizeBoxes(source: Bitmap, boxes: List<Rect>): String {
-        val crops = boxes.map { box ->
-            val crop = Bitmap.createBitmap(source, box.left, box.top, box.width(), box.height())
-            val targetWidth = (48f * box.width() / max(1, box.height())).roundToInt()
+    private fun recognizeBoxes(source: Bitmap, boxes: List<Rect>): String =
+        boxes.chunked(8)
+            .map { recognizeBoxBatch(source, it) }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+
+    private fun recognizeBoxBatch(source: Bitmap, boxes: List<Rect>): String {
+        val crops = boxes.mapNotNull { box ->
+            val left = box.left.coerceIn(0, source.width - 1)
+            val top = box.top.coerceIn(0, source.height - 1)
+            val right = box.right.coerceIn(left + 1, source.width)
+            val bottom = box.bottom.coerceIn(top + 1, source.height)
+            val crop = Bitmap.createBitmap(source, left, top, right - left, bottom - top)
+            val targetWidth = (48f * crop.width / max(1, crop.height)).roundToInt()
                 .coerceIn(16, 640)
             val scaled = Bitmap.createScaledBitmap(crop, targetWidth, 48, true)
             if (scaled != crop) crop.recycle()
             scaled
         }
         try {
+            if (crops.isEmpty()) return ""
             val batch = crops.size
             val maxWidth = crops.maxOf { it.width }
             val plane = 48 * maxWidth
@@ -195,11 +210,15 @@ class PaddleOcr(context: Context) {
             try {
                 val result = recSession.run(mapOf("x" to tensor))
                 try {
-                    val output = result[0] as OnnxTensor
+                    val output = result[0] as? OnnxTensor ?: return ""
                     val shape = output.info.shape
+                    if (shape.size < 3 || shape[0] < batch || shape[1] <= 0 || shape[2] <= 1) {
+                        return ""
+                    }
                     val steps = shape[1].toInt()
                     val classes = shape[2].toInt()
                     val values = output.floatBuffer
+                    if (values.capacity() < batch * steps * classes) return ""
                     val lines = mutableListOf<String>()
                     for (index in 0 until batch) {
                         val builder = StringBuilder()

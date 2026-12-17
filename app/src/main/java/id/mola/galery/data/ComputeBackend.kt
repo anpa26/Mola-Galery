@@ -110,9 +110,15 @@ private fun ortOptions(
     backend: ComputeBackend,
     attempt: Int,
     threads: Int,
-    lowMemory: Boolean
+    lowMemory: Boolean,
+    forcePlainCpu: Boolean = false
 ): OrtSession.SessionOptions {
     val options = OrtSession.SessionOptions()
+    if (forcePlainCpu) {
+        options.setIntraOpNumThreads(threads)
+        options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        return options
+    }
     if (lowMemory) {
         options.setInterOpNumThreads(1)
         options.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
@@ -172,13 +178,15 @@ fun createOrtSession(
     pack: OptionalModelPack,
     model: ByteArray,
     threads: Int,
-    lowMemory: Boolean = false
+    lowMemory: Boolean = false,
+    forcePlainCpu: Boolean = false
 ): OrtSession {
     val backend = pack.selectedCompute(context)
     var lastError: Throwable? = null
-    for (attempt in 0 until ortAttemptCount(backend)) {
+    val attempts = if (forcePlainCpu) 1 else ortAttemptCount(backend)
+    for (attempt in 0 until attempts) {
         val options = try {
-            ortOptions(backend, attempt, threads, lowMemory)
+            ortOptions(backend, attempt, threads, lowMemory, forcePlainCpu)
         } catch (error: Throwable) {
             lastError = error
             continue
@@ -199,13 +207,15 @@ fun createOrtSession(
     pack: OptionalModelPack,
     modelPath: String,
     threads: Int,
-    lowMemory: Boolean = false
+    lowMemory: Boolean = false,
+    forcePlainCpu: Boolean = false
 ): OrtSession {
     val backend = pack.selectedCompute(context)
     var lastError: Throwable? = null
-    for (attempt in 0 until ortAttemptCount(backend)) {
+    val attempts = if (forcePlainCpu) 1 else ortAttemptCount(backend)
+    for (attempt in 0 until attempts) {
         val options = try {
-            ortOptions(backend, attempt, threads, lowMemory)
+            ortOptions(backend, attempt, threads, lowMemory, forcePlainCpu)
         } catch (error: Throwable) {
             lastError = error
             continue
