@@ -477,9 +477,8 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             blurDp = 4f,
                             lensScale = 0.35f,
                             brightness = -0.08f,
-                            highlightAlpha = 0.18f
+                            highlightAlpha = 0f
                         )
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.08f), sheetShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -504,7 +503,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                     }
                     Spacer(modifier = Modifier.height(24.dp))
                     Text(
-                        text = "Privacy for Your Photos",
+                        text = "Privacy for your Media",
                         color = AppTheme.text,
                         fontSize = 30.sp,
                         fontWeight = FontWeight.Bold,
@@ -513,9 +512,9 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                     Spacer(modifier = Modifier.height(18.dp))
                     Text(
                         text = if (denied) {
-                            "Access is still off. Tap Continue to try again, or open Settings to allow it there."
+                            "Access is still off. Tap Continue to try again,\nor open Settings to allow\nit there."
                         } else {
-                            "Your library stays on this device. Allow all photos and videos, or select only the items you want to show."
+                            "Your library stays on this device. Allow all\nphotos and videos, or select only\nthe items you want to show."
                         },
                         color = if (denied) Color(0xFFFF9F0A) else AppTheme.secondary,
                         fontSize = 16.sp,
