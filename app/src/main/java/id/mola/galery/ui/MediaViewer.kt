@@ -10,6 +10,8 @@ import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -34,6 +36,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,6 +97,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -153,23 +157,36 @@ fun MediaViewer(
 ) {
     androidx.compose.runtime.DisposableEffect(Unit) { AppTheme.forceDark = true; onDispose { AppTheme.forceDark = false } }
     val context = LocalContext.current
-    DisposableEffect(fullHdr) {
+    val pagerState = rememberPagerState(initialPage = initialIndex) { items.size }
+    val currentItem = items[pagerState.currentPage]
+    var currentHasGainmap by remember(currentItem.uri) { mutableStateOf(false) }
+    var currentWideGamut by remember(currentItem.uri) { mutableStateOf(false) }
+    DisposableEffect(fullHdr, currentItem.uri, currentHasGainmap, currentWideGamut) {
         val window = (context as? android.app.Activity)?.window
-        val attributes = window?.attributes
-        if (fullHdr && attributes != null) {
-            attributes.screenBrightness = 1f
+        val hdrActive = fullHdr && !currentItem.video && currentHasGainmap &&
+            Build.VERSION.SDK_INT >= 34
+        if (window != null) {
+            window.colorMode = when {
+                hdrActive -> android.content.pm.ActivityInfo.COLOR_MODE_HDR
+                !currentItem.video && currentWideGamut ->
+                    android.content.pm.ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+                else -> android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
+            }
+            val attributes = window.attributes
+            attributes.screenBrightness = if (hdrActive) 1f
+                else android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             window.attributes = attributes
         }
         onDispose {
-            val restoredAttributes = window?.attributes
-            if (restoredAttributes != null) {
-                restoredAttributes.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            if (window != null) {
+                window.colorMode = android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
+                val restoredAttributes = window.attributes
+                restoredAttributes.screenBrightness =
+                    android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 window.attributes = restoredAttributes
             }
         }
     }
-    val pagerState = rememberPagerState(initialPage = initialIndex) { items.size }
-    val currentItem = items[pagerState.currentPage]
     var backdropGeneration by remember { mutableIntStateOf(0) }
     val glassBackdrop = rememberGlassBackdrop(backdropGeneration)
     var infoOpen by remember { mutableStateOf(false) }
@@ -369,7 +386,14 @@ fun MediaViewer(
                     )
                     else -> ZoomableImage(
                         item, zoomToFill,
-                        if (pagerState.currentPage == page) editState else EditState()
+                        if (pagerState.currentPage == page) editState else EditState(),
+                        isCurrent = pagerState.currentPage == page,
+                        onHdrState = { gainmap, wideGamut ->
+                            if (pagerState.currentPage == page) {
+                                currentHasGainmap = gainmap
+                                currentWideGamut = wideGamut
+                            }
+                        }
                     )
                 }
             }
@@ -1222,7 +1246,9 @@ fun dateTitle(timestampSeconds: Long): String {
 fun ZoomableImage(
     item: MediaItem,
     zoomToFill: Boolean,
-    editState: EditState = EditState()
+    editState: EditState = EditState(),
+    isCurrent: Boolean = false,
+    onHdrState: (Boolean, Boolean) -> Unit = { _, _ -> }
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -1230,29 +1256,75 @@ fun ZoomableImage(
         scale = (scale * zoomChange).coerceIn(1f, 5f)
         offset = if (scale > 1f) offset + panChange else Offset.Zero
     }
+    val context = LocalContext.current
+    var decoded by remember(item.uri) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(item.uri) {
+        val bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val source = ImageDecoder.createSource(context.contentResolver, item.uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    val maxDimension = 2560
+                    val width = info.size.width
+                    val height = info.size.height
+                    if (maxOf(width, height) > maxDimension) {
+                        val ratio = maxDimension.toFloat() / maxOf(width, height)
+                        decoder.setTargetSize(
+                            (width * ratio).toInt().coerceAtLeast(1),
+                            (height * ratio).toInt().coerceAtLeast(1)
+                        )
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = false
+                }
+            }.getOrNull()
+        }
+        if (bitmap != null) decoded = bitmap
+    }
+    LaunchedEffect(decoded, isCurrent) {
+        if (isCurrent) {
+            val bitmap = decoded
+            val gainmap = bitmap != null && Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()
+            val wideGamut = bitmap?.colorSpace?.isWideGamut == true
+            onHdrState(gainmap, wideGamut)
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .transformable(transformState, canPan = { scale > 1f }),
         contentAlignment = Alignment.Center
     ) {
-        AsyncImage(
-            model = item.uri,
-            contentDescription = item.name,
-            contentScale = ContentScale.Fit,
-            colorFilter = ColorFilter.colorMatrix(
-                ColorMatrix(editColorMatrix(editState))
-            ),
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scale * if (editState.flip) -1f else 1f
-                    scaleY = scale
-                    rotationZ = editState.rotation + editState.straighten
-                    translationX = offset.x
-                    translationY = offset.y
-                }
-        )
+        val bitmap = decoded
+        val layerModifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = scale * if (editState.flip) -1f else 1f
+                scaleY = scale
+                rotationZ = editState.rotation + editState.straighten
+                translationX = offset.x
+                translationY = offset.y
+            }
+        if (bitmap != null && !bitmap.isRecycled) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = item.name,
+                contentScale = ContentScale.Fit,
+                colorFilter = if (editState == EditState()) null else ColorFilter.colorMatrix(
+                    ColorMatrix(editColorMatrix(editState))
+                ),
+                modifier = layerModifier
+            )
+        } else {
+            AsyncImage(
+                model = item.uri,
+                contentDescription = item.name,
+                contentScale = ContentScale.Fit,
+                colorFilter = ColorFilter.colorMatrix(
+                    ColorMatrix(editColorMatrix(editState))
+                ),
+                modifier = layerModifier
+            )
+        }
     }
 }
 
