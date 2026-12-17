@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -456,10 +457,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
-                ) {}
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                ) {},
             contentAlignment = Alignment.BottomCenter
         ) {
             AnimatedVisibility(
@@ -467,23 +465,25 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                 enter = slideInVertically(tween(340)) { it } + fadeIn(tween(220)),
                 exit = slideOutVertically(tween(240)) { it } + fadeOut(tween(160))
             ) {
+                val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 520.dp)
                         .fillMaxWidth()
+                        .fillMaxHeight(0.28f)
                         .liquidGlass(
-                            RoundedCornerShape(34.dp),
+                            sheetShape,
                             useLens = false,
                             tintAlpha = 0.68f,
                             blurDp = 28f,
                             brightness = -0.14f
                         )
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(34.dp))
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), sheetShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {}
-                        .padding(horizontal = 28.dp, vertical = 18.dp),
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
@@ -492,57 +492,50 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             .clip(RoundedCornerShape(50))
                             .background(AppTheme.overlay.copy(alpha = 0.35f))
                     )
-                    Spacer(modifier = Modifier.height(26.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(92.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(Color.White),
-                        contentAlignment = Alignment.Center
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Image(
-                            painter = painterResource(id.mola.galery.R.drawable.ic_launcher_foreground),
-                            contentDescription = "Mola Galery",
-                            modifier = Modifier.size(92.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(22.dp))
-                    Text(
-                        text = "Privacy for\nYour Photos",
-                        color = AppTheme.text,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = "Your photos and videos are personal. Mola keeps your library on this device, so you stay in control of what you share.",
-                        color = AppTheme.secondary,
-                        fontSize = 15.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "When Mola asks for access, you can allow all photos and videos or select only the items you want to show.",
-                        color = AppTheme.secondary,
-                        fontSize = 15.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    if (denied) {
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color.White),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id.mola.galery.R.drawable.ic_launcher_foreground),
+                                contentDescription = "Mola Galery",
+                                modifier = Modifier.size(44.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.size(12.dp))
                         Text(
-                            text = "Access is still off. Tap Continue to try again, or open Settings to allow it there.",
-                            color = Color(0xFFFF9F0A),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            text = "Privacy for Your Photos",
+                            color = AppTheme.text,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
                         )
                     }
-                    Spacer(modifier = Modifier.height(28.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = if (denied) {
+                            "Access is still off. Tap Continue to try again, or open Settings to allow it there."
+                        } else {
+                            "Your library stays on this device. Allow all photos and videos, or select only the items you want to show."
+                        },
+                        color = if (denied) Color(0xFFFF9F0A) else AppTheme.secondary,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (denied) FontWeight.SemiBold else FontWeight.Normal,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
+                            .height(44.dp)
                             .liquidGlass(
                                 RoundedCornerShape(50),
                                 useLens = true,
@@ -560,29 +553,35 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         Text(
                             text = "Continue",
                             color = Color.White,
-                            fontSize = 17.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     if (denied) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         val context = LocalContext.current
-                        GlassPopupButton(
-                            label = "Open Settings",
-                            tintColor = null,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(
-                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                        Uri.parse("package:" + context.packageName)
-                                    )
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Open Settings",
+                            color = Color(0xFF409CFF),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.parse("package:" + context.packageName)
+                                            )
+                                        )
+                                    }
+                                }
+                                .padding(vertical = 4.dp)
+                        )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
         }
