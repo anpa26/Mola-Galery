@@ -37,7 +37,9 @@ enum class ModelTier(val key: String, val label: String) {
 data class ModelFile(
     val path: String,
     val size: Long,
-    val url: String? = null
+    val url: String? = null,
+    val downloadSize: Long = size,
+    val archiveEntry: String? = null
 )
 
 data class OptionalModelState(
@@ -51,8 +53,6 @@ data class OptionalModelState(
 )
 
 object ModelCdn {
-    const val FEATURE_BASE_URL =
-        "https://github.com/anpa26/Mola-Galery/releases/download/models-v1/"
     const val AI_ERASER_BASE_URL =
         "https://huggingface.co/latentdivergence/realvis51-inpaint-int8-onnx/resolve/" +
             "e88bf97b8ab87725d635a825768511539c5163c6/"
@@ -80,7 +80,7 @@ abstract class OptionalModelPack(
 
     fun filesFor(tier: ModelTier): List<ModelFile> = tiers[tier].orEmpty()
 
-    fun totalBytes(tier: ModelTier): Long = filesFor(tier).sumOf { it.size }
+    fun totalBytes(tier: ModelTier): Long = filesFor(tier).sumOf { it.downloadSize }
 
     fun modelDir(context: Context): File = File(context.filesDir, "models/$dirName")
 
@@ -119,8 +119,8 @@ abstract class OptionalModelPack(
         val target = file(context, modelFile.path)
         val part = File(target.parentFile, target.name + ".part")
         when {
-            target.isFile && target.length() == modelFile.size -> modelFile.size
-            part.isFile -> minOf(part.length(), modelFile.size)
+            target.isFile && target.length() == modelFile.size -> modelFile.downloadSize
+            part.isFile -> minOf(part.length(), modelFile.downloadSize)
             else -> 0L
         }
     }
@@ -255,9 +255,9 @@ abstract class OptionalModelPack(
             currentCoroutineContext().ensureActive()
             if (generation != downloadGeneration) throw CancellationException()
             val path = modelFile.path
-            val size = modelFile.size
+            val size = modelFile.downloadSize
             val target = file(context, path)
-            if (target.isFile && target.length() == size) {
+            if (target.isFile && target.length() == modelFile.size) {
                 completedBytes += size
                 publish(context, tier, completedBytes, onProgress)
                 continue
@@ -305,10 +305,18 @@ abstract class OptionalModelPack(
             if (!part.isFile || part.length() != size) {
                 throw IllegalStateException("Download incomplete, tap Download to resume")
             }
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) {
-                part.copyTo(target, overwrite = true)
+            if (modelFile.archiveEntry != null) {
+                extractTarGzEntry(part, modelFile.archiveEntry, target)
                 part.delete()
+                if (!target.isFile || target.length() != modelFile.size) {
+                    throw IllegalStateException("Download incomplete, tap Download to resume")
+                }
+            } else {
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true)
+                    part.delete()
+                }
             }
             completedBytes += size
             publish(context, tier, completedBytes, onProgress)
@@ -316,6 +324,45 @@ abstract class OptionalModelPack(
         if (!isTierDownloaded(context, tier)) {
             throw IllegalStateException("Model files are incomplete, tap Download to resume")
         }
+    }
+
+    private fun extractTarGzEntry(archive: File, entryName: String, target: File) {
+        java.util.zip.GZIPInputStream(archive.inputStream().buffered()).use { input ->
+            val header = ByteArray(512)
+            while (true) {
+                var read = 0
+                while (read < 512) {
+                    val count = input.read(header, read, 512 - read)
+                    if (count < 0) break
+                    read += count
+                }
+                if (read < 512 || header.all { it == 0.toByte() }) break
+                val name = String(header, 0, 100, Charsets.UTF_8).trimEnd('\u0000', ' ')
+                val sizeText = String(header, 124, 12, Charsets.UTF_8).trimEnd('\u0000', ' ')
+                val entrySize = sizeText.toLongOrNull(8) ?: 0L
+                if (name == entryName || name.endsWith("/" + entryName)) {
+                    target.parentFile?.mkdirs()
+                    FileOutputStream(target).use { output ->
+                        var remaining = entrySize
+                        val buffer = ByteArray(256 * 1024)
+                        while (remaining > 0L) {
+                            val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            remaining -= count
+                        }
+                    }
+                    return
+                }
+                var skip = ((entrySize + 511L) / 512L) * 512L
+                while (skip > 0L) {
+                    val skipped = input.skip(skip)
+                    if (skipped <= 0L) break
+                    skip -= skipped
+                }
+            }
+        }
+        throw IllegalStateException("Download incomplete, tap Download to resume")
     }
 
     private fun publish(context: Context, tier: ModelTier, bytes: Long, onProgress: (Int) -> Unit) {
@@ -335,36 +382,98 @@ abstract class OptionalModelPack(
 }
 
 private val featureLightFiles = listOf(
-    ModelFile("yunet_face.onnx", 232589L),
-    ModelFile("efficientdet_lite0.tflite", 4563519L),
-    ModelFile("mobilenet_v3_embedder.tflite", 4117670L),
-    ModelFile("raft_small.onnx", 4296852L),
-    ModelFile("realesr_general_x4v3.tflite", 3549456L)
+    ModelFile(
+        "yunet_face.onnx", 232589L,
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" +
+            "face_detection_yunet/face_detection_yunet_2023mar.onnx"
+    ),
+    ModelFile(
+        "efficientdet_lite0.tflite", 4563519L,
+        "https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/" +
+            "object_detection/android/lite-model_efficientdet_lite0_detection_metadata_1.tflite"
+    ),
+    ModelFile(
+        "mobilenet_v3_embedder.tflite", 4117670L,
+        "https://storage.googleapis.com/mediapipe-models/image_embedder/" +
+            "mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite"
+    ),
+    ModelFile(
+        "realesr_general_x4v3.tflite", 3549456L,
+        "https://huggingface.co/litert-community/real-esrgan-x4v3-litert/resolve/main/" +
+            "realesr_general_x4v3.tflite"
+    )
 )
 
 private val featureBalancedFiles = featureLightFiles + listOf(
-    ModelFile("sface_int8.onnx", 9896933L),
-    ModelFile("nima_aesthetic.tflite", 6448632L)
+    ModelFile(
+        "sface_int8.onnx", 9896933L,
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" +
+            "face_recognition_sface/face_recognition_sface_2021dec_int8.onnx"
+    ),
+    ModelFile(
+        "nima_aesthetic.tflite", 6448632L,
+        "https://huggingface.co/litert-community/NIMA-LiteRT/resolve/main/" +
+            "nima_aesthetic_fp16.tflite"
+    )
 )
 
 private val featureSmartFiles = listOf(
-    ModelFile("yunet_face.onnx", 232589L),
-    ModelFile("sface_fp32.onnx", 38696353L),
-    ModelFile("efficientdet_lite4.tflite", 20849543L),
-    ModelFile("mobileclip_vision.onnx", 45555784L),
-    ModelFile("mobileclip_prompts.bin", 20480L),
-    ModelFile("nima_aesthetic.tflite", 6448632L),
-    ModelFile("raft_large.onnx", 64119337L),
-    ModelFile("realesrgan_x4plus_fp16.onnx", 33754434L),
-    ModelFile("ppocr_det.onnx", 4826518L),
-    ModelFile("ppocr_latin_rec.onnx", 8042023L),
-    ModelFile("ppocr_latin_dict.txt", 2616L)
+    ModelFile(
+        "yunet_face.onnx", 232589L,
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" +
+            "face_detection_yunet/face_detection_yunet_2023mar.onnx"
+    ),
+    ModelFile(
+        "sface_fp32.onnx", 38696353L,
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" +
+            "face_recognition_sface/face_recognition_sface_2021dec.onnx"
+    ),
+    ModelFile(
+        "efficientdet_lite4.tflite", 20849543L,
+        "https://www.kaggle.com/api/v1/models/tensorflow/efficientdet/tfLite/" +
+            "lite4-detection-metadata/2/download",
+        downloadSize = 15941750L,
+        archiveEntry = "2.tflite"
+    ),
+    ModelFile(
+        "mobileclip_vision.onnx", 45555784L,
+        "https://huggingface.co/felixhrdyn/mobileclip2-s0-onnx/resolve/main/vision_model.onnx"
+    ),
+    ModelFile(
+        "nima_aesthetic.tflite", 6448632L,
+        "https://huggingface.co/litert-community/NIMA-LiteRT/resolve/main/" +
+            "nima_aesthetic_fp16.tflite"
+    ),
+    ModelFile(
+        "raft_large.onnx", 64119337L,
+        "https://huggingface.co/opencv/optical_flow_estimation_raft/resolve/main/" +
+            "optical_flow_estimation_raft_2023aug.onnx"
+    ),
+    ModelFile(
+        "realesrgan_x4plus_fp16.onnx", 33754434L,
+        "https://huggingface.co/othytenk/realesrgan-x4plus/resolve/main/" +
+            "realesrgan_x4plus_fp16.onnx"
+    ),
+    ModelFile(
+        "ppocr_det.onnx", 4826518L,
+        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx"
+    ),
+    ModelFile(
+        "ppocr_latin_rec.onnx", 8042023L,
+        "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx/resolve/main/" +
+            "inference.onnx"
+    ),
+    ModelFile(
+        "ppocr_latin_dict.txt", 2616L,
+        "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/dict/" +
+            "ppocrv5_latin_dict.txt"
+    )
 )
 
 object FeatureModel : OptionalModelPack(
     packKey = "feature",
     dirName = "feature",
-    baseUrl = ModelCdn.FEATURE_BASE_URL,
+    baseUrl = "",
     displayName = "Mola Galery Feature",
     notificationId = MolaNotifications.FEATURE_DOWNLOAD_ID,
     tiers = mapOf(
@@ -375,7 +484,11 @@ object FeatureModel : OptionalModelPack(
 )
 
 private val eraserLightFiles = listOf(
-    ModelFile("migan_fp16.tflite", 16312640L, ModelCdn.FEATURE_BASE_URL + "migan_fp16.tflite")
+    ModelFile(
+        "migan_fp16.tflite", 16312640L,
+        "https://huggingface.co/litert-community/MI-GAN-512-Places2-LiteRT/resolve/main/" +
+            "migan_fp16.tflite"
+    )
 )
 
 private val eraserBalancedFiles = listOf(

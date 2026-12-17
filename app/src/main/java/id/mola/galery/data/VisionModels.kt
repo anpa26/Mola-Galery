@@ -396,7 +396,7 @@ class MobileClip(context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession = ortSession(context, "mobileclip_vision.onnx")
     private val prompts: Array<FloatArray> = run {
-        val bytes = FeatureModel.file(context, "mobileclip_prompts.bin").readBytes()
+        val bytes = context.assets.open("mobileclip_prompts.bin").use { it.readBytes() }
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
         Array(CLIP_CATEGORIES.size) {
             FloatArray(512) { buffer.get() }

@@ -11,13 +11,9 @@ import kotlin.math.abs
 class RaftFlow(context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
-    private val large: Boolean = FeatureModel.hasFile(context, "raft_large.onnx")
-
     init {
-        val model = FeatureModel.file(
-            context,
-            if (large) "raft_large.onnx" else "raft_small.onnx"
-        ).readBytes()
+        check(FeatureModel.hasFile(context, "raft_large.onnx"))
+        val model = FeatureModel.file(context, "raft_large.onnx").readBytes()
         val options = OrtSession.SessionOptions()
         options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         options.setIntraOpNumThreads(4)
@@ -26,8 +22,8 @@ class RaftFlow(context: Context) {
     }
 
     fun medianMotion(first: Bitmap, second: Bitmap): Pair<Float, Float> {
-        val inputFirst = if (large) Bitmap.createScaledBitmap(first, 480, 360, true) else first
-        val inputSecond = if (large) Bitmap.createScaledBitmap(second, 480, 360, true) else second
+        val inputFirst = Bitmap.createScaledBitmap(first, 480, 360, true)
+        val inputSecond = Bitmap.createScaledBitmap(second, 480, 360, true)
         try {
             return medianMotionInternal(inputFirst, inputSecond, first.width, first.height)
         } finally {
@@ -48,18 +44,10 @@ class RaftFlow(context: Context) {
         val tensor1 = OnnxTensor.createTensor(environment, toBuffer(first), shape)
         val tensor2 = OnnxTensor.createTensor(environment, toBuffer(second), shape)
         try {
-            val inputs = if (large) {
-                mapOf("0" to tensor1, "1" to tensor2)
-            } else {
-                mapOf("frame1" to tensor1, "frame2" to tensor2)
-            }
+            val inputs = mapOf("0" to tensor1, "1" to tensor2)
             val result = session.run(inputs)
             try {
-                val flowTensor = if (large) {
-                    result.get("12006").get() as OnnxTensor
-                } else {
-                    result[0] as OnnxTensor
-                }
+                val flowTensor = result.get("12006").get() as OnnxTensor
                 val flow = flowTensor.floatBuffer
                 val plane = width * height
                 val step = 8
