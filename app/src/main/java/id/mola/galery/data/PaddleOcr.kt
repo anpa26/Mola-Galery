@@ -39,7 +39,7 @@ class PaddleOcr(context: Context) {
 
     private fun createSession(context: Context, name: String): OrtSession =
         createOrtSession(
-            context, FeatureModel, FeatureModel.file(context, name).readBytes(), threads = 2
+            context, FeatureModel, FeatureModel.file(context, name).readBytes(), threads = 4
         )
 
     fun recognize(source: Bitmap): String {

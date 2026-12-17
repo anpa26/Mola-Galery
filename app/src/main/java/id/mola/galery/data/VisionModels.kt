@@ -54,7 +54,7 @@ private fun bitmapToNchw(bitmap: Bitmap): FloatBuffer {
 
 private fun ortSession(context: Context, asset: String): OrtSession {
     val model = FeatureModel.file(context, asset).readBytes()
-    return createOrtSession(context, FeatureModel, model, threads = 2)
+    return createOrtSession(context, FeatureModel, model, threads = 4)
 }
 
 class YuNetFaceDetector(context: Context) {
@@ -164,7 +164,7 @@ class SFaceEmbedder(context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession = ortSession(
         context,
-        if (FeatureModel.hasFile(context, "sface_fp32.onnx")) "sface_fp32.onnx" else "sface_int8.onnx"
+        if (FeatureModel.effectiveTier(context) == ModelTier.SMART) "sface_fp32.onnx" else "sface_int8.onnx"
     )
 
     fun embed(source: Bitmap, face: DetectedFace): FloatArray? {
@@ -285,7 +285,7 @@ class EfficientDetPets(context: Context) {
     private val interpreter: Interpreter get() = tfliteModel.interpreter
 
     init {
-        val modelName = if (FeatureModel.hasFile(context, "efficientdet_lite4.tflite")) {
+        val modelName = if (FeatureModel.effectiveTier(context) == ModelTier.SMART) {
             "efficientdet_lite4.tflite"
         } else {
             "efficientdet_lite0.tflite"
@@ -294,7 +294,7 @@ class EfficientDetPets(context: Context) {
         val buffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
         buffer.put(model)
         buffer.rewind()
-        tfliteModel = createTfliteModel(context, FeatureModel, buffer, threads = 2)
+        tfliteModel = createTfliteModel(context, FeatureModel, buffer, threads = 4)
     }
 
     fun detect(source: Bitmap): List<DetectedPet> =

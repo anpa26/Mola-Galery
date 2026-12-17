@@ -42,7 +42,7 @@ private fun tfliteInterpreter(context: Context, asset: String): TfliteModel {
     val buffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
     buffer.put(model)
     buffer.rewind()
-    return createTfliteModel(context, FeatureModel, buffer, threads = 2)
+    return createTfliteModel(context, FeatureModel, buffer, threads = 4)
 }
 
 private fun squareBitmap(source: Bitmap, size: Int): Bitmap {
@@ -58,7 +58,7 @@ private fun squareBitmap(source: Bitmap, size: Int): Bitmap {
 
 class PhotoEmbedder(context: Context) {
     private val clip: MobileClip? =
-        if (FeatureModel.hasFile(context, "mobileclip_vision.onnx")) {
+        if (FeatureModel.effectiveTier(context) == ModelTier.SMART) {
             runCatching { MobileClip(context) }.getOrNull()
         } else {
             null

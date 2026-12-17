@@ -425,8 +425,10 @@ suspend fun extractText(context: Context, item: MediaItem): String {
                 if (bestScore >= 120) break
             }
         }
-        val paddleText = if (FeatureModel.hasFile(context, "ppocr_det.onnx") &&
-            FeatureModel.hasFile(context, "ppocr_latin_rec.onnx")
+        val paddleText = if (FeatureModel.effectiveTier(context) == ModelTier.SMART &&
+            FeatureModel.hasFile(context, "ppocr_det.onnx") &&
+            FeatureModel.hasFile(context, "ppocr_latin_rec.onnx") &&
+            FeatureModel.hasFile(context, "ppocr_latin_dict.txt")
         ) {
             runCatching {
                 val paddle = PaddleOcr(context)

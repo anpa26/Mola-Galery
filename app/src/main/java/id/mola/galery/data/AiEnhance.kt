@@ -49,7 +49,7 @@ object AiEnhance {
         }
         val source = decodeCapped(context, uri, outScale)
         val prepared = denoiseBlend(source, denoise.coerceIn(0f, 100f) / 100f)
-        val enhanced = if (FeatureModel.hasFile(context, "realesrgan_x4plus_fp16.onnx")) {
+        val enhanced = if (FeatureModel.effectiveTier(context) == ModelTier.SMART) {
             runCatching { runOnnxModel(context, prepared, onProgress) }
                 .getOrElse { error ->
                     if (error is CancellationException) throw error
@@ -148,7 +148,7 @@ object AiEnhance {
         val model = loadModel(context)
         var tfliteModel: TfliteModel? = null
         try {
-            tfliteModel = createTfliteModel(context, FeatureModel, model, threads = 4)
+            tfliteModel = createTfliteModel(context, FeatureModel, model, threads = 6)
             val active = tfliteModel.interpreter
             val inputShape = active.getInputTensor(0).shape()
             val tileSize = if (inputShape.size >= 3 && inputShape[1] > 0) inputShape[1] else TILE
@@ -230,7 +230,7 @@ object AiEnhance {
         val session = createOrtSession(
             context, FeatureModel,
             FeatureModel.file(context, "realesrgan_x4plus_fp16.onnx").readBytes(),
-            threads = 4
+            threads = 6
         )
         try {
             val tileSize = 128

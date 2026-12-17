@@ -116,14 +116,14 @@ class IndexingWorker(
     }
 
     companion object {
-        fun schedule(context: Context) {
+        fun schedule(context: Context, replace: Boolean = false) {
             Log.d("MolaInsights", "worker schedule requested")
             val request = OneTimeWorkRequestBuilder<IndexingWorker>()
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "mola-indexing",
-                ExistingWorkPolicy.KEEP,
+                if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
                 request
             )
         }

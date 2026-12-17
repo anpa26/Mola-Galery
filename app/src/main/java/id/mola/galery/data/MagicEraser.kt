@@ -85,20 +85,12 @@ object MagicEraser {
         val result = base.copy(Bitmap.Config.ARGB_8888, true)
             ?: throw IllegalStateException("Could not read this photo")
         try {
-            val selectedTier = AiEraserModel.selectedTier(context)
-            val pipeline: EraserPipeline = when {
-                selectedTier == ModelTier.SMART &&
-                    AiEraserModel.isTierDownloaded(context, ModelTier.SMART) ->
-                    DiffusionPipeline(context, "pintar/", 30, 8f)
-                selectedTier == ModelTier.BALANCED &&
-                    AiEraserModel.isTierDownloaded(context, ModelTier.BALANCED) ->
-                    DiffusionPipeline(context, "", 20, 7.5f)
-                AiEraserModel.isTierDownloaded(context, ModelTier.SMART) ->
-                    DiffusionPipeline(context, "pintar/", 30, 8f)
-                AiEraserModel.isTierDownloaded(context, ModelTier.BALANCED) ->
-                    DiffusionPipeline(context, "", 20, 7.5f)
+            val pipeline: EraserPipeline = when (AiEraserModel.effectiveTier(context)) {
+                ModelTier.SMART -> DiffusionPipeline(context, "pintar/", 24, 8f)
+                ModelTier.BALANCED -> DiffusionPipeline(context, "", 15, 7.5f)
                 else -> MiGanPipeline(context)
             }
+            try {
             clusters.forEachIndexed { index, cluster ->
                 currentCoroutineContext().ensureActive()
                 val start = 0.05f + 0.93f * index / clusters.size
@@ -106,6 +98,9 @@ object MagicEraser {
                 eraseCluster(pipeline, result, cluster, prompt) { value ->
                     onProgress(start + span * value)
                 }
+            }
+            } finally {
+                pipeline.close()
             }
             onProgress(1f)
             return result
@@ -542,6 +537,7 @@ object MagicEraser {
 }
 
 private interface EraserPipeline {
+    fun close() {}
     suspend fun inpaint(
         crop: Bitmap,
         mask: Bitmap,
@@ -586,7 +582,7 @@ private class MiGanPipeline(private val context: Context) : EraserPipeline {
         modelBuffer.rewind()
         var tfliteModel: TfliteModel? = null
         try {
-            tfliteModel = createTfliteModel(context, AiEraserModel, modelBuffer, threads = 4)
+            tfliteModel = createTfliteModel(context, AiEraserModel, modelBuffer, threads = 6)
             onProgress(0.35f)
             tfliteModel.interpreter.run(input, output)
         } finally {
@@ -632,9 +628,18 @@ private class DiffusionPipeline(
         alphas
     }
 
+    private var unetSession: OrtSession? = null
+    private var cachedPrompt: String? = null
+    private var cachedEmbeddings: FloatArray? = null
+
+    override fun close() {
+        runCatching { unetSession?.close() }
+        unetSession = null
+    }
+
     private fun session(path: String): OrtSession = createOrtSession(
         context, AiEraserModel, AiEraserModel.file(context, path).absolutePath,
-        threads = 2, lowMemory = true
+        threads = 4, lowMemory = true
     )
 
     private fun runFloat(
@@ -792,7 +797,14 @@ private class DiffusionPipeline(
         }
         val negative = "blurry, distorted, deformed, watermark, text, artifacts, low quality"
         onProgress(0.02f)
-        val textEmbeddings = encodeText(cleanPrompt, negative)
+        val textEmbeddings = if (cachedPrompt == cleanPrompt && cachedEmbeddings != null) {
+            cachedEmbeddings!!
+        } else {
+            encodeText(cleanPrompt, negative).also {
+                cachedPrompt = cleanPrompt
+                cachedEmbeddings = it
+            }
+        }
         currentCoroutineContext().ensureActive()
         onProgress(0.06f)
         val maskedLatent = encodeMaskedImage(crop, mask)
@@ -803,8 +815,8 @@ private class DiffusionPipeline(
         val timesteps = IntArray(steps) { index ->
             (951f - index * (951f / max(1, steps - 1))).roundToInt().coerceAtLeast(1)
         }
-        System.gc()
-        session(prefix + "unet/model.onnx").use { unet ->
+        val unet = unetSession ?: session(prefix + "unet/model.onnx").also { unetSession = it }
+        run {
             val input = FloatArray(9 * latentPlane)
             System.arraycopy(maskLatent, 0, input, 4 * latentPlane, latentPlane)
             System.arraycopy(maskedLatent, 0, input, 5 * latentPlane, 4 * latentPlane)

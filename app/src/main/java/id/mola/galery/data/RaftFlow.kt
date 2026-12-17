@@ -12,9 +12,11 @@ class RaftFlow(context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
     init {
-        check(FeatureModel.hasFile(context, "raft_large.onnx"))
-        val model = FeatureModel.file(context, "raft_large.onnx").readBytes()
-        session = createOrtSession(context, FeatureModel, model, threads = 4)
+        check(FeatureModel.effectiveTier(context) == ModelTier.SMART)
+        session = createOrtSession(
+            context, FeatureModel,
+            FeatureModel.file(context, "raft_large.onnx").absolutePath, threads = 6
+        )
     }
 
     fun medianMotion(first: Bitmap, second: Bitmap): Pair<Float, Float> {

@@ -20,7 +20,7 @@ enum class ComputeBackend(val key: String, val label: String) {
 
     companion object {
         fun fromKey(key: String?): ComputeBackend =
-            entries.firstOrNull { it.key == key } ?: CPU
+            entries.firstOrNull { it.key == key } ?: HETEROGENEOUS
     }
 }
 
@@ -42,7 +42,14 @@ class TfliteModel(
 private fun gpuDelegate(): GpuDelegate? {
     val compat = CompatibilityList()
     if (!compat.isDelegateSupportedOnThisDevice) return null
-    return GpuDelegate(compat.bestOptionsForThisDevice)
+    return GpuDelegate(
+        compat.bestOptionsForThisDevice
+            .setPrecisionLossAllowed(true)
+            .setInferencePreference(
+                org.tensorflow.lite.gpu.GpuDelegateFactory.Options
+                    .INFERENCE_PREFERENCE_SUSTAINED_SPEED
+            )
+    )
 }
 
 private fun npuDelegate(): NnApiDelegate = NnApiDelegate(
@@ -69,7 +76,6 @@ fun createTfliteModel(
             { emptyList() }
         )
         ComputeBackend.HETEROGENEOUS -> listOf(
-            { listOfNotNull(gpuDelegate(), npuDelegate()) },
             { listOfNotNull(gpuDelegate()) },
             { listOf(npuDelegate()) },
             { emptyList() }
@@ -84,7 +90,7 @@ fun createTfliteModel(
                 continue
             }
             model.rewind()
-            val options = Interpreter.Options().setNumThreads(threads)
+            val options = Interpreter.Options().setNumThreads(threads).setUseXNNPACK(true)
             delegates.forEach { options.addDelegate(it) }
             return TfliteModel(Interpreter(model, options), delegates)
         } catch (error: Throwable) {
@@ -107,7 +113,6 @@ private fun ortOptions(
     lowMemory: Boolean
 ): OrtSession.SessionOptions {
     val options = OrtSession.SessionOptions()
-    options.setIntraOpNumThreads(threads)
     if (lowMemory) {
         options.setInterOpNumThreads(1)
         options.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
@@ -117,31 +122,49 @@ private fun ortOptions(
     } else {
         options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
     }
+    fun xnnpack() {
+        options.setIntraOpNumThreads(1)
+        runCatching { options.addConfigEntry("session.intra_op.allow_spinning", "0") }
+        options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+    }
+    fun nnapi() {
+        options.setIntraOpNumThreads(threads)
+        options.addNnapi(EnumSet.of(NNAPIFlags.CPU_DISABLED, NNAPIFlags.USE_FP16))
+    }
     when (backend) {
-        ComputeBackend.CPU -> Unit
-        ComputeBackend.GPU -> if (attempt == 0) options.addNnapi()
-        ComputeBackend.NPU -> when (attempt) {
-            0 -> options.addNnapi(EnumSet.of(NNAPIFlags.CPU_DISABLED, NNAPIFlags.USE_FP16))
-            1 -> options.addNnapi()
+        ComputeBackend.CPU -> when (attempt) {
+            0 -> if (lowMemory) options.setIntraOpNumThreads(threads) else xnnpack()
+            else -> options.setIntraOpNumThreads(threads)
+        }
+        ComputeBackend.GPU, ComputeBackend.NPU -> when (attempt) {
+            0 -> nnapi()
+            1 -> if (lowMemory) options.setIntraOpNumThreads(threads) else xnnpack()
+            else -> options.setIntraOpNumThreads(threads)
         }
         ComputeBackend.HETEROGENEOUS -> when (attempt) {
             0 -> {
-                options.addNnapi()
+                nnapi()
+                options.setIntraOpNumThreads(1)
+                runCatching {
+                    options.addConfigEntry("session.intra_op.allow_spinning", "0")
+                }
                 runCatching {
                     options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
                 }
             }
-            1 -> options.addNnapi()
+            1 -> nnapi()
+            2 -> if (lowMemory) options.setIntraOpNumThreads(threads) else xnnpack()
+            else -> options.setIntraOpNumThreads(threads)
         }
     }
     return options
 }
 
 private fun ortAttemptCount(backend: ComputeBackend): Int = when (backend) {
-    ComputeBackend.CPU -> 1
-    ComputeBackend.GPU -> 2
+    ComputeBackend.CPU -> 2
+    ComputeBackend.GPU -> 3
     ComputeBackend.NPU -> 3
-    ComputeBackend.HETEROGENEOUS -> 3
+    ComputeBackend.HETEROGENEOUS -> 4
 }
 
 fun createOrtSession(

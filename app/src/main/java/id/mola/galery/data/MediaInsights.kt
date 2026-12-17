@@ -270,7 +270,7 @@ fun loadProfileFaceEmbedding(context: Context): FloatArray? {
 }
 
 private fun profileFaceModelKey(context: Context): String =
-    if (FeatureModel.hasFile(context, "sface_fp32.onnx")) "sface-fp32" else "sface-int8"
+    if (FeatureModel.effectiveTier(context) == ModelTier.SMART) "sface-fp32" else "sface-int8"
 
 fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
     val file = profileFaceFile(context)
@@ -1915,9 +1915,11 @@ private suspend fun scanMediaInsightsLocked(
     analysisFailed.keys.retainAll(photoKeys)
     placeFailed.keys.retainAll(photoKeys)
     val featureModelReady = FeatureModel.isDownloaded(context)
-    val featureTierKey = FeatureModel.downloadedTier(context)?.key ?: "nomodel"
-    val paddleReady = FeatureModel.hasFile(context, "ppocr_det.onnx") &&
-        FeatureModel.hasFile(context, "ppocr_latin_rec.onnx")
+    val featureTierKey = FeatureModel.effectiveTier(context)?.key ?: "nomodel"
+    val paddleReady = FeatureModel.effectiveTier(context) == ModelTier.SMART &&
+        FeatureModel.hasFile(context, "ppocr_det.onnx") &&
+        FeatureModel.hasFile(context, "ppocr_latin_rec.onnx") &&
+        FeatureModel.hasFile(context, "ppocr_latin_dict.txt")
     val locationGranted = Build.VERSION.SDK_INT < 29 ||
         ContextCompat.checkSelfPermission(
             context,
@@ -1927,7 +1929,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + featureTierKey + "|" + locationGranted + "|vision8"
+        "|" + featureTierKey + "|" + locationGranted + "|vision9"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -1980,12 +1982,12 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v8" + featureTierKey + ":" + key) in faceScanned
+        val faceCached = ("v9" + featureTierKey + ":" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v8" + featureTierKey + ":" + key &&
-                (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v8"))
+            it.endsWith(":" + key) && it != "v9" + featureTierKey + ":" + key &&
+                (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9"))
         }
         if (staleFaceMarkers.isNotEmpty()) {
             faceScanned.removeAll(staleFaceMarkers.toSet()); dirty = true
@@ -1994,9 +1996,9 @@ private suspend fun scanMediaInsightsLocked(
         val analysisRetryAt = analysisFailed[key]?.second ?: 0L
         val cachedAnalysis = photoAnalysis[item.uriString]
         val analysisCached = (cachedAnalysis != null && cachedAnalysis.screenScore >= 0f &&
-            ("analysis-v8" + featureTierKey + ":" + key) in faceScanned) ||
+            ("analysis-v9" + featureTierKey + ":" + key) in faceScanned) ||
             analysisRetryAt > nowMs
-        val ocrCached = (if (paddleReady) "ocr7paddle:" + key else "ocr7:" + key) in ocrScanned
+        val ocrCached = (if (paddleReady) "ocr8paddle:" + key else "ocr8:" + key) in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
         val placeRetryAt = placeFailed[key]?.second ?: 0L
         val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned ||
@@ -2089,7 +2091,7 @@ private suspend fun scanMediaInsightsLocked(
             .build()
     ) else null
     val yuNet = if (needsVision) runCatching { YuNetFaceDetector(context) }.getOrNull() else null
-    val sFace = if (needsVision) runCatching { SFaceEmbedder(context) }.getOrNull() else null
+    val sFace = if (needsVision && FeatureModel.effectiveTier(context) != ModelTier.LIGHT) runCatching { SFaceEmbedder(context) }.getOrNull() else null
     val petDetector = if (needsVision) runCatching { EfficientDetPets(context) }.getOrNull() else null
     val needsAnalysis = pending.any { it.analysis }
     val photoEmbedder = if (needsAnalysis || needsVision) {
@@ -2097,7 +2099,7 @@ private suspend fun scanMediaInsightsLocked(
     } else {
         null
     }
-    val nima = if (needsAnalysis) runCatching { NimaAesthetic(context) }.getOrNull() else null
+    val nima = if (needsAnalysis && FeatureModel.effectiveTier(context) != ModelTier.LIGHT) runCatching { NimaAesthetic(context) }.getOrNull() else null
     val labeler = if (needsVision) ImageLabeling.getClient(
         ImageLabelerOptions.Builder().setConfidenceThreshold(0.35f).build()
     ) else null
@@ -2149,11 +2151,11 @@ private suspend fun scanMediaInsightsLocked(
                     embeddings.remove(uri)
                 }
             }
-            faceScanned.add("v8" + featureTierKey + ":" + work.key)
+            faceScanned.add("v9" + featureTierKey + ":" + work.key)
             if (vision.analysis != null) {
                 photoAnalysis[uri] = vision.analysis
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v8" + featureTierKey + ":" + work.key)
+                faceScanned.add("analysis-v9" + featureTierKey + ":" + work.key)
             } else if (work.analysis) {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =
@@ -2173,7 +2175,7 @@ private suspend fun scanMediaInsightsLocked(
                     textScore = max(analyzed.first!!.textScore, previous?.textScore ?: -1f)
                 )
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v8" + featureTierKey + ":" + work.key)
+                faceScanned.add("analysis-v9" + featureTierKey + ":" + work.key)
             } else {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =
@@ -2194,7 +2196,7 @@ private suspend fun scanMediaInsightsLocked(
             }
             val normalized = normalizeSearchText(rawText).take(3000)
             if (normalized.isNotBlank()) ocrTexts[uri] = normalized else ocrTexts.remove(uri)
-            ocrScanned.add(if (paddleReady) "ocr7paddle:" + work.key else "ocr7:" + work.key)
+            ocrScanned.add(if (paddleReady) "ocr8paddle:" + work.key else "ocr8:" + work.key)
         }
         val placePoint = locations[uri] ?: if (item.lat != 0.0 || item.lng != 0.0) {
             item.lat to item.lng

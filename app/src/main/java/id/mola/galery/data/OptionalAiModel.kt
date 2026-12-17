@@ -109,10 +109,18 @@ abstract class OptionalModelPack(
         return downloadedTier(context) ?: ModelTier.BALANCED
     }
 
+    fun effectiveTier(context: Context): ModelTier? {
+        val selected = selectedTier(context)
+        return if (isTierDownloaded(context, selected)) selected else downloadedTier(context)
+    }
+
     fun setSelectedTier(context: Context, tier: ModelTier) {
         context.getSharedPreferences("mola", Context.MODE_PRIVATE)
             .edit().putString("model_tier_$packKey", tier.key).apply()
         refresh(context, tier)
+        if (packKey == FeatureModel.packKey && isTierDownloaded(context, tier)) {
+            IndexingWorker.schedule(context.applicationContext, replace = true)
+        }
     }
 
     fun selectedCompute(context: Context): ComputeBackend {
@@ -606,6 +614,9 @@ class ModelDownloadWorker(
                         percent
                     )
                 }
+            }
+            if (modelPack.packKey == FeatureModel.packKey) {
+                IndexingWorker.schedule(applicationContext, replace = true)
             }
             MolaNotifications.showCompletion(
                 applicationContext,
