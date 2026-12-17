@@ -21,6 +21,15 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.BitmapShader
+import android.graphics.Canvas.VertexMode
+import android.graphics.Shader
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import java.nio.FloatBuffer
+import kotlin.math.cos
+import kotlin.math.sin
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -200,6 +209,7 @@ private data class WallpaperSettings(
     val intensity: Float,
     val gyro: Boolean,
     val panorama: Boolean,
+    val point3d: Boolean,
     val generation: Long,
     val leftSensitivity: Float,
     val rightSensitivity: Float,
@@ -211,6 +221,18 @@ private data class WallpaperSettings(
     val downDistance: Float,
     val gyroSensitivity: Float,
     val zoom: Float
+)
+
+private class PointScene(
+    val backgroundPlate: Bitmap,
+    val plateMarginX: Float,
+    val plateMarginY: Float,
+    val vertexU: FloatArray,
+    val vertexV: FloatArray,
+    val vertexDepth: FloatArray,
+    val texCoords: FloatArray,
+    val indices: ShortArray,
+    val verts: FloatArray
 )
 
 class LiveWallpaperService : WallpaperService() {
@@ -245,6 +267,12 @@ class LiveWallpaperService : WallpaperService() {
         private var lastGyroTime = 0L
         @Volatile private var photoIndex = 0
         private var currentBitmap: Bitmap? = null
+        @Volatile private var pointScene: PointScene? = null
+        @Volatile private var pointSceneBuilding = false
+        @Volatile private var pointSceneToken = 0L
+        private var lastPointSceneAttemptMs = 0L
+        private var ortSession: OrtSession? = null
+        private val meshPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private var cameraX = 0f
         private var cameraY = 0f
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -284,6 +312,7 @@ class LiveWallpaperService : WallpaperService() {
                 intensity = prefs.getInt("wallpaper_intensity", 70).coerceIn(0, 100) / 100f,
                 gyro = prefs.getBoolean("wallpaper_gyro", true),
                 panorama = prefs.getBoolean("wallpaper_panorama", false),
+                point3d = prefs.getBoolean("wallpaper_point_3d", false),
                 generation = prefs.getLong("wallpaper_generation", 0L),
                 leftSensitivity = prefs.getInt("wallpaper_left_sensitivity", 100).coerceIn(0, 200) / 100f,
                 rightSensitivity = prefs.getInt("wallpaper_right_sensitivity", 100).coerceIn(0, 200) / 100f,
@@ -301,7 +330,7 @@ class LiveWallpaperService : WallpaperService() {
         private fun active(): Boolean = surfaceValid && (visible || isPreview)
 
         private fun needsFrames(): Boolean =
-            settings.intensity > 0f && (settings.gyro || settings.panorama)
+            settings.intensity > 0f && (settings.gyro || settings.panorama || settings.point3d)
 
         private fun displayRefreshRate(): Float {
             val displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -361,6 +390,7 @@ class LiveWallpaperService : WallpaperService() {
         private fun applySettings() {
             if (destroyed) return
             val previousMode = settings.mode
+            settings = readSettings()
             val mediaChanged = settings.generation != appliedGeneration
             if (settings.mode != previousMode || mediaChanged) {
                 photoIndex = 0
@@ -517,6 +547,8 @@ class LiveWallpaperService : WallpaperService() {
             mainHandler.removeCallbacks(playerWatchdog)
             stopPhoto()
             stopPlayer()
+            runCatching { ortSession?.close() }
+            ortSession = null
             handlerThread?.quitSafely()
             handlerThread = null
             handler = null
@@ -782,6 +814,440 @@ class LiveWallpaperService : WallpaperService() {
             return bitmap
         }
 
+
+        private fun sampleDepth(depth: FloatArray, size: Int, u: Float, v: Float): Float {
+            val x = (u * (size - 1)).coerceIn(0f, (size - 1).toFloat())
+            val y = (v * (size - 1)).coerceIn(0f, (size - 1).toFloat())
+            val x0 = x.toInt()
+            val y0 = y.toInt()
+            val x1 = minOf(x0 + 1, size - 1)
+            val y1 = minOf(y0 + 1, size - 1)
+            val fx = x - x0
+            val fy = y - y0
+            val top = depth[y0 * size + x0] * (1f - fx) + depth[y0 * size + x1] * fx
+            val bottom = depth[y1 * size + x0] * (1f - fx) + depth[y1 * size + x1] * fx
+            return top * (1f - fy) + bottom * fy
+        }
+
+        private fun estimateDepth(bitmap: Bitmap): Pair<FloatArray, Int>? {
+            val model = FeatureModel.file(
+                this@LiveWallpaperService,
+                "depth_anything_v2_small_q8.onnx"
+            )
+            if (!model.isFile || model.length() != 27258801L) return null
+            return runCatching {
+                val size = 364
+                val scaled = Bitmap.createScaledBitmap(bitmap, size, size, true)
+                val pixels = IntArray(size * size)
+                scaled.getPixels(pixels, 0, size, 0, 0, size, size)
+                if (scaled != bitmap) scaled.recycle()
+                val input = FloatArray(3 * size * size)
+                val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
+                val std = floatArrayOf(0.229f, 0.224f, 0.225f)
+                for (index in pixels.indices) {
+                    val pixel = pixels[index]
+                    input[index] = ((pixel shr 16 and 0xFF) / 255f - mean[0]) / std[0]
+                    input[size * size + index] = ((pixel shr 8 and 0xFF) / 255f - mean[1]) / std[1]
+                    input[2 * size * size + index] = ((pixel and 0xFF) / 255f - mean[2]) / std[2]
+                }
+                val session = ortSession ?: run {
+                    val options = OrtSession.SessionOptions().apply {
+                        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                        setIntraOpNumThreads(2)
+                    }
+                    OrtEnvironment.getEnvironment().createSession(model.absolutePath, options)
+                        .also { ortSession = it }
+                }
+                val tensor = OnnxTensor.createTensor(
+                    OrtEnvironment.getEnvironment(),
+                    FloatBuffer.wrap(input),
+                    longArrayOf(1, 3, size.toLong(), size.toLong())
+                )
+                val output = try {
+                    session.run(mapOf(session.inputNames.first() to tensor)).use { result ->
+                        val buffer = (result[0] as OnnxTensor).floatBuffer
+                        FloatArray(size * size).also { buffer.get(it) }
+                    }
+                } finally {
+                    tensor.close()
+                }
+                val sorted = output.copyOf().also { it.sort() }
+                val low = sorted[(sorted.size * 0.02f).toInt()]
+                val high = sorted[(sorted.size * 0.98f).toInt()]
+                val range = (high - low).coerceAtLeast(0.0001f)
+                var depth = FloatArray(output.size) { index ->
+                    ((output[index] - low) / range).coerceIn(0f, 1f)
+                }
+                repeat(2) {
+                    val smoothed = FloatArray(depth.size)
+                    for (y in 0 until size) {
+                        for (x in 0 until size) {
+                            val center = depth[y * size + x]
+                            var sum = center * 2f
+                            var weight = 2f
+                            for (dy in -1..1) {
+                                for (dx in -1..1) {
+                                    if (dx == 0 && dy == 0) continue
+                                    val xx = (x + dx).coerceIn(0, size - 1)
+                                    val yy = (y + dy).coerceIn(0, size - 1)
+                                    val value = depth[yy * size + xx]
+                                    if (kotlin.math.abs(value - center) < 0.08f) {
+                                        sum += value
+                                        weight += 1f
+                                    }
+                                }
+                            }
+                            smoothed[y * size + x] = sum / weight
+                        }
+                    }
+                    depth = smoothed
+                }
+                depth to size
+            }.getOrNull()
+        }
+
+        private fun inpaintBackground(bitmap: Bitmap, depth: FloatArray, depthSize: Int): Bitmap {
+            val smallWidth = minOf(288, bitmap.width).coerceAtLeast(1)
+            val smallHeight = (bitmap.height.toFloat() * smallWidth / bitmap.width)
+                .toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(bitmap, smallWidth, smallHeight, true)
+            val colors = IntArray(smallWidth * smallHeight)
+            scaled.getPixels(colors, 0, smallWidth, 0, 0, smallWidth, smallHeight)
+            if (scaled != bitmap) scaled.recycle()
+            val filled = BooleanArray(colors.size)
+            var knownCount = 0
+            for (y in 0 until smallHeight) {
+                val v = if (smallHeight > 1) y.toFloat() / (smallHeight - 1) else 0f
+                for (x in 0 until smallWidth) {
+                    val u = if (smallWidth > 1) x.toFloat() / (smallWidth - 1) else 0f
+                    if (sampleDepth(depth, depthSize, u, v) < 0.42f) {
+                        filled[y * smallWidth + x] = true
+                        knownCount++
+                    }
+                }
+            }
+            if (knownCount >= colors.size * 0.02f && knownCount < colors.size) {
+                val queue = ArrayDeque<Int>()
+                val queued = BooleanArray(colors.size)
+                fun enqueue(index: Int) {
+                    if (!queued[index]) {
+                        queued[index] = true
+                        queue.addLast(index)
+                    }
+                }
+                for (index in colors.indices) {
+                    if (!filled[index]) continue
+                    val x = index % smallWidth
+                    val y = index / smallWidth
+                    if ((x > 0 && !filled[index - 1]) ||
+                        (x < smallWidth - 1 && !filled[index + 1]) ||
+                        (y > 0 && !filled[index - smallWidth]) ||
+                        (y < smallHeight - 1 && !filled[index + smallWidth])
+                    ) enqueue(index)
+                }
+                while (queue.isNotEmpty()) {
+                    val index = queue.removeFirst()
+                    val x = index % smallWidth
+                    val y = index / smallWidth
+                    val neighbors = intArrayOf(
+                        if (x > 0) index - 1 else -1,
+                        if (x < smallWidth - 1) index + 1 else -1,
+                        if (y > 0) index - smallWidth else -1,
+                        if (y < smallHeight - 1) index + smallWidth else -1
+                    )
+                    for (neighbor in neighbors) {
+                        if (neighbor < 0 || filled[neighbor]) continue
+                        val nx = neighbor % smallWidth
+                        val ny = neighbor / smallWidth
+                        var r = 0
+                        var g = 0
+                        var b = 0
+                        var count = 0
+                        val around = intArrayOf(
+                            if (nx > 0) neighbor - 1 else -1,
+                            if (nx < smallWidth - 1) neighbor + 1 else -1,
+                            if (ny > 0) neighbor - smallWidth else -1,
+                            if (ny < smallHeight - 1) neighbor + smallWidth else -1
+                        )
+                        for (other in around) {
+                            if (other < 0 || !filled[other]) continue
+                            r += (colors[other] shr 16) and 0xFF
+                            g += (colors[other] shr 8) and 0xFF
+                            b += colors[other] and 0xFF
+                            count++
+                        }
+                        if (count == 0) continue
+                        colors[neighbor] = (0xFF shl 24) or
+                            ((r / count) shl 16) or ((g / count) shl 8) or (b / count)
+                        filled[neighbor] = true
+                        enqueue(neighbor)
+                    }
+                }
+                repeat(4) {
+                    val blurred = colors.copyOf()
+                    for (y in 0 until smallHeight) {
+                        for (x in 0 until smallWidth) {
+                            var r = 0
+                            var g = 0
+                            var b = 0
+                            var count = 0
+                            for (dy in -1..1) {
+                                val yy = (y + dy).coerceIn(0, smallHeight - 1)
+                                for (dx in -1..1) {
+                                    val xx = (x + dx).coerceIn(0, smallWidth - 1)
+                                    val color = colors[yy * smallWidth + xx]
+                                    r += (color shr 16) and 0xFF
+                                    g += (color shr 8) and 0xFF
+                                    b += color and 0xFF
+                                    count++
+                                }
+                            }
+                            blurred[y * smallWidth + x] = (0xFF shl 24) or
+                                ((r / count) shl 16) or ((g / count) shl 8) or (b / count)
+                        }
+                    }
+                    blurred.copyInto(colors)
+                }
+            }
+            val small = Bitmap.createBitmap(smallWidth, smallHeight, Bitmap.Config.ARGB_8888)
+            small.setPixels(colors, 0, smallWidth, 0, 0, smallWidth, smallHeight)
+            if (smallWidth == bitmap.width && smallHeight == bitmap.height) return small
+            val result = Bitmap.createScaledBitmap(small, bitmap.width, bitmap.height, true)
+            if (result != small) small.recycle()
+            return result
+        }
+
+        private fun buildPointScene(bitmap: Bitmap): PointScene? {
+            val (depth, depthSize) = estimateDepth(bitmap) ?: return null
+            return runCatching {
+                val width = bitmap.width
+                val height = bitmap.height
+                val filled = inpaintBackground(bitmap, depth, depthSize)
+                val filledPixels = IntArray(width * height)
+                filled.getPixels(filledPixels, 0, width, 0, 0, width, height)
+                if (filled != bitmap) filled.recycle()
+                val sourcePixels = IntArray(width * height)
+                bitmap.getPixels(sourcePixels, 0, width, 0, 0, width, height)
+                val backgroundPixels = IntArray(width * height)
+                for (y in 0 until height) {
+                    val v = if (height > 1) y.toFloat() / (height - 1) else 0f
+                    for (x in 0 until width) {
+                        val u = if (width > 1) x.toFloat() / (width - 1) else 0f
+                        val t = ((sampleDepth(depth, depthSize, u, v) - 0.34f) / 0.18f)
+                            .coerceIn(0f, 1f)
+                        val index = y * width + x
+                        val source = sourcePixels[index]
+                        val fill = filledPixels[index]
+                        val r = (((source shr 16) and 0xFF) * (1f - t) +
+                            ((fill shr 16) and 0xFF) * t).toInt()
+                        val g = (((source shr 8) and 0xFF) * (1f - t) +
+                            ((fill shr 8) and 0xFF) * t).toInt()
+                        val b = ((source and 0xFF) * (1f - t) +
+                            (fill and 0xFF) * t).toInt()
+                        backgroundPixels[index] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+                val background = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                background.setPixels(backgroundPixels, 0, width, 0, 0, width, height)
+                val marginX = (width * 0.12f).toInt().coerceAtLeast(8)
+                val marginY = (height * 0.12f).toInt().coerceAtLeast(8)
+                val plate = Bitmap.createBitmap(
+                    width + marginX * 2,
+                    height + marginY * 2,
+                    Bitmap.Config.ARGB_8888
+                )
+                val plateCanvas = Canvas(plate)
+                for (tileY in -1..1) {
+                    for (tileX in -1..1) {
+                        val left = marginX + tileX * width
+                        val top = marginY + tileY * height
+                        val matrix = Matrix()
+                        matrix.postScale(
+                            if (tileX % 2 != 0) -1f else 1f,
+                            if (tileY % 2 != 0) -1f else 1f
+                        )
+                        matrix.postTranslate(
+                            (if (tileX % 2 != 0) left + width else left).toFloat(),
+                            (if (tileY % 2 != 0) top + height else top).toFloat()
+                        )
+                        plateCanvas.drawBitmap(background, matrix, paint)
+                    }
+                }
+                background.recycle()
+                val cols = 120
+                val rows = (cols.toFloat() * height / width).toInt().coerceIn(80, 220)
+                val vertexCount = (cols + 1) * (rows + 1)
+                val vertexU = FloatArray(vertexCount)
+                val vertexV = FloatArray(vertexCount)
+                val vertexDepth = FloatArray(vertexCount)
+                val texCoords = FloatArray(vertexCount * 2)
+                var vertex = 0
+                for (row in 0..rows) {
+                    val v = row.toFloat() / rows
+                    for (col in 0..cols) {
+                        val u = col.toFloat() / cols
+                        vertexU[vertex] = u
+                        vertexV[vertex] = v
+                        vertexDepth[vertex] = sampleDepth(depth, depthSize, u, v)
+                        texCoords[vertex * 2] = u * (width - 1)
+                        texCoords[vertex * 2 + 1] = v * (height - 1)
+                        vertex++
+                    }
+                }
+                val indexList = ArrayList<Short>(cols * rows * 6)
+                fun addTriangle(a: Int, b: Int, c: Int) {
+                    val low = minOf(vertexDepth[a], vertexDepth[b], vertexDepth[c])
+                    val high = maxOf(vertexDepth[a], vertexDepth[b], vertexDepth[c])
+                    if (high - low > 0.16f) return
+                    indexList.add(a.toShort())
+                    indexList.add(b.toShort())
+                    indexList.add(c.toShort())
+                }
+                for (row in 0 until rows) {
+                    for (col in 0 until cols) {
+                        val a = row * (cols + 1) + col
+                        val b = a + 1
+                        val c = a + cols + 1
+                        val d = c + 1
+                        addTriangle(a, b, c)
+                        addTriangle(b, d, c)
+                    }
+                }
+                PointScene(
+                    backgroundPlate = plate,
+                    plateMarginX = marginX.toFloat() / width,
+                    plateMarginY = marginY.toFloat() / height,
+                    vertexU = vertexU,
+                    vertexV = vertexV,
+                    vertexDepth = vertexDepth,
+                    texCoords = texCoords,
+                    indices = indexList.toShortArray(),
+                    verts = FloatArray(vertexCount * 2)
+                )
+            }.getOrNull()
+        }
+
+        private fun maybeBuildPointScene() {
+            if (!settings.point3d || pointScene != null || pointSceneBuilding) return
+            val bitmap = currentBitmap ?: return
+            if (bitmap.isRecycled) return
+            val now = System.currentTimeMillis()
+            if (now - lastPointSceneAttemptMs < 5000L) return
+            lastPointSceneAttemptMs = now
+            pointSceneBuilding = true
+            val token = pointSceneToken
+            val copy = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+            if (copy == null) {
+                pointSceneBuilding = false
+                return
+            }
+            Thread {
+                val scene = runCatching { buildPointScene(copy) }.getOrNull()
+                if (!copy.isRecycled) copy.recycle()
+                handler?.post {
+                    pointSceneBuilding = false
+                    if (scene == null) return@post
+                    if (destroyed || token != pointSceneToken || settings.mode != "photo") {
+                        if (!scene.backgroundPlate.isRecycled) scene.backgroundPlate.recycle()
+                    } else {
+                        pointScene?.backgroundPlate?.let {
+                            if (!it.isRecycled) it.recycle()
+                        }
+                        pointScene = scene
+                        if (active()) drawPhotoFrame()
+                    }
+                }
+            }.apply {
+                name = "mola-point-scene"
+                isDaemon = true
+                start()
+            }
+        }
+
+        private fun drawPointScene(canvas: Canvas, bitmap: Bitmap, scene: PointScene) {
+            val width = canvas.width.toFloat()
+            val height = canvas.height.toFloat()
+            val coverScale = maxOf(width / bitmap.width, height / bitmap.height)
+            val drawnWidth = bitmap.width * coverScale * settings.zoom
+            val drawnHeight = bitmap.height * coverScale * settings.zoom
+            val strength = (0.35f + settings.intensity) *
+                if (settings.panorama) 1.3f else 1f
+            val effectiveX = cameraX * distanceX(-cameraX)
+            val effectiveY = cameraY * distanceY(-cameraY)
+            val plateWidth = drawnWidth * (1f + scene.plateMarginX * 2f)
+            val plateHeight = drawnHeight * (1f + scene.plateMarginY * 2f)
+            val plateLeft = (width - plateWidth) / 2f -
+                effectiveX * width * 0.014f * strength
+            val plateTop = (height - plateHeight) / 2f -
+                effectiveY * height * 0.012f * strength
+            if (settings.zoom < 1f) {
+                val backdropScale = maxOf(
+                    width / scene.backgroundPlate.width,
+                    height / scene.backgroundPlate.height
+                )
+                val backdropWidth = scene.backgroundPlate.width * backdropScale
+                val backdropHeight = scene.backgroundPlate.height * backdropScale
+                paint.alpha = 255
+                canvas.drawBitmap(
+                    scene.backgroundPlate,
+                    null,
+                    RectF(
+                        (width - backdropWidth) / 2f,
+                        (height - backdropHeight) / 2f,
+                        (width + backdropWidth) / 2f,
+                        (height + backdropHeight) / 2f
+                    ),
+                    paint
+                )
+            }
+            paint.alpha = 255
+            canvas.drawBitmap(
+                scene.backgroundPlate,
+                null,
+                RectF(plateLeft, plateTop, plateLeft + plateWidth, plateTop + plateHeight),
+                paint
+            )
+            val focal = drawnWidth * 1.35f
+            val cameraTx = effectiveX * width * 0.055f * strength
+            val cameraTy = effectiveY * height * 0.045f * strength
+            val yaw = -effectiveX * 0.085f * strength
+            val pitch = effectiveY * 0.065f * strength
+            val cosYaw = cos(yaw.toDouble()).toFloat()
+            val sinYaw = sin(yaw.toDouble()).toFloat()
+            val cosPitch = cos(pitch.toDouble()).toFloat()
+            val sinPitch = sin(pitch.toDouble()).toFloat()
+            val depthScale = drawnWidth * 0.42f
+            for (index in scene.vertexU.indices) {
+                val x = (scene.vertexU[index] - 0.5f) * drawnWidth
+                val y = (scene.vertexV[index] - 0.5f) * drawnHeight
+                val z = (scene.vertexDepth[index] - 0.5f) * depthScale
+                val rotatedX = x * cosYaw + z * sinYaw
+                val rotatedZ = -x * sinYaw + z * cosYaw
+                val rotatedY = y * cosPitch - rotatedZ * sinPitch
+                val finalZ = y * sinPitch + rotatedZ * cosPitch
+                val scale = focal / (focal - finalZ).coerceAtLeast(focal * 0.45f)
+                scene.verts[index * 2] = width / 2f + (rotatedX - cameraTx) * scale
+                scene.verts[index * 2 + 1] = height / 2f + (rotatedY - cameraTy) * scale
+            }
+            meshPaint.alpha = 255
+            meshPaint.shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            canvas.drawVertices(
+                VertexMode.TRIANGLES,
+                scene.verts.size,
+                scene.verts,
+                0,
+                scene.texCoords,
+                0,
+                null,
+                0,
+                scene.indices,
+                0,
+                scene.indices.size,
+                meshPaint
+            )
+            meshPaint.shader = null
+        }
+
         private fun ensureCurrentBitmap(files: List<File>) {
             if (files.isEmpty()) return
             if (currentBitmap == null) {
@@ -876,6 +1342,7 @@ class LiveWallpaperService : WallpaperService() {
             if (destroyed || settings.mode != "photo" || !surfaceValid) return
             val files = LiveWallpaper.photoFiles(this@LiveWallpaperService)
             ensureCurrentBitmap(files)
+            maybeBuildPointScene()
             val holder = surfaceHolder
             if (!holder.surface.isValid) {
                 surfaceValid = false
@@ -888,8 +1355,16 @@ class LiveWallpaperService : WallpaperService() {
                 updateCamera()
                 val current = currentBitmap
                 if (current != null && !current.isRecycled) {
-                    if (settings.panorama) drawPanorama(canvas, current)
-                    else drawCover(canvas, current)
+                    val scene = pointScene
+                    if (settings.point3d && scene != null &&
+                        !scene.backgroundPlate.isRecycled
+                    ) {
+                        drawPointScene(canvas, current, scene)
+                    } else if (settings.panorama) {
+                        drawPanorama(canvas, current)
+                    } else {
+                        drawCover(canvas, current)
+                    }
                     drawn = true
                 }
             } finally {
@@ -901,6 +1376,11 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         private fun recyclePhotoBitmaps() {
+            pointSceneToken++
+            pointScene?.backgroundPlate?.let {
+                if (!it.isRecycled) it.recycle()
+            }
+            pointScene = null
             currentBitmap?.recycle()
             currentBitmap = null
         }
