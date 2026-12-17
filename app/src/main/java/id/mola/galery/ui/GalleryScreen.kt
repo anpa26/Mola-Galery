@@ -3998,7 +3998,7 @@ fun WallpaperEngineSettings() {
         WallpaperValueStepper(values, prefs, "Depth Strength", "wallpaper_depth_strength", 0, 200)
     }
     Text(
-        text = "Distance sets how far the image can move in each direction. Sensitivity sets how strongly tilting or swiping reacts in each direction. Spatial Depth warps the whole photo by its depth map and needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
+        text = "Distance sets how far the image can move in each direction. Sensitivity sets how strongly tilting or swiping reacts in each direction. Spatial Depth separates the subject from an inpainted background plate using its depth map, so tilting reveals filled background without extra zoom or stretching the subject. It needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
         color = GrayColor,
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
