@@ -1006,7 +1006,6 @@ private fun photoDecodeOk(context: Context, item: MediaItem, format: String): Bo
             val stripOk = bitmap != null && bitmap.width > 0 && bitmap.height > 0
             bitmap?.recycle()
             if (!stripOk) {
-                if (format == "jpeg" || format == "png" || format == "webp") return false
                 val fallback = decodeSmallBitmap(context, item) ?: return false
                 fallback.recycle()
                 return true
@@ -1136,8 +1135,8 @@ private fun isDamagedMedia(context: Context, item: MediaItem): Boolean {
         if (structure.first == "isobmff" && structure.second == false) return true
         return isDamagedVideo(context, item)
     }
-    if (structure.second == false) return true
-    return !photoDecodeOk(context, item, structure.first)
+    if (photoDecodeOk(context, item, structure.first)) return false
+    return structure.second != null
 }
 
 fun readMediaLocation(context: Context, item: MediaItem): Pair<Double, Double>? {
@@ -1230,19 +1229,27 @@ private suspend fun scanMediaInsightsLocked(
         val ocr: Boolean, val place: Boolean, val damaged: Boolean
     )
     val pending = mutableListOf<Pending>()
+    val featureModelReady = FeatureModel.isDownloaded(context)
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v3:" + key) in faceScanned
+        val faceCached = if (featureModelReady) {
+            ("v4:" + key) in faceScanned || ("v3:" + key) in faceScanned
+        } else {
+            ("v3nomodel:" + key) in faceScanned || ("v3:" + key) in faceScanned
+        }
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
-        if (faceCached && ("v3:" + key) !in faceScanned) { faceScanned.add("v3:" + key); dirty = true }
+        if (faceCached && featureModelReady && ("v4:" + key) !in faceScanned &&
+            ("v3nomodel:" + key) in faceScanned
+        ) { faceScanned.remove("v3nomodel:" + key); dirty = true }
         if (locationCached && key !in locationScanned) { locationScanned.add(key); dirty = true }
         val petMismatch = looksLikePet(item) != (item.uriString in pets)
-        val analysisCached = item.uriString in photoAnalysis
+        val analysisCached = item.uriString in photoAnalysis &&
+            !(featureModelReady && ("analysis-nomodel:" + key) in faceScanned)
         val ocrCached = key in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
         val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned
-        val damagedCached = ("v2:" + key) in damagedScanned
+        val damagedCached = ("v3:" + key) in damagedScanned
         if (!faceCached || !locationCached || petMismatch || !analysisCached ||
             !ocrCached || !placeCached || !damagedCached
         ) {
@@ -1255,7 +1262,7 @@ private suspend fun scanMediaInsightsLocked(
     }
     for (item in videos) {
         val key = scanKey(item)
-        if (("v2:" + key) !in damagedScanned) {
+        if (("v3:" + key) !in damagedScanned) {
             pending += Pending(
                 item, key, face = false, location = false,
                 analysis = false, ocr = false, place = false, damaged = true
@@ -1374,8 +1381,15 @@ private suspend fun scanMediaInsightsLocked(
             } else {
                 embeddings.remove(uri)
             }
-            faceScanned.add("v3:" + work.key)
-            if (vision.analysis != null) photoAnalysis[uri] = vision.analysis
+            faceScanned.add((if (featureModelReady) "v4:" else "v3nomodel:") + work.key)
+            if (vision.analysis != null) {
+                photoAnalysis[uri] = vision.analysis
+                if (featureModelReady) {
+                    faceScanned.remove("analysis-nomodel:" + work.key)
+                } else {
+                    faceScanned.add("analysis-nomodel:" + work.key)
+                }
+            }
             if (vision.photoEmbedding != null) photoEmbeddings[uri] = vision.photoEmbedding
         } else if (!item.video && looksLikePet(item)) {
             pets.add(uri)
@@ -1387,6 +1401,11 @@ private suspend fun scanMediaInsightsLocked(
             if (analyzed.first != null) {
                 val previousFaceY = photoAnalysis[uri]?.faceCenterY ?: -1f
                 photoAnalysis[uri] = analyzed.first!!.copy(faceCenterY = previousFaceY)
+                if (featureModelReady) {
+                    faceScanned.remove("analysis-nomodel:" + work.key)
+                } else {
+                    faceScanned.add("analysis-nomodel:" + work.key)
+                }
             }
             if (analyzed.second != null) photoEmbeddings[uri] = analyzed.second!!
         }
@@ -1430,13 +1449,13 @@ private suspend fun scanMediaInsightsLocked(
             }
         }
         if (work.damaged) {
-            val isDamaged = when {
-                item.sizeBytes <= 0L -> true
-                visionDecodeFailed == true -> true
-                else -> isDamagedMedia(context, item)
+            val isDamaged = if (item.sizeBytes <= 0L) {
+                true
+            } else {
+                isDamagedMedia(context, item)
             }
             if (isDamaged) damaged.add(uri) else damaged.remove(uri)
-            damagedScanned.add("v2:" + work.key)
+            damagedScanned.add("v3:" + work.key)
         }
         dirty = true
         changedSincePublish++

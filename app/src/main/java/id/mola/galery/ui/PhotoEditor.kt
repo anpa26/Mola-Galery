@@ -25,6 +25,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -93,6 +95,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
 import id.mola.galery.data.AiEnhance
 import id.mola.galery.data.EraserStroke
+import id.mola.galery.data.AiEraserModel
+import id.mola.galery.data.FeatureModel
 import id.mola.galery.data.MagicEraser
 import id.mola.galery.data.VideoStabilize
 import id.mola.galery.model.MediaItem
@@ -498,6 +502,7 @@ fun PhotoEditor(
     var stabilizedFile by remember(item.uri) { mutableStateOf<java.io.File?>(null) }
     var aiMode by remember(item.uri) { mutableIntStateOf(0) }
     var brushSize by remember { mutableStateOf(35f) }
+    var eraserPrompt by remember(item.uri) { mutableStateOf("") }
     var eraserStrokes by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var eraserRedo by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var currentStrokePoints by remember(item.uri) { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
@@ -1241,6 +1246,9 @@ fun PhotoEditor(
                                     ) {
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
+                                        } else if (!FeatureModel.isDownloaded(context)) {
+                                            enhanceMessage =
+                                                "Mola Galery Feature model not downloaded yet. Download it in profile settings under Optional Model."
                                         } else {
                                             enhanceMessage = null
                                             enhanceProgress = 0f
@@ -1345,7 +1353,7 @@ fun PhotoEditor(
                             Spacer(modifier = Modifier.weight(1f))
                             val actionEnabled = enhanceProgress != null ||
                                 (aiMode == 0 && !item.video) ||
-                                (aiMode == 1 && eraserStrokes.isNotEmpty())
+                                (aiMode == 1)
                             Box(
                                 modifier = Modifier.height(34.dp)
                                     .liquidGlass(
@@ -1364,6 +1372,11 @@ fun PhotoEditor(
                                     ) {
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
+                                        } else if (aiMode == 1 && !AiEraserModel.isDownloaded(context)) {
+                                            enhanceMessage =
+                                                "AI Eraser model not downloaded yet. Download it in profile settings under Optional Model."
+                                        } else if (aiMode == 1 && eraserStrokes.isEmpty()) {
+                                            enhanceMessage = "Paint over what you want to erase first."
                                         } else if (aiMode == 1) {
                                             enhanceMessage = null
                                             enhanceProgress = 0f
@@ -1388,7 +1401,7 @@ fun PhotoEditor(
                                                     val result = withContext(Dispatchers.Default) {
                                                         MagicEraser.erase(
                                                             context, item.uri, baseToErase, strokesToErase,
-                                                            frameAspect, flipToErase, rotationToErase
+                                                            frameAspect, flipToErase, rotationToErase, eraserPrompt
                                                         ) { value -> progressFlow.value = value }
                                                     }
                                                     erasedBeforeBitmap = baseToErase
@@ -1407,6 +1420,9 @@ fun PhotoEditor(
                                                     enhanceJob = null
                                                 }
                                             }
+                                        } else if (!FeatureModel.isDownloaded(context)) {
+                                            enhanceMessage =
+                                                "Mola Galery Feature model not downloaded yet. Download it in profile settings under Optional Model."
                                         } else {
                                             enhanceMessage = null
                                             enhanceProgress = 0f
@@ -1547,7 +1563,31 @@ fun PhotoEditor(
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
                             }
-                            Ruler(brushSize, {}, suffix = "", heightDp = 40) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().height(36.dp).padding(top = 4.dp)
+                                    .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.18f, blurDp = 2f)
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (eraserPrompt.isEmpty()) {
+                                    Text(
+                                        "Prompt (optional), e.g. grass, blue sky",
+                                        color = Color(0xFF8E8E93), fontSize = 12.5.sp, maxLines = 1
+                                    )
+                                }
+                                BasicTextField(
+                                    value = eraserPrompt,
+                                    onValueChange = { if (enhanceProgress == null) eraserPrompt = it },
+                                    singleLine = true,
+                                    textStyle = androidx.compose.ui.text.TextStyle(
+                                        color = Color.White, fontSize = 13.sp
+                                    ),
+                                    cursorBrush = SolidColor(Color.White),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Ruler(brushSize, {}, suffix = "", heightDp = 34) {
                                 if (enhanceProgress == null) brushSize = it.coerceIn(0f, 100f)
                             }
                         }

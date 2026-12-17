@@ -45,7 +45,7 @@ private fun bitmapToNchw(bitmap: Bitmap): FloatBuffer {
 }
 
 private fun ortSession(context: Context, asset: String): OrtSession {
-    val model = context.assets.open(asset).use { it.readBytes() }
+    val model = FeatureModel.file(context, asset).readBytes()
     val options = OrtSession.SessionOptions()
     options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
     options.setIntraOpNumThreads(2)
@@ -276,7 +276,7 @@ class EfficientDetPets(context: Context) {
     private val interpreter: Interpreter
 
     init {
-        val model = context.assets.open("efficientdet_lite0.tflite").use { it.readBytes() }
+        val model = FeatureModel.file(context, "efficientdet_lite0.tflite").readBytes()
         val buffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
         buffer.put(model)
         buffer.rewind()

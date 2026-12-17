@@ -13,7 +13,7 @@ class RaftFlow(context: Context) {
     private val session: OrtSession
 
     init {
-        val model = context.assets.open("raft_small.onnx").use { it.readBytes() }
+        val model = FeatureModel.file(context, "raft_small.onnx").readBytes()
         val options = OrtSession.SessionOptions()
         options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         options.setIntraOpNumThreads(4)

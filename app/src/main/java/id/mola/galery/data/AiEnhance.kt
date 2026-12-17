@@ -41,6 +41,12 @@ object AiEnhance {
         denoise: Float,
         onProgress: (Float) -> Unit
     ): Bitmap {
+        if (!FeatureModel.isDownloaded(context)) {
+            throw IllegalStateException(
+                "Mola Galery Feature model not downloaded yet. " +
+                    "Download it in profile settings under Optional Model."
+            )
+        }
         val source = decodeCapped(context, uri, outScale)
         val prepared = denoiseBlend(source, denoise.coerceIn(0f, 100f) / 100f)
         val enhanced = runModel(context, prepared, onProgress)
@@ -222,12 +228,12 @@ object AiEnhance {
     }
 
     private fun loadModel(context: Context): ByteBuffer {
-        val descriptor = context.assets.openFd("realesr_general_x4v3.tflite")
-        FileInputStream(descriptor.fileDescriptor).use { stream ->
+        val modelFile = FeatureModel.file(context, "realesr_general_x4v3.tflite")
+        FileInputStream(modelFile).use { stream ->
             return stream.channel.map(
                 FileChannel.MapMode.READ_ONLY,
-                descriptor.startOffset,
-                descriptor.declaredLength
+                0L,
+                modelFile.length()
             )
         }
     }

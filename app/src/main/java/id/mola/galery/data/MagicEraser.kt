@@ -17,13 +17,16 @@ import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import org.tensorflow.lite.Interpreter
-import org.tensorflow.lite.gpu.CompatibilityList
-import org.tensorflow.lite.gpu.GpuDelegate
-import java.io.FileInputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.channels.FileChannel
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import org.json.JSONObject
+import java.io.File
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
+import kotlin.math.ln
+import kotlin.math.sqrt
+import kotlin.random.Random
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,10 +63,16 @@ object MagicEraser {
         frameAspect: Float,
         flip: Boolean,
         rotation: Float,
+        prompt: String = "",
         onProgress: (Float) -> Unit
     ): Bitmap {
+        if (!AiEraserModel.isDownloaded(context)) {
+            throw IllegalStateException(
+                "AI Eraser model not downloaded yet. Download it in profile settings under Optional Model."
+            )
+        }
         if (strokes.isEmpty()) throw IllegalStateException("Paint over what you want to erase first")
-        onProgress(0.05f)
+        onProgress(0.02f)
         val decoded = if (baseBitmap == null) decodeCapped(context, uri) else null
         val base = baseBitmap ?: decoded ?: throw IllegalStateException("Could not read this photo")
         currentCoroutineContext().ensureActive()
@@ -71,42 +80,22 @@ object MagicEraser {
         val clusters = clusterStrokes(mapped)
         val result = base.copy(Bitmap.Config.ARGB_8888, true)
             ?: throw IllegalStateException("Could not read this photo")
-        var gpuDelegate: GpuDelegate? = null
-        var interpreter: Interpreter? = null
         try {
-            interpreter = try {
-                val compat = CompatibilityList()
-                if (compat.isDelegateSupportedOnThisDevice) {
-                    val delegate = GpuDelegate(compat.bestOptionsForThisDevice)
-                    gpuDelegate = delegate
-                    Interpreter(loadModel(context), Interpreter.Options().addDelegate(delegate).setNumThreads(4))
-                } else {
-                    Interpreter(loadModel(context), Interpreter.Options().setNumThreads(4))
-                }
-            } catch (error: Throwable) {
-                gpuDelegate?.close()
-                gpuDelegate = null
-                Interpreter(loadModel(context), Interpreter.Options().setNumThreads(4))
-            }
-            val active = interpreter ?: throw IllegalStateException("AI model unavailable")
+            val pipeline = DiffusionPipeline(context)
             clusters.forEachIndexed { index, cluster ->
                 currentCoroutineContext().ensureActive()
-                val start = 0.1f + 0.85f * index / clusters.size
-                onProgress(start)
-                eraseCluster(active, result, cluster)
-                onProgress(0.1f + 0.85f * (index + 1) / clusters.size)
+                val start = 0.05f + 0.93f * index / clusters.size
+                val span = 0.93f / clusters.size
+                eraseCluster(pipeline, result, cluster, prompt) { value ->
+                    onProgress(start + span * value)
+                }
             }
             onProgress(1f)
             return result
-        } catch (error: CancellationException) {
-            if (!result.isRecycled) result.recycle()
-            throw error
         } catch (error: Throwable) {
             if (!result.isRecycled) result.recycle()
             throw error
         } finally {
-            interpreter?.close()
-            gpuDelegate?.close()
             if (decoded != null && !decoded.isRecycled) decoded.recycle()
         }
     }
@@ -214,7 +203,13 @@ object MagicEraser {
         return clusters
     }
 
-    private fun eraseCluster(interpreter: Interpreter, result: Bitmap, cluster: List<MappedStroke>) {
+    private suspend fun eraseCluster(
+        pipeline: DiffusionPipeline,
+        result: Bitmap,
+        cluster: List<MappedStroke>,
+        prompt: String,
+        onProgress: (Float) -> Unit
+    ) {
         val boundsLeft = cluster.minOf { it.left }
         val boundsTop = cluster.minOf { it.top }
         val boundsRight = cluster.maxOf { it.right }
@@ -227,25 +222,17 @@ object MagicEraser {
         val originY = (boundsTop + boundsBottom) / 2f - side / 2f
         val crop = renderCrop(result, originX, originY, side)
         val mask = renderMask(cluster, originX, originY, side, dilate = true)
-        val cropPixels = IntArray(MODEL_SIZE * MODEL_SIZE)
-        crop.getPixels(cropPixels, 0, MODEL_SIZE, 0, 0, MODEL_SIZE, MODEL_SIZE)
-        val maskPixels = IntArray(MODEL_SIZE * MODEL_SIZE)
-        mask.getPixels(maskPixels, 0, MODEL_SIZE, 0, 0, MODEL_SIZE, MODEL_SIZE)
-        val plane = MODEL_SIZE * MODEL_SIZE
-        val input = ByteBuffer.allocateDirect(4 * plane * 4).order(ByteOrder.nativeOrder())
-        for (i in 0 until plane) {
-            val keep = 1f - ((maskPixels[i] ushr 24) and 0xFF) / 255f
-            input.putFloat(i * 4, keep - 0.5f)
-            val pixel = cropPixels[i]
-            input.putFloat((plane + i) * 4, (((pixel shr 16) and 0xFF) / 127.5f - 1f) * keep)
-            input.putFloat((plane * 2 + i) * 4, (((pixel shr 8) and 0xFF) / 127.5f - 1f) * keep)
-            input.putFloat((plane * 3 + i) * 4, ((pixel and 0xFF) / 127.5f - 1f) * keep)
+        try {
+            val generated = pipeline.inpaint(crop, mask, prompt, onProgress)
+            try {
+                composite(result, cluster, originX, originY, side, generated)
+            } finally {
+                generated.recycle()
+            }
+        } finally {
+            crop.recycle()
+            mask.recycle()
         }
-        val output = ByteBuffer.allocateDirect(3 * plane * 4).order(ByteOrder.nativeOrder())
-        interpreter.run(input, output)
-        composite(result, cluster, originX, originY, side, output)
-        crop.recycle()
-        mask.recycle()
     }
 
     private fun renderCrop(source: Bitmap, originX: Float, originY: Float, side: Float): Bitmap {
@@ -361,7 +348,7 @@ object MagicEraser {
         originX: Float,
         originY: Float,
         side: Float,
-        output: ByteBuffer
+        generated: Bitmap
     ) {
         val featherPx = max(2f, side / 220f)
         val maskSize = min(1024, max(128, side.roundToInt()))
@@ -391,7 +378,8 @@ object MagicEraser {
         }
         val pixels = IntArray(regionWidth * regionHeight)
         result.getPixels(pixels, 0, regionWidth, regionLeft, regionTop, regionWidth, regionHeight)
-        val plane = MODEL_SIZE * MODEL_SIZE
+        val generatedPixels = IntArray(MODEL_SIZE * MODEL_SIZE)
+        generated.getPixels(generatedPixels, 0, MODEL_SIZE, 0, 0, MODEL_SIZE, MODEL_SIZE)
         for (y in 0 until regionHeight) {
             val imageY = regionTop + y
             val maskY = ((imageY - originY) / side * maskSize).coerceIn(0f, maskSize - 1f)
@@ -402,9 +390,9 @@ object MagicEraser {
                 val alpha = sampleAlpha(featherPixels, maskSize, maskX, maskY)
                 if (alpha <= 0.003f) continue
                 val modelX = ((imageX - originX) / side * MODEL_SIZE).coerceIn(0f, MODEL_SIZE - 1f)
-                val generatedRed = sampleOutput(output, 0, plane, modelX, modelY)
-                val generatedGreen = sampleOutput(output, plane, plane, modelX, modelY)
-                val generatedBlue = sampleOutput(output, plane * 2, plane, modelX, modelY)
+                val generatedRed = sampleChannel(generatedPixels, 16, modelX, modelY)
+                val generatedGreen = sampleChannel(generatedPixels, 8, modelX, modelY)
+                val generatedBlue = sampleChannel(generatedPixels, 0, modelX, modelY)
                 val index = y * regionWidth + x
                 val original = pixels[index]
                 val red = blend((original shr 16) and 0xFF, generatedRed, alpha)
@@ -432,15 +420,14 @@ object MagicEraser {
         return top * (1f - fy) + bottom * fy
     }
 
-    private fun sampleOutput(output: ByteBuffer, offset: Int, plane: Int, x: Float, y: Float): Float {
+    private fun sampleChannel(pixels: IntArray, shift: Int, x: Float, y: Float): Float {
         val x0 = floor(x).toInt().coerceIn(0, MODEL_SIZE - 1)
         val y0 = floor(y).toInt().coerceIn(0, MODEL_SIZE - 1)
         val x1 = min(MODEL_SIZE - 1, x0 + 1)
         val y1 = min(MODEL_SIZE - 1, y0 + 1)
         val fx = x - x0
         val fy = y - y0
-        fun valueAt(px: Int, py: Int) =
-            (output.getFloat((offset + py * MODEL_SIZE + px) * 4) + 1f) * 127.5f
+        fun valueAt(px: Int, py: Int) = ((pixels[py * MODEL_SIZE + px] shr shift) and 0xFF).toFloat()
         val top = valueAt(x0, y0) * (1f - fx) + valueAt(x1, y0) * fx
         val bottom = valueAt(x0, y1) * (1f - fx) + valueAt(x1, y1) * fx
         return top * (1f - fy) + bottom * fy
@@ -510,17 +497,6 @@ object MagicEraser {
         return bitmap
     }
 
-    private fun loadModel(context: Context): ByteBuffer {
-        val descriptor = context.assets.openFd("migan_fp16.tflite")
-        FileInputStream(descriptor.fileDescriptor).use { stream ->
-            return stream.channel.map(
-                FileChannel.MapMode.READ_ONLY,
-                descriptor.startOffset,
-                descriptor.declaredLength
-            )
-        }
-    }
-
     fun saveBitmap(context: Context, bitmap: Bitmap): Uri {
         val name = "Erase_" +
             SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
@@ -545,5 +521,325 @@ object MagicEraser {
             context.contentResolver.update(uri, finalValues, null, null)
         }
         return uri
+    }
+}
+
+private class DiffusionPipeline(private val context: Context) {
+    private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
+    private val latentSize = 64
+    private val latentPlane = latentSize * latentSize
+    private val steps = 20
+    private val guidance = 7.5f
+    private val alphasCumprod: DoubleArray = run {
+        val betas = DoubleArray(1000) { index ->
+            val start = sqrt(0.00085)
+            val end = sqrt(0.012)
+            val value = start + (end - start) * index / 999.0
+            value * value
+        }
+        val alphas = DoubleArray(1000)
+        var product = 1.0
+        for (index in 0 until 1000) {
+            product *= 1.0 - betas[index]
+            alphas[index] = product
+        }
+        alphas
+    }
+
+    private fun session(path: String): OrtSession {
+        val options = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(4)
+            setInterOpNumThreads(1)
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        }
+        return env.createSession(AiEraserModel.file(context, path).absolutePath, options)
+    }
+
+    private fun runFloat(
+        session: OrtSession,
+        inputs: Map<String, OnnxTensor>,
+        outputName: String
+    ): FloatArray {
+        session.run(inputs).use { result ->
+            val tensor = result.get(outputName).get() as OnnxTensor
+            val buffer = tensor.floatBuffer
+            val values = FloatArray(buffer.remaining())
+            buffer.get(values)
+            return values
+        }
+    }
+
+    private fun floatTensor(values: FloatArray, shape: LongArray): OnnxTensor =
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(values), shape)
+
+    suspend fun inpaint(
+        crop: Bitmap,
+        mask: Bitmap,
+        prompt: String,
+        onProgress: (Float) -> Unit
+    ): Bitmap {
+        val cleanPrompt = prompt.trim().ifEmpty {
+            "seamless natural background matching the surrounding photo, photorealistic, high detail"
+        }
+        val negative = "blurry, distorted, deformed, watermark, text, artifacts, low quality"
+        onProgress(0.02f)
+        val textEmbeddings = encodeText(cleanPrompt, negative)
+        currentCoroutineContext().ensureActive()
+        onProgress(0.06f)
+        val maskedLatent = encodeMaskedImage(crop, mask)
+        currentCoroutineContext().ensureActive()
+        onProgress(0.1f)
+        val maskLatent = downsampleMask(mask)
+        var latent = gaussianLatent()
+        val timesteps = IntArray(steps) { index -> 951 - index * 50 }
+        session("unet/model.onnx").use { unet ->
+            for ((stepIndex, timestep) in timesteps.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val input = FloatArray(2 * 9 * latentPlane)
+                for (batch in 0 until 2) {
+                    val batchOffset = batch * 9 * latentPlane
+                    System.arraycopy(latent, 0, input, batchOffset, 4 * latentPlane)
+                    System.arraycopy(maskedLatent, 0, input, batchOffset + 4 * latentPlane, 4 * latentPlane)
+                    System.arraycopy(maskLatent, 0, input, batchOffset + 8 * latentPlane, latentPlane)
+                }
+                val sampleTensor = floatTensor(input, longArrayOf(2, 9, 64, 64))
+                val timestepTensor = floatTensor(floatArrayOf(timestep.toFloat()), longArrayOf())
+                val textTensor = floatTensor(textEmbeddings, longArrayOf(2, 77, 768))
+                val prediction = try {
+                    runFloat(
+                        unet,
+                        mapOf(
+                            "sample" to sampleTensor,
+                            "timestep" to timestepTensor,
+                            "encoder_hidden_states" to textTensor
+                        ),
+                        "out_sample"
+                    )
+                } finally {
+                    sampleTensor.close()
+                    timestepTensor.close()
+                    textTensor.close()
+                }
+                val noise = FloatArray(4 * latentPlane)
+                for (index in noise.indices) {
+                    val unconditional = prediction[index]
+                    val conditional = prediction[4 * latentPlane + index]
+                    noise[index] = unconditional + guidance * (conditional - unconditional)
+                }
+                latent = ddimStep(latent, noise, timestep, timesteps.getOrNull(stepIndex + 1))
+                onProgress(0.1f + 0.82f * (stepIndex + 1) / steps)
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        val bitmap = decodeLatent(latent)
+        onProgress(1f)
+        return bitmap
+    }
+
+    private fun encodeText(prompt: String, negative: String): FloatArray {
+        val tokenizer = ClipTokenizer(
+            AiEraserModel.file(context, "tokenizer/vocab.json"),
+            AiEraserModel.file(context, "tokenizer/merges.txt")
+        )
+        val ids = LongArray(2 * 77)
+        val negativeIds = tokenizer.encode(negative)
+        val promptIds = tokenizer.encode(prompt)
+        for (index in 0 until 77) {
+            ids[index] = negativeIds[index].toLong()
+            ids[77 + index] = promptIds[index].toLong()
+        }
+        session("text_encoder/model.onnx").use { encoder ->
+            val input = OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(2, 77))
+            try {
+                return runFloat(encoder, mapOf("input_ids" to input), "last_hidden_state")
+            } finally {
+                input.close()
+            }
+        }
+    }
+
+    private fun encodeMaskedImage(crop: Bitmap, mask: Bitmap): FloatArray {
+        val size = 512
+        val cropPixels = IntArray(size * size)
+        crop.getPixels(cropPixels, 0, size, 0, 0, size, size)
+        val maskPixels = IntArray(size * size)
+        mask.getPixels(maskPixels, 0, size, 0, 0, size, size)
+        val plane = size * size
+        val input = FloatArray(3 * plane)
+        for (index in 0 until plane) {
+            val erased = ((maskPixels[index] ushr 24) and 0xFF) > 127
+            val pixel = cropPixels[index]
+            input[index] = if (erased) 0f else ((pixel shr 16) and 0xFF) / 127.5f - 1f
+            input[plane + index] = if (erased) 0f else ((pixel shr 8) and 0xFF) / 127.5f - 1f
+            input[plane * 2 + index] = if (erased) 0f else (pixel and 0xFF) / 127.5f - 1f
+        }
+        session("vae_encoder/model.onnx").use { encoder ->
+            val tensor = floatTensor(input, longArrayOf(1, 3, 512, 512))
+            try {
+                val distribution = runFloat(encoder, mapOf("sample" to tensor), "latent_dist")
+                return FloatArray(4 * latentPlane) { index -> distribution[index] * 0.18215f }
+            } finally {
+                tensor.close()
+            }
+        }
+    }
+
+    private fun downsampleMask(mask: Bitmap): FloatArray {
+        val small = Bitmap.createScaledBitmap(mask, latentSize, latentSize, true)
+        val pixels = IntArray(latentPlane)
+        small.getPixels(pixels, 0, latentSize, 0, 0, latentSize, latentSize)
+        small.recycle()
+        return FloatArray(latentPlane) { index ->
+            if (((pixels[index] ushr 24) and 0xFF) > 127) 1f else 0f
+        }
+    }
+
+    private fun gaussianLatent(): FloatArray {
+        val random = Random(System.nanoTime())
+        return FloatArray(4 * latentPlane) {
+            var u = 0.0
+            while (u == 0.0) u = random.nextDouble()
+            val v = random.nextDouble()
+            (sqrt(-2.0 * ln(u)) * kotlin.math.cos(2.0 * Math.PI * v)).toFloat()
+        }
+    }
+
+    private fun ddimStep(
+        latent: FloatArray,
+        noise: FloatArray,
+        timestep: Int,
+        previousTimestep: Int?
+    ): FloatArray {
+        val alpha = alphasCumprod[timestep]
+        val alphaPrevious = if (previousTimestep == null) 1.0 else alphasCumprod[previousTimestep]
+        val sqrtAlpha = sqrt(alpha)
+        val sqrtOneMinusAlpha = sqrt(1.0 - alpha)
+        val sqrtAlphaPrevious = sqrt(alphaPrevious)
+        val sqrtOneMinusAlphaPrevious = sqrt(1.0 - alphaPrevious)
+        return FloatArray(latent.size) { index ->
+            val predictedOriginal =
+                (latent[index] - sqrtOneMinusAlpha * noise[index]) / sqrtAlpha
+            (sqrtAlphaPrevious * predictedOriginal +
+                sqrtOneMinusAlphaPrevious * noise[index]).toFloat()
+        }
+    }
+
+    private fun decodeLatent(latent: FloatArray): Bitmap {
+        val scaled = FloatArray(latent.size) { index -> latent[index] / 0.18215f }
+        session("vae_decoder/model.onnx").use { decoder ->
+            val tensor = floatTensor(scaled, longArrayOf(1, 4, 64, 64))
+            try {
+                val output = runFloat(decoder, mapOf("latent_sample" to tensor), "sample")
+                val size = 512
+                val plane = size * size
+                val pixels = IntArray(plane)
+                for (index in 0 until plane) {
+                    val red = ((output[index] + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
+                    val green = ((output[plane + index] + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
+                    val blue = ((output[plane * 2 + index] + 1f) * 127.5f).roundToInt().coerceIn(0, 255)
+                    pixels[index] = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
+                }
+                val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
+                return bitmap
+            } finally {
+                tensor.close()
+            }
+        }
+    }
+}
+
+private class ClipTokenizer(vocabFile: File, mergesFile: File) {
+    private val encoder: Map<String, Int> = run {
+        val json = JSONObject(vocabFile.readText())
+        val map = HashMap<String, Int>(json.length())
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            map[key] = json.getInt(key)
+        }
+        map
+    }
+    private val ranks: Map<Pair<String, String>, Int> = run {
+        val map = HashMap<Pair<String, String>, Int>()
+        mergesFile.readLines().drop(1).forEachIndexed { index, line ->
+            val parts = line.trim().split(" ")
+            if (parts.size == 2) map[parts[0] to parts[1]] = index
+        }
+        map
+    }
+    private val byteEncoder: Map<Int, Char> = run {
+        val bytes = mutableListOf<Int>()
+        bytes.addAll((33..126).toList())
+        bytes.addAll((161..172).toList())
+        bytes.addAll((174..255).toList())
+        val chars = bytes.map { it.toChar() }.toMutableList()
+        var extra = 0
+        for (byte in 0..255) {
+            if (byte !in bytes) {
+                bytes.add(byte)
+                chars.add((256 + extra).toChar())
+                extra++
+            }
+        }
+        bytes.zip(chars).toMap()
+    }
+    private val pattern = Regex(
+        "<\\|startoftext\\|>|<\\|endoftext\\|>|'s|'t|'re|'ve|'m|'ll|'d|[\\p{L}]+|[\\p{N}]|[^\\s\\p{L}\\p{N}]+",
+        RegexOption.IGNORE_CASE
+    )
+    private val cache = HashMap<String, String>()
+
+    fun encode(text: String): IntArray {
+        val tokens = mutableListOf(49406)
+        val cleaned = text.lowercase().replace(Regex("\\s+"), " ").trim()
+        for (match in pattern.findAll(cleaned)) {
+            val bytes = match.value.toByteArray(Charsets.UTF_8)
+            val encoded = bytes.map { byteEncoder[it.toInt() and 0xFF]!! }.joinToString("")
+            for (piece in bpe(encoded).split(" ")) {
+                encoder[piece]?.let { tokens.add(it) }
+            }
+            if (tokens.size >= 76) break
+        }
+        val trimmed = tokens.take(76).toMutableList()
+        trimmed.add(49407)
+        while (trimmed.size < 77) trimmed.add(49407)
+        return trimmed.toIntArray()
+    }
+
+    private fun bpe(token: String): String {
+        cache[token]?.let { return it }
+        var word = token.map { it.toString() }.toMutableList()
+        if (word.isEmpty()) return token
+        word[word.lastIndex] = word.last() + "</w>"
+        while (word.size > 1) {
+            var bestRank = Int.MAX_VALUE
+            var bestPair: Pair<String, String>? = null
+            for (index in 0 until word.size - 1) {
+                val pair = word[index] to word[index + 1]
+                val rank = ranks[pair] ?: continue
+                if (rank < bestRank) {
+                    bestRank = rank
+                    bestPair = pair
+                }
+            }
+            val pair = bestPair ?: break
+            val merged = mutableListOf<String>()
+            var index = 0
+            while (index < word.size) {
+                if (index < word.size - 1 && word[index] == pair.first && word[index + 1] == pair.second) {
+                    merged.add(pair.first + pair.second)
+                    index += 2
+                } else {
+                    merged.add(word[index])
+                    index++
+                }
+            }
+            word = merged
+            if (word.size == 1) break
+        }
+        val result = word.joinToString(" ")
+        cache[token] = result
+        return result
     }
 }

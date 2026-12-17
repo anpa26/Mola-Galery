@@ -46,6 +46,12 @@ object VideoStabilize {
         quality: Float = 50f,
         onProgress: (Float) -> Unit
     ): File {
+        if (!FeatureModel.isDownloaded(context)) {
+            throw IllegalStateException(
+                "Mola Galery Feature model not downloaded yet. " +
+                    "Download it in profile settings under Optional Model."
+            )
+        }
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, uri)

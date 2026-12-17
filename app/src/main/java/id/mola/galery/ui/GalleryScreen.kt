@@ -145,6 +145,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import java.io.File
+import id.mola.galery.data.AiEraserModel
+import id.mola.galery.data.FeatureModel
+import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.deleteMediaDirectly
 import id.mola.galery.data.loadMedia
 import id.mola.galery.data.gridThumbSize
@@ -3378,6 +3381,20 @@ fun CollectionsOverlay(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
             )
             Spacer(modifier = Modifier.height(18.dp))
+            OptionalModelSection()
+            Spacer(modifier = Modifier.height(10.dp))
+            OptionalModelRow(
+                pack = FeatureModel,
+                name = "Mola Galery Feature",
+                sizeLabel = "33.1 MB"
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OptionalModelRow(
+                pack = AiEraserModel,
+                name = "AI Eraser",
+                sizeLabel = "1.32 GB"
+            )
+            Spacer(modifier = Modifier.height(18.dp))
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
@@ -3701,6 +3718,97 @@ fun UtilityCard(
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = name, color = AppTheme.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
         if (locked) LockIcon(AppTheme.secondary, Modifier.size(14.dp))
+    }
+}
+
+@Composable
+fun OptionalModelSection() {
+    Text(
+        text = "Optional Model",
+        color = GrayColor,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+fun OptionalModelRow(pack: OptionalModelPack, name: String, sizeLabel: String) {
+    val context = LocalContext.current
+    val modelState by pack.state.collectAsState()
+    LaunchedEffect(pack) { pack.refresh(context) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(27.dp))
+            .background(AppTheme.overlay.copy(alpha = 0.08f))
+            .padding(horizontal = 18.dp, vertical = 14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = name, color = AppTheme.text, fontSize = 16.sp)
+                Text(
+                    text = when {
+                        modelState.downloaded -> "$sizeLabel, downloaded"
+                        modelState.downloading ->
+                            "$sizeLabel, ${(modelState.progress * 100).toInt()}% downloaded"
+                        modelState.error != null -> "$sizeLabel, ${modelState.error}"
+                        else -> sizeLabel
+                    },
+                    color = GrayColor,
+                    fontSize = 13.sp
+                )
+            }
+            Box(
+                modifier = Modifier.height(36.dp)
+                    .liquidGlass(
+                        RoundedCornerShape(50),
+                        tintAlpha = if (modelState.downloaded) 0.18f else 0.55f,
+                        blurDp = 2f,
+                        tintColor = if (modelState.downloaded) Color(0xFF48484A) else BlueColor
+                    )
+                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.35f), RoundedCornerShape(50))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = !modelState.downloaded
+                    ) {
+                        if (modelState.downloading) {
+                            pack.cancelDownload(context)
+                        } else {
+                            pack.startDownload(context)
+                        }
+                    }
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = when {
+                        modelState.downloaded -> "Downloaded"
+                        modelState.downloading -> "Cancel"
+                        modelState.progress > 0f -> "Resume"
+                        else -> "Download"
+                    },
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        if (modelState.downloading || modelState.progress > 0f) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Box(
+                modifier = Modifier.fillMaxWidth().height(6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(AppTheme.overlay.copy(alpha = 0.18f))
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(modelState.progress.coerceIn(0f, 1f))
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(BlueColor)
+                )
+            }
+        }
     }
 }
 

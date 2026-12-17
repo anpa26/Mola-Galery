@@ -36,7 +36,7 @@ data class TripGroup(
 )
 
 private fun tfliteInterpreter(context: Context, asset: String): Interpreter {
-    val model = context.assets.open(asset).use { it.readBytes() }
+    val model = FeatureModel.file(context, asset).readBytes()
     val buffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
     buffer.put(model)
     buffer.rewind()
