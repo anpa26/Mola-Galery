@@ -653,9 +653,12 @@ private class DiffusionPipeline(
 
     private fun session(path: String): OrtSession {
         val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(4)
+            setIntraOpNumThreads(2)
             setInterOpNumThreads(1)
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+            setMemoryPatternOptimization(false)
+            setCPUArenaAllocator(false)
         }
         return env.createSession(AiEraserModel.file(context, path).absolutePath, options)
     }
@@ -826,38 +829,44 @@ private class DiffusionPipeline(
         val timesteps = IntArray(steps) { index ->
             (951f - index * (951f / max(1, steps - 1))).roundToInt().coerceAtLeast(1)
         }
+        System.gc()
         session(prefix + "unet/model.onnx").use { unet ->
+            val input = FloatArray(9 * latentPlane)
+            System.arraycopy(maskLatent, 0, input, 4 * latentPlane, latentPlane)
+            System.arraycopy(maskedLatent, 0, input, 5 * latentPlane, 4 * latentPlane)
             for ((stepIndex, timestep) in timesteps.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                val input = FloatArray(2 * 9 * latentPlane)
-                for (batch in 0 until 2) {
-                    val batchOffset = batch * 9 * latentPlane
-                    System.arraycopy(latent, 0, input, batchOffset, 4 * latentPlane)
-                    System.arraycopy(maskLatent, 0, input, batchOffset + 4 * latentPlane, latentPlane)
-                    System.arraycopy(maskedLatent, 0, input, batchOffset + 5 * latentPlane, 4 * latentPlane)
-                }
-                val sampleTensor = floatTensor(unet, "sample", input, longArrayOf(2, 9, 64, 64))
-                val timestepTensor = timestepTensor(unet, timestep)
-                val textTensor = floatTensor(unet, "encoder_hidden_states", textEmbeddings, longArrayOf(2, 77, 768))
-                val prediction = try {
-                    runFloat(
+                System.arraycopy(latent, 0, input, 0, 4 * latentPlane)
+                val predictions = Array(2) { batch ->
+                    currentCoroutineContext().ensureActive()
+                    val sampleTensor = floatTensor(unet, "sample", input, longArrayOf(1, 9, 64, 64))
+                    val timestepTensor = timestepTensor(unet, timestep)
+                    val textTensor = floatTensor(
                         unet,
-                        mapOf(
-                            "sample" to sampleTensor,
-                            "timestep" to timestepTensor,
-                            "encoder_hidden_states" to textTensor
-                        ),
-                        "out_sample"
+                        "encoder_hidden_states",
+                        textEmbeddings.copyOfRange(batch * 77 * 768, (batch + 1) * 77 * 768),
+                        longArrayOf(1, 77, 768)
                     )
-                } finally {
-                    sampleTensor.close()
-                    timestepTensor.close()
-                    textTensor.close()
+                    try {
+                        runFloat(
+                            unet,
+                            mapOf(
+                                "sample" to sampleTensor,
+                                "timestep" to timestepTensor,
+                                "encoder_hidden_states" to textTensor
+                            ),
+                            "out_sample"
+                        )
+                    } finally {
+                        sampleTensor.close()
+                        timestepTensor.close()
+                        textTensor.close()
+                    }
                 }
                 val noise = FloatArray(4 * latentPlane)
                 for (index in noise.indices) {
-                    val unconditional = prediction[index]
-                    val conditional = prediction[4 * latentPlane + index]
+                    val unconditional = predictions[0][index]
+                    val conditional = predictions[1][index]
                     noise[index] = unconditional + guidance * (conditional - unconditional)
                 }
                 latent = ddimStep(latent, noise, timestep, timesteps.getOrNull(stepIndex + 1))
@@ -875,32 +884,32 @@ private class DiffusionPipeline(
             AiEraserModel.file(context, prefix + "tokenizer/vocab.json"),
             AiEraserModel.file(context, prefix + "tokenizer/merges.txt")
         )
-        val ids = LongArray(2 * 77)
-        val negativeIds = tokenizer.encode(negative)
-        val promptIds = tokenizer.encode(prompt)
-        for (index in 0 until 77) {
-            ids[index] = negativeIds[index].toLong()
-            ids[77 + index] = promptIds[index].toLong()
-        }
+        val encoded = listOf(tokenizer.encode(negative), tokenizer.encode(prompt))
+        val embeddings = FloatArray(2 * 77 * 768)
         session(prefix + "text_encoder/model.onnx").use { encoder ->
-            val input = intTensor(encoder, "input_ids", ids, longArrayOf(2, 77))
-            val mask = if ("attention_mask" in encoder.inputNames) {
-                intTensor(encoder, "attention_mask", LongArray(2 * 77) { 1L }, longArrayOf(2, 77))
-            } else {
-                null
-            }
-            try {
-                val inputs = if (mask == null) {
-                    mapOf("input_ids" to input)
+            for (batch in 0 until 2) {
+                val ids = LongArray(77) { encoded[batch][it].toLong() }
+                val input = intTensor(encoder, "input_ids", ids, longArrayOf(1, 77))
+                val mask = if ("attention_mask" in encoder.inputNames) {
+                    intTensor(encoder, "attention_mask", LongArray(77) { 1L }, longArrayOf(1, 77))
                 } else {
-                    mapOf("input_ids" to input, "attention_mask" to mask)
+                    null
                 }
-                return runFloat(encoder, inputs, "last_hidden_state")
-            } finally {
-                input.close()
-                mask?.close()
+                try {
+                    val inputs = if (mask == null) {
+                        mapOf("input_ids" to input)
+                    } else {
+                        mapOf("input_ids" to input, "attention_mask" to mask)
+                    }
+                    val output = runFloat(encoder, inputs, "last_hidden_state")
+                    System.arraycopy(output, 0, embeddings, batch * 77 * 768, 77 * 768)
+                } finally {
+                    input.close()
+                    mask?.close()
+                }
             }
         }
+        return embeddings
     }
 
     private fun encodeMaskedImage(crop: Bitmap, mask: Bitmap): FloatArray {
