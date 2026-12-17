@@ -46,12 +46,16 @@ private val WEEKDAY_NAMES = mapOf(
     "saturday" to Calendar.SATURDAY, "sabtu" to Calendar.SATURDAY, "sat" to Calendar.SATURDAY
 )
 
+private val DIACRITICS_REGEX = Regex("\\p{Mn}+")
+private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 fun normalizeSearchText(text: String): String {
     val decomposed = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
-    return decomposed.replace(Regex("\\p{Mn}+"), "")
-        .replace(Regex("[^a-z0-9]+"), " ")
+    return decomposed.replace(DIACRITICS_REGEX, "")
+        .replace(NON_ALNUM_REGEX, " ")
         .trim()
-        .replace(Regex("\\s+"), " ")
+        .replace(WHITESPACE_REGEX, " ")
 }
 
 private fun startOfDay(calendar: Calendar): Calendar =
@@ -173,11 +177,35 @@ fun parseSearchQuery(query: String): ParsedSearch {
     )
 }
 
+class SearchIndexEntry(
+    val name: String,
+    val album: String,
+    val place: String,
+    val ocr: String
+)
+
+fun buildSearchIndexEntry(item: MediaItem, placeName: String?, ocrText: String?): SearchIndexEntry {
+    return SearchIndexEntry(
+        name = normalizeSearchText(item.name),
+        album = normalizeSearchText(item.album),
+        place = placeName?.let { normalizeSearchText(it) }.orEmpty(),
+        ocr = ocrText.orEmpty()
+    )
+}
+
 fun searchScore(
     item: MediaItem,
     parsed: ParsedSearch,
     placeName: String?,
     ocrText: String?
+): Int? {
+    return searchScore(item, parsed, buildSearchIndexEntry(item, placeName, ocrText))
+}
+
+fun searchScore(
+    item: MediaItem,
+    parsed: ParsedSearch,
+    entry: SearchIndexEntry?
 ): Int? {
     if (parsed.isEmpty) return 0
     var score = 0
@@ -196,10 +224,10 @@ fun searchScore(
         score += 20
     }
     if (parsed.tokens.isEmpty()) return score
-    val name = normalizeSearchText(item.name)
-    val album = normalizeSearchText(item.album)
-    val place = placeName?.let { normalizeSearchText(it) }.orEmpty()
-    val ocr = ocrText.orEmpty()
+    val name = entry?.name.orEmpty()
+    val album = entry?.album.orEmpty()
+    val place = entry?.place.orEmpty()
+    val ocr = entry?.ocr.orEmpty()
     for (token in parsed.tokens) {
         var tokenScore = 0
         if (name.contains(token)) tokenScore = maxOf(tokenScore, 50)

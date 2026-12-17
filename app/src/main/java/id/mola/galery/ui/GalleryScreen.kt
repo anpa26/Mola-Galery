@@ -163,6 +163,8 @@ import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedInsights
 import id.mola.galery.data.loadSearchIndex
 import id.mola.galery.data.loadDamagedUris
+import id.mola.galery.data.SearchIndexEntry
+import id.mola.galery.data.buildSearchIndexEntry
 import id.mola.galery.data.parseSearchQuery
 import id.mola.galery.data.searchScore
 import id.mola.galery.data.scanMediaInsights
@@ -268,6 +270,15 @@ fun MolaScreen() {
     var selectedUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
     var searchMode by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var debouncedSearchQuery by remember { mutableStateOf("") }
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isBlank()) {
+            debouncedSearchQuery = searchQuery
+        } else {
+            delay(220)
+            debouncedSearchQuery = searchQuery
+        }
+    }
     var searchSegment by remember { mutableIntStateOf(0) }
     var cachedOcrTexts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var cachedPlaceNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -677,39 +688,43 @@ fun MolaScreen() {
     }
     val memoryItems = memorySelection.second
     val memoryUris = remember(memoryItems) { memoryItems.map { it.uri }.toSet() }
-    val visibleItems = remember(
-        allItems, selectedAlbum, searchQuery, mediaTypeFilter, searchMode,
+    val albumsByName = remember(baseItems) { baseItems.groupBy { it.album } }
+    var searchIndex by remember { mutableStateOf<Map<String, SearchIndexEntry>>(emptyMap()) }
+    LaunchedEffect(allItems, trashItems, insights.ocrTexts, insights.placeNames, cachedOcrTexts, cachedPlaceNames) {
+        val ocrTexts = if (insights.ocrTexts.isNotEmpty()) insights.ocrTexts else cachedOcrTexts
+        val placeNames = if (insights.placeNames.isNotEmpty()) insights.placeNames else cachedPlaceNames
+        val itemsToIndex = allItems + trashItems
+        searchIndex = withContext(Dispatchers.Default) {
+            itemsToIndex.associate { item ->
+                item.uriString to buildSearchIndexEntry(
+                    item, placeNames[item.uriString], ocrTexts[item.uriString]
+                )
+            }
+        }
+    }
+    var visibleItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    LaunchedEffect(
+        allItems, selectedAlbum, debouncedSearchQuery, mediaTypeFilter, searchMode,
         favorites, filter, sortByAdded, hiddenUris, showHidden, showDuplicates,
         showTrash, trashItems, specialFilter, dateFilter, nonHiddenItems, hiddenKeys,
         insights, memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems,
-        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris
+        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, searchIndex
     ) {
+        visibleItems = withContext(Dispatchers.Default) {
         val duplicateUris = duplicateRanked.map { it.uriString }.toSet()
         val featuredUris = featuredRanked.map { it.uriString }.toSet()
         val wallpaperUris = wallpaperRanked.map { it.uriString }.toSet()
         val tripUris = tripItems.map { it.uriString }.toSet()
         if (showHidden && !showTrash) {
-            return@remember allItems.filter { it.uriString in hiddenKeys }
+            return@withContext allItems.filter { it.uriString in hiddenKeys }
         }
         val sourceItems = if (showTrash) trashItems else allItems
-        val searching = searchMode && searchQuery.isNotBlank()
-        val parsedSearch = if (searching) parseSearchQuery(searchQuery) else null
-        val effectiveOcrTexts = if (insights.ocrTexts.isNotEmpty()) {
-            insights.ocrTexts
-        } else {
-            cachedOcrTexts
-        }
-        val effectivePlaceNames = if (insights.placeNames.isNotEmpty()) {
-            insights.placeNames
-        } else {
-            cachedPlaceNames
-        }
+        val searching = searchMode && debouncedSearchQuery.isNotBlank()
+        val parsedSearch = if (searching) parseSearchQuery(debouncedSearchQuery) else null
         val searchScores = if (parsedSearch != null && !parsedSearch.isEmpty) {
             sourceItems.mapNotNull { item ->
                 searchScore(
-                    item, parsedSearch,
-                    effectivePlaceNames[item.uriString],
-                    effectiveOcrTexts[item.uriString]
+                    item, parsedSearch, searchIndex[item.uriString]
                 )?.let { item.uriString to it }
             }.toMap()
         } else {
@@ -775,6 +790,7 @@ fun MolaScreen() {
                     .thenByDescending { it.timestampSeconds }
             )
         } else if (sortByAdded) filtered else filtered.sortedByDescending { it.timestampSeconds }
+        }
     }
 
     LaunchedEffect(showHidden, showTrash, showDuplicates, specialFilter, selectedAlbum, searchMode, filter, mediaTypeFilter, dateFilter) {
@@ -1060,8 +1076,8 @@ fun MolaScreen() {
                                     verticalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
                                     if (searchMode && searchSegment == 1) {
-                                        val matchingAlbums = baseItems.groupBy { it.album }
-                                            .filter { searchQuery.isBlank() || it.key.contains(searchQuery, true) }
+                                        val matchingAlbums = albumsByName
+                                            .filter { debouncedSearchQuery.isBlank() || it.key.contains(debouncedSearchQuery, true) }
                                             .entries.toList()
                                         items(matchingAlbums, key = { it.key }, contentType = { "album" }) { albumEntry ->
                                             val albumName = albumEntry.key
@@ -2228,7 +2244,7 @@ fun ScreenHeader(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val statusTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
     val headerTop = when {
-        statusTop < 12.dp -> 44.dp
+        statusTop < 12.dp -> 45.dp
         statusTop < 24.dp -> 24.dp
         else -> statusTop
     }
@@ -2645,7 +2661,7 @@ fun IndexingCard(percent: Int) {
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Indexing detects your photos. It may feel heavy while it runs, but the process runs in the background.",
+                                text = "Indexing detects your media. It may feel heavy while it runs, but the process runs in the background.",
                                 color = GrayColor,
                                 fontSize = 13.sp
                             )
@@ -3005,7 +3021,7 @@ fun CollectionsScreen(
                             if (peopleItems.isEmpty() && petItems.isEmpty() && insightsScanning) {
                                 LargeCard(
                                     "Detecting People & Pets",
-                                    "Mola is scanning your photos on this device. Results will appear here.",
+                                    "Mola is scanning your media on this device. Results will appear here.",
                                     { PersonIcon(AppTheme.secondary, Modifier.size(27.dp)) }
                                 )
                             } else {
@@ -3091,7 +3107,7 @@ fun CollectionsScreen(
                                 LargeCard(
                                     if (insightsScanning) "Reading Photo Locations" else "No Trips",
                                     if (insightsScanning) {
-                                        "Mola is reading location data from your photos on this device."
+                                        "Mola is reading location data from your media on this device."
                                     } else {
                                         "Photos with location data or in trip albums will appear here."
                                     },

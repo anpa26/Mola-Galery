@@ -92,6 +92,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
 import id.mola.galery.data.AiEnhance
+import id.mola.galery.data.EraserStroke
+import id.mola.galery.data.MagicEraser
 import id.mola.galery.data.VideoStabilize
 import id.mola.galery.model.MediaItem
 import kotlinx.coroutines.CancellationException
@@ -494,6 +496,13 @@ fun PhotoEditor(
     var stabilizeStrength by remember { mutableStateOf(60f) }
     var stabilizeQuality by remember { mutableStateOf(50f) }
     var stabilizedFile by remember(item.uri) { mutableStateOf<java.io.File?>(null) }
+    var aiMode by remember(item.uri) { mutableIntStateOf(0) }
+    var brushSize by remember { mutableStateOf(35f) }
+    var eraserStrokes by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
+    var eraserRedo by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
+    var currentStrokePoints by remember(item.uri) { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    var erasedBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var erasedBeforeBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var showBefore by remember(item.uri) { mutableStateOf(false) }
     var videoPlaying by remember(item.uri) { mutableStateOf(true) }
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
@@ -504,6 +513,12 @@ fun PhotoEditor(
             delay(3500)
             enhanceMessage = null
         }
+    }
+
+    LaunchedEffect(draft.flip, draft.rotation, draft.cropAspect) {
+        eraserStrokes = emptyList()
+        eraserRedo = emptyList()
+        currentStrokePoints = emptyList()
     }
 
     fun pushHistory() {
@@ -576,18 +591,21 @@ fun PhotoEditor(
             }
             EditorPill(
                 if (saving) "Saving..." else "Done",
-                dim = (!draft.hasEdits && enhancedBitmap == null && stabilizedFile == null) || saving || enhanceProgress != null
+                dim = (!draft.hasEdits && enhancedBitmap == null && erasedBitmap == null && stabilizedFile == null) || saving || enhanceProgress != null
             ) {
                 if (!saving && enhanceProgress == null) {
                     saving = true
                     val stateToSave = draft
                     val bitmapToSave = enhancedBitmap
+                    val erasedToSave = erasedBitmap
                     val videoToSave = stabilizedFile
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
                             runCatching {
                                 if (videoToSave != null) {
                                     VideoStabilize.saveToGallery(context, videoToSave)
+                                } else if (erasedToSave != null) {
+                                    MagicEraser.saveBitmap(context, erasedToSave)
                                 } else if (bitmapToSave != null) {
                                     AiEnhance.saveBitmap(context, bitmapToSave)
                                 } else {
@@ -596,11 +614,15 @@ fun PhotoEditor(
                             }.isSuccess
                         }
                         saving = false
-                        if (ok || (bitmapToSave == null && videoToSave == null)) {
+                        if (ok || (bitmapToSave == null && erasedToSave == null && videoToSave == null)) {
                             onDone(stateToSave)
                         } else {
                             tab = 4
-                            enhanceMessage = if (videoToSave != null) "Could not save stabilized video." else "Could not save enhanced photo."
+                            enhanceMessage = when {
+                                videoToSave != null -> "Could not save stabilized video."
+                                erasedToSave != null -> "Could not save erased photo."
+                                else -> "Could not save enhanced photo."
+                            }
                         }
                     }
                 }
@@ -763,7 +785,27 @@ fun PhotoEditor(
                             val blurRadius = (draft.bokeh / 100f * 18f).dp +
                                 if (draft.sharpness < 0f) (-draft.sharpness / 100f * 6f).dp else 0.dp
                             val enhanced = enhancedBitmap
-                            if (enhanced != null && !showBefore) {
+                            val erased = erasedBitmap
+                            val erasedBefore = erasedBeforeBitmap
+                            if (erased != null && !showBefore) {
+                                Image(
+                                    bitmap = erased.asImageBitmap(),
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = previewFilter,
+                                    modifier = Modifier.fillMaxSize()
+                                        .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
+                                )
+                            } else if (erased != null && showBefore && erasedBefore != null) {
+                                Image(
+                                    bitmap = erasedBefore.asImageBitmap(),
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = previewFilter,
+                                    modifier = Modifier.fillMaxSize()
+                                        .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
+                                )
+                            } else if (enhanced != null && !showBefore) {
                                 Image(
                                     bitmap = enhanced.asImageBitmap(),
                                     contentDescription = item.name,
@@ -820,10 +862,104 @@ fun PhotoEditor(
                             }
                         }
                     }
-                    enhanceProgress?.let { progress ->
-                        LiquidFillLoading(progress, Modifier.fillMaxSize())
+                    if (tab == 4 && aiMode == 1 && enhanceProgress == null) {
+                        val brushDiameter = 0.02f + brushSize / 100f * 0.18f
+                        Canvas(
+                            modifier = Modifier.fillMaxSize().pointerInput(brushDiameter) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val down = awaitFirstDown()
+                                        down.consume()
+                                        val points = mutableListOf(
+                                            Pair(
+                                                (down.position.x / size.width).coerceIn(0f, 1f),
+                                                (down.position.y / size.height).coerceIn(0f, 1f)
+                                            )
+                                        )
+                                        currentStrokePoints = points.toList()
+                                        var up = false
+                                        while (!up) {
+                                            val event = awaitPointerEvent()
+                                            for (change in event.changes) {
+                                                change.consume()
+                                                if (change.pressed) {
+                                                    val point = Pair(
+                                                        (change.position.x / size.width).coerceIn(0f, 1f),
+                                                        (change.position.y / size.height).coerceIn(0f, 1f)
+                                                    )
+                                                    val last = points.last()
+                                                    val dx = (point.first - last.first) * size.width
+                                                    val dy = (point.second - last.second) * size.height
+                                                    if (dx * dx + dy * dy > 16f) {
+                                                        points.add(point)
+                                                        currentStrokePoints = points.toList()
+                                                    }
+                                                } else {
+                                                    up = true
+                                                }
+                                            }
+                                        }
+                                        eraserStrokes = eraserStrokes + EraserStroke(points.toList(), brushDiameter)
+                                        eraserRedo = emptyList()
+                                        currentStrokePoints = emptyList()
+                                    }
+                                }
+                            }
+                        ) {
+                            val allStrokes = eraserStrokes.map { it.points to it.diameter } +
+                                if (currentStrokePoints.isNotEmpty()) {
+                                    listOf(currentStrokePoints to brushDiameter)
+                                } else {
+                                    emptyList()
+                                }
+                            for ((points, diameter) in allStrokes) {
+                                val widthPx = diameter * size.width
+                                if (points.size == 1) {
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = 0.35f),
+                                        radius = widthPx / 2f + 1.5.dp.toPx(),
+                                        center = Offset(points[0].first * size.width, points[0].second * size.height)
+                                    )
+                                    drawCircle(
+                                        color = Color(0xFFFF453A).copy(alpha = 0.45f),
+                                        radius = widthPx / 2f,
+                                        center = Offset(points[0].first * size.width, points[0].second * size.height)
+                                    )
+                                } else {
+                                    val path = Path()
+                                    path.moveTo(points[0].first * size.width, points[0].second * size.height)
+                                    for (point in points.drop(1)) {
+                                        path.lineTo(point.first * size.width, point.second * size.height)
+                                    }
+                                    drawPath(
+                                        path,
+                                        color = Color.White.copy(alpha = 0.35f),
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                            width = widthPx + 3.dp.toPx(),
+                                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                            join = androidx.compose.ui.graphics.StrokeJoin.Round
+                                        )
+                                    )
+                                    drawPath(
+                                        path,
+                                        color = Color(0xFFFF453A).copy(alpha = 0.45f),
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                            width = widthPx,
+                                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                            join = androidx.compose.ui.graphics.StrokeJoin.Round
+                                        )
+                                    )
+                                }
+                            }
+                        }
                     }
-                    if (enhancedBitmap != null && enhanceProgress == null) {
+                    enhanceProgress?.let { progress ->
+                        LiquidFillLoading(
+                            progress, Modifier.fillMaxSize(),
+                            if (aiMode == 1) "Erasing" else "Enhancing"
+                        )
+                    }
+                    if ((enhancedBitmap != null || erasedBitmap != null) && enhanceProgress == null) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -857,6 +993,7 @@ fun PhotoEditor(
                             )
                         }
                     }
+                    if (!(tab == 4 && aiMode == 1)) {
                     CropHandle(Alignment.TopStart, -2, -2, true, true, frameWidthPx, frameHeightPx, draft, draft.lockRatio, ::pushHistory) {
                         draft = it
                     }
@@ -881,6 +1018,7 @@ fun PhotoEditor(
                     EdgeHandle(Alignment.CenterEnd, false, frameWidthPx, frameHeightPx, draft, draft.lockRatio, ::pushHistory, vertical = true) {
                         draft = it
                     }
+                    }
                 }
             }
         }
@@ -895,7 +1033,7 @@ fun PhotoEditor(
                             when (tab) {
                                 0 -> 126.dp
                                 1 -> 132.dp
-                                4 -> if (item.video) 176.dp else 124.dp
+                                4 -> if (item.video) 176.dp else 150.dp
                                 else -> 128.dp
                             }
                         )
@@ -1171,51 +1309,104 @@ fun PhotoEditor(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                     } else Column(
-                        modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp)
+                        modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 12.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Enhance", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            listOf(2, 4).forEach { scale ->
-                                val selected = enhanceScale == scale
-                                Box(
-                                    modifier = Modifier.height(34.dp)
-                                        .then(
-                                            if (selected) Modifier.clip(RoundedCornerShape(50)).background(Color.White)
-                                            else Modifier.liquidGlass(RoundedCornerShape(50))
-                                                .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                            Row(
+                                modifier = Modifier
+                                    .liquidGlass(RoundedCornerShape(50))
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                    .padding(3.dp)
+                            ) {
+                                listOf("Enhance", "Eraser").forEachIndexed { mode, label ->
+                                    val selected = aiMode == mode
+                                    Box(
+                                        modifier = Modifier.height(28.dp)
+                                            .then(
+                                                if (selected) Modifier.clip(RoundedCornerShape(50)).background(Color.White)
+                                                else Modifier
+                                            )
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                enabled = enhanceProgress == null
+                                            ) { aiMode = mode }
+                                            .padding(horizontal = 13.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            label,
+                                            color = if (selected) Color.Black else Color.White,
+                                            fontSize = 13.sp, fontWeight = FontWeight.Medium
                                         )
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            enabled = enhanceProgress == null
-                                        ) { enhanceScale = scale }
-                                        .padding(horizontal = 16.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        "${scale}x",
-                                        color = if (selected) Color.Black else Color.White,
-                                        fontSize = 14.sp, fontWeight = FontWeight.Medium
-                                    )
+                                    }
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
                             }
                             Spacer(modifier = Modifier.weight(1f))
+                            val actionEnabled = enhanceProgress != null ||
+                                (aiMode == 0 && !item.video) ||
+                                (aiMode == 1 && eraserStrokes.isNotEmpty())
                             Box(
                                 modifier = Modifier.height(34.dp)
                                     .liquidGlass(
                                         RoundedCornerShape(50), tintAlpha = 0.55f, blurDp = 2f,
-                                        tintColor = if (enhanceProgress != null) Color(0xFF48484A) else Color(0xFF0A84FF)
+                                        tintColor = if (actionEnabled && enhanceProgress == null) {
+                                            Color(0xFF0A84FF)
+                                        } else {
+                                            Color(0xFF48484A)
+                                        }
                                     )
                                     .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
-                                        enabled = enhanceProgress != null || !item.video
+                                        enabled = actionEnabled
                                     ) {
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
+                                        } else if (aiMode == 1) {
+                                            enhanceMessage = null
+                                            enhanceProgress = 0f
+                                            val strokesToErase = eraserStrokes
+                                            val baseToErase = erasedBitmap ?: enhancedBitmap
+                                            val frameAspect = draft.cropAspect ?: run {
+                                                val baseAspect = if (item.widthPx > 0 && item.heightPx > 0) {
+                                                    item.widthPx.toFloat() / item.heightPx.toFloat()
+                                                } else {
+                                                    0.75f
+                                                }
+                                                if (draft.rotation % 180f != 0f) 1f / baseAspect else baseAspect
+                                            }
+                                            val flipToErase = draft.flip
+                                            val rotationToErase = draft.rotation
+                                            val progressFlow = MutableStateFlow(0f)
+                                            enhanceJob = scope.launch {
+                                                val watcher = launch {
+                                                    progressFlow.collect { enhanceProgress = it }
+                                                }
+                                                try {
+                                                    val result = withContext(Dispatchers.Default) {
+                                                        MagicEraser.erase(
+                                                            context, item.uri, baseToErase, strokesToErase,
+                                                            frameAspect, flipToErase, rotationToErase
+                                                        ) { value -> progressFlow.value = value }
+                                                    }
+                                                    erasedBeforeBitmap = baseToErase
+                                                    erasedBitmap = result
+                                                    eraserStrokes = emptyList()
+                                                    eraserRedo = emptyList()
+                                                    showBefore = false
+                                                    enhanceMessage = "Tap Done to save. Hold compare for before."
+                                                } catch (error: CancellationException) {
+                                                    enhanceMessage = "Erase cancelled."
+                                                } catch (error: Throwable) {
+                                                    enhanceMessage = "Magic Eraser failed: ${error.message ?: "unknown error"}"
+                                                } finally {
+                                                    watcher.cancel()
+                                                    enhanceProgress = null
+                                                    enhanceJob = null
+                                                }
+                                            }
                                         } else {
                                             enhanceMessage = null
                                             enhanceProgress = 0f
@@ -1231,6 +1422,8 @@ fun PhotoEditor(
                                                         ) { value -> progressFlow.value = value }
                                                     }
                                                     enhancedBitmap = result
+                                                    erasedBitmap = null
+                                                    erasedBeforeBitmap = null
                                                     showBefore = false
                                                     enhanceMessage = "Tap Done to save. Hold compare for before."
                                                 } catch (error: CancellationException) {
@@ -1251,6 +1444,7 @@ fun PhotoEditor(
                                 Text(
                                     when {
                                         enhanceProgress != null -> "Cancel"
+                                        aiMode == 1 -> "Erase"
                                         enhancedBitmap == null -> "Enhance"
                                         else -> "Again"
                                     },
@@ -1258,19 +1452,106 @@ fun PhotoEditor(
                                 )
                             }
                         }
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(22.dp).padding(top = 9.dp),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
-                            Text(
-                                "Denoise ${enhanceDenoise.roundToInt()}",
-                                color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
-                            )
+                        if (aiMode == 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                listOf(2, 4).forEach { scale ->
+                                    val selected = enhanceScale == scale
+                                    Box(
+                                        modifier = Modifier.height(30.dp)
+                                            .then(
+                                                if (selected) Modifier.clip(RoundedCornerShape(50)).background(Color.White)
+                                                else Modifier.liquidGlass(RoundedCornerShape(50))
+                                                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                            )
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                enabled = enhanceProgress == null
+                                            ) { enhanceScale = scale }
+                                            .padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "${scale}x",
+                                            color = if (selected) Color.Black else Color.White,
+                                            fontSize = 14.sp, fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    "Denoise ${enhanceDenoise.roundToInt()}",
+                                    color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
+                                )
+                            }
+                            Ruler(enhanceDenoise, {}, suffix = "", heightDp = 40) {
+                                if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    if (eraserStrokes.isEmpty()) {
+                                        "Paint over what to erase"
+                                    } else {
+                                        "Brush ${brushSize.roundToInt()}"
+                                    },
+                                    color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                listOf("Undo", "Redo", "Clear").forEach { label ->
+                                    val enabled = enhanceProgress == null && when (label) {
+                                        "Undo" -> eraserStrokes.isNotEmpty()
+                                        "Redo" -> eraserRedo.isNotEmpty()
+                                        else -> eraserStrokes.isNotEmpty() || eraserRedo.isNotEmpty()
+                                    }
+                                    Box(
+                                        modifier = Modifier.height(30.dp)
+                                            .liquidGlass(RoundedCornerShape(50), tintAlpha = if (enabled) 0.32f else 0.12f, blurDp = 2f)
+                                            .border(0.5.dp, Color.White.copy(alpha = if (enabled) 0.35f else 0.15f), RoundedCornerShape(50))
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                enabled = enabled
+                                            ) {
+                                                when (label) {
+                                                    "Undo" -> {
+                                                        eraserRedo = eraserRedo + eraserStrokes.last()
+                                                        eraserStrokes = eraserStrokes.dropLast(1)
+                                                    }
+                                                    "Redo" -> {
+                                                        eraserStrokes = eraserStrokes + eraserRedo.last()
+                                                        eraserRedo = eraserRedo.dropLast(1)
+                                                    }
+                                                    else -> {
+                                                        eraserStrokes = emptyList()
+                                                        eraserRedo = emptyList()
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            label,
+                                            color = if (enabled) Color.White else Color(0xFF8E8E93),
+                                            fontSize = 12.5.sp, fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                            }
+                            Ruler(brushSize, {}, suffix = "", heightDp = 40) {
+                                if (enhanceProgress == null) brushSize = it.coerceIn(0f, 100f)
+                            }
                         }
-                        Ruler(enhanceDenoise, {}, suffix = "", heightDp = 40) {
-                            if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                     }
                     else -> Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
