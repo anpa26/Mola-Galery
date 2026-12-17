@@ -14,6 +14,7 @@ import org.tensorflow.lite.Interpreter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -25,7 +26,14 @@ data class DetectedFace(
     val landmarks: FloatArray? = null
 )
 
-data class DetectedPet(val box: RectF, val score: Float, val dog: Boolean)
+data class DetectedPet(
+    val box: RectF,
+    val score: Float,
+    val dog: Boolean,
+    val classId: Int = if (dog) 17 else 16
+)
+
+data class DetectedObject(val box: RectF, val score: Float, val classId: Int)
 
 private fun bitmapToNchw(bitmap: Bitmap): FloatBuffer {
     val width = bitmap.width
@@ -56,7 +64,7 @@ class YuNetFaceDetector(context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession = ortSession(context, "yunet_face.onnx")
 
-    fun detect(source: Bitmap): List<DetectedFace> {
+    fun detect(source: Bitmap, minScore: Float = 0.55f): List<DetectedFace> {
         val size = 640
         val scale = min(size.toFloat() / source.width, size.toFloat() / source.height)
         val scaledWidth = max(1, (source.width * scale).toInt())
@@ -91,7 +99,7 @@ class YuNetFaceDetector(context: Context) {
                             val score = sqrt(
                                 max(0f, cls.get(i)) * max(0f, obj.get(i))
                             )
-                            if (score < 0.55f) continue
+                            if (score < minScore) continue
                             val row = i / cols
                             val col = i % cols
                             val cx = (col + bbox.get(i * 4)) * stride
@@ -284,7 +292,12 @@ class EfficientDetPets(context: Context) {
         interpreter = Interpreter(buffer, options)
     }
 
-    fun detect(source: Bitmap): List<DetectedPet> {
+    fun detect(source: Bitmap): List<DetectedPet> =
+        detectObjects(source).filter { it.classId in 15..24 }.map {
+            DetectedPet(it.box, it.score, dog = it.classId == 17, classId = it.classId)
+        }
+
+    fun detectObjects(source: Bitmap): List<DetectedObject> {
         val inputTensor = interpreter.getInputTensor(0)
         val shape = inputTensor.shape()
         val height = shape[1]
@@ -337,12 +350,12 @@ class EfficientDetPets(context: Context) {
             val boxArray = boxes?.firstOrNull() ?: return emptyList()
             val classArray = classes?.firstOrNull() ?: return emptyList()
             val scoreArray = scores?.firstOrNull() ?: return emptyList()
-            val pets = mutableListOf<DetectedPet>()
+            val objects = mutableListOf<DetectedObject>()
             for (i in boxArray.indices) {
                 val score = scoreArray.getOrElse(i) { 0f }
                 val classId = classArray.getOrElse(i) { -1f }.toInt()
-                if (score < 0.35f) continue
-                if (classId != 15 && classId != 16) continue
+                if (score < 0.28f) continue
+                if (classId != 0 && classId !in 15..24) continue
                 val box = boxArray[i]
                 val rect = RectF(
                     box[1] * source.width,
@@ -350,11 +363,11 @@ class EfficientDetPets(context: Context) {
                     box[3] * source.width,
                     box[2] * source.height
                 )
-                if (rect.width() >= 24f && rect.height() >= 24f) {
-                    pets += DetectedPet(rect, score, dog = classId == 16)
+                if (rect.width() >= 20f && rect.height() >= 20f) {
+                    objects += DetectedObject(rect, score, classId)
                 }
             }
-            return pets
+            return objects.sortedByDescending { it.score }
         } finally {
             if (scaled != source) scaled.recycle()
         }
@@ -362,5 +375,152 @@ class EfficientDetPets(context: Context) {
 
     fun close() {
         runCatching { interpreter.close() }
+    }
+}
+
+fun animeFaceCandidate(source: Bitmap): DetectedFace? {
+    val scale = min(160f / max(1, source.width), 160f / max(1, source.height))
+    val width = max(32, (source.width * scale).toInt())
+    val height = max(32, (source.height * scale).toInt())
+    val scaled = Bitmap.createScaledBitmap(source, width, height, true)
+    try {
+        val pixels = IntArray(width * height)
+        scaled.getPixels(pixels, 0, width, 0, 0, width, height)
+        fun red(pixel: Int): Int = (pixel shr 16) and 0xFF
+        fun green(pixel: Int): Int = (pixel shr 8) and 0xFF
+        fun blue(pixel: Int): Int = pixel and 0xFF
+        fun luminance(pixel: Int): Float =
+            0.299f * red(pixel) + 0.587f * green(pixel) + 0.114f * blue(pixel)
+        fun skinLike(pixel: Int): Boolean {
+            val r = red(pixel)
+            val g = green(pixel)
+            val b = blue(pixel)
+            val spread = max(r, max(g, b)) - min(r, min(g, b))
+            return r > 72 && g > 38 && b > 24 && r >= g - 12 && g >= b - 18 &&
+                r - b > 16 && r - g < 98 && spread in 18..132 &&
+                !(r > 242 && g > 238 && b > 232)
+        }
+        data class Component(
+            val count: Int,
+            val left: Int,
+            val top: Int,
+            val right: Int,
+            val bottom: Int,
+            val centerX: Float,
+            val centerY: Float
+        )
+        fun components(mask: BooleanArray, minCount: Int): List<Component> {
+            val visited = BooleanArray(mask.size)
+            val result = mutableListOf<Component>()
+            val queue = IntArray(mask.size)
+            for (start in mask.indices) {
+                if (!mask[start] || visited[start]) continue
+                var head = 0
+                var tail = 0
+                queue[tail++] = start
+                visited[start] = true
+                var count = 0
+                var left = width
+                var top = height
+                var right = 0
+                var bottom = 0
+                var sumX = 0L
+                var sumY = 0L
+                while (head < tail) {
+                    val index = queue[head++]
+                    val x = index % width
+                    val y = index / width
+                    count++
+                    sumX += x
+                    sumY += y
+                    left = min(left, x)
+                    top = min(top, y)
+                    right = max(right, x)
+                    bottom = max(bottom, y)
+                    val neighbors = intArrayOf(index - 1, index + 1, index - width, index + width)
+                    for ((neighborIndex, neighbor) in neighbors.withIndex()) {
+                        if (neighbor !in mask.indices || visited[neighbor] || !mask[neighbor]) {
+                            continue
+                        }
+                        if (neighborIndex == 0 && x == 0) continue
+                        if (neighborIndex == 1 && x == width - 1) continue
+                        visited[neighbor] = true
+                        queue[tail++] = neighbor
+                    }
+                }
+                if (count >= minCount) {
+                    result += Component(
+                        count, left, top, right, bottom,
+                        sumX.toFloat() / count, sumY.toFloat() / count
+                    )
+                }
+            }
+            return result
+        }
+        val skinMask = BooleanArray(pixels.size) { skinLike(pixels[it]) }
+        val darkMask = BooleanArray(pixels.size) {
+            luminance(pixels[it]) < 78f && !skinMask[it]
+        }
+        val skinComponents = components(skinMask, max(24, pixels.size / 180))
+        val darkComponents = components(darkMask, 3)
+        var best: DetectedFace? = null
+        var bestScore = 0f
+        for (skin in skinComponents) {
+            val boxWidth = skin.right - skin.left + 1
+            val boxHeight = skin.bottom - skin.top + 1
+            if (boxWidth < width * 0.09f || boxHeight < height * 0.09f) continue
+            val aspect = boxWidth.toFloat() / max(1, boxHeight)
+            if (aspect !in 0.42f..1.75f) continue
+            val fill = skin.count.toFloat() / max(1, boxWidth * boxHeight)
+            if (fill < 0.30f) continue
+            val areaRatio = skin.count.toFloat() / pixels.size
+            if (areaRatio !in 0.006f..0.52f) continue
+            val eyes = darkComponents.filter { dark ->
+                val darkWidth = dark.right - dark.left + 1
+                val darkHeight = dark.bottom - dark.top + 1
+                dark.centerX in skin.left.toFloat()..skin.right.toFloat() &&
+                    dark.centerY in skin.top.toFloat()..skin.bottom.toFloat() &&
+                    dark.count >= max(3, boxWidth * boxHeight / 900) &&
+                    dark.count <= boxWidth * boxHeight * 0.09f &&
+                    darkWidth in 2..max(3, (boxWidth * 0.42f).toInt()) &&
+                    darkHeight in 2..max(3, (boxHeight * 0.36f).toInt())
+            }
+            var pairScore = 0f
+            for (leftEye in eyes) {
+                for (rightEye in eyes) {
+                    if (leftEye.centerX >= rightEye.centerX) continue
+                    val leftX = (leftEye.centerX - skin.left) / boxWidth
+                    val rightX = (rightEye.centerX - skin.left) / boxWidth
+                    val leftY = (leftEye.centerY - skin.top) / boxHeight
+                    val rightY = (rightEye.centerY - skin.top) / boxHeight
+                    if (leftX !in 0.06f..0.48f || rightX !in 0.52f..0.94f) continue
+                    if (leftY !in 0.18f..0.70f || rightY !in 0.18f..0.70f) continue
+                    if (abs(leftY - rightY) > 0.16f) continue
+                    if (rightX - leftX < 0.18f) continue
+                    val sizeRatio = max(leftEye.count, rightEye.count).toFloat() /
+                        max(1, min(leftEye.count, rightEye.count))
+                    if (sizeRatio > 5.5f) continue
+                    val symmetry = 1f - abs((leftX + rightX) / 2f - 0.5f) * 1.4f
+                    val score = fill * 0.42f + symmetry.coerceIn(0f, 1f) * 0.34f +
+                        min(1f, areaRatio * 5f) * 0.24f
+                    if (score > pairScore) pairScore = score
+                }
+            }
+            if (pairScore > bestScore && pairScore >= 0.48f) {
+                bestScore = pairScore
+                best = DetectedFace(
+                    RectF(
+                        skin.left / scale,
+                        skin.top / scale,
+                        (skin.right + 1) / scale,
+                        (skin.bottom + 1) / scale
+                    ),
+                    pairScore
+                )
+            }
+        }
+        return best
+    } finally {
+        if (scaled != source) scaled.recycle()
     }
 }

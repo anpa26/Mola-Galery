@@ -6,7 +6,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Base64
@@ -16,6 +20,7 @@ import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -252,7 +257,7 @@ fun loadPhotoAnalysis(context: Context): Map<String, PhotoAnalysis> {
     runCatching {
         file.forEachLine { line ->
             val parts = line.split("|")
-            if (parts.size != 8) return@forEachLine
+            if (parts.size < 8) return@forEachLine
             result[parts[0]] = PhotoAnalysis(
                 aesthetic = parts[1].toFloatOrNull() ?: 0f,
                 sharpness = parts[2].toFloatOrNull() ?: 0f,
@@ -260,7 +265,9 @@ fun loadPhotoAnalysis(context: Context): Map<String, PhotoAnalysis> {
                 topCalm = parts[4].toFloatOrNull() ?: 0f,
                 faceCenterY = parts[5].toFloatOrNull() ?: -1f,
                 perceptualHash = parts[6].toLongOrNull() ?: 0L,
-                exactHash = parts[7]
+                exactHash = parts[7],
+                screenScore = parts.getOrNull(8)?.toFloatOrNull() ?: -1f,
+                textScore = parts.getOrNull(9)?.toFloatOrNull() ?: -1f
             )
         }
     }
@@ -274,7 +281,8 @@ private fun savePhotoAnalysis(context: Context, analysis: Map<String, PhotoAnaly
                 writer.write(
                     uri + "|" + value.aesthetic + "|" + value.sharpness + "|" + value.exposure +
                         "|" + value.topCalm + "|" + value.faceCenterY + "|" +
-                        value.perceptualHash + "|" + value.exactHash
+                        value.perceptualHash + "|" + value.exactHash + "|" +
+                        value.screenScore + "|" + value.textScore
                 )
                 writer.newLine()
             }
@@ -510,10 +518,12 @@ private fun decodeFailedMarkers(stored: Set<String>): MutableMap<String, Pair<In
 }
 
 private fun looksLikePet(item: MediaItem): Boolean {
-    val name = displayMolaName(item.name)
-    return PET_KEYWORDS.any { keyword ->
-        name.contains(keyword, ignoreCase = true) || item.album.contains(keyword, ignoreCase = true)
-    }
+    if (looksLikeScreenshotMetadata(item)) return false
+    val text = (displayMolaName(item.name) + " " + item.album).lowercase()
+    val tokens = text.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }.toSet()
+    return PET_KEYWORDS.any { it in tokens } ||
+        text.contains("my cat") || text.contains("my dog") ||
+        text.contains("kucingku") || text.contains("anjingku")
 }
 
 private fun decodeSmallBitmap(context: Context, item: MediaItem): Bitmap? {
@@ -581,6 +591,149 @@ private fun decodeSmallBitmap(context: Context, item: MediaItem): Bitmap? {
 
 private val PET_LABELS = setOf("cat", "dog", "kitten", "puppy")
 
+private val ANIMAL_LABEL_THRESHOLDS = mapOf(
+    "cat" to 0.50f, "dog" to 0.50f, "kitten" to 0.50f, "puppy" to 0.50f,
+    "pet" to 0.58f, "himalayan" to 0.52f, "ragdoll" to 0.52f,
+    "pixie-bob" to 0.52f, "sphynx" to 0.52f, "dalmatian" to 0.52f,
+    "shikoku" to 0.52f, "basset hound" to 0.52f, "cairn terrier" to 0.52f,
+    "shetland sheepdog" to 0.52f, "cavalier" to 0.55f,
+    "bird" to 0.58f, "bear" to 0.58f, "cattle" to 0.58f, "horse" to 0.58f,
+    "penguin" to 0.58f, "duck" to 0.58f, "turtle" to 0.58f,
+    "crocodile" to 0.58f, "gerbil" to 0.58f, "bull" to 0.60f,
+    "waterfowl" to 0.60f, "seal" to 0.60f, "pomacentridae" to 0.60f,
+    "butterfly" to 0.62f, "insect" to 0.65f, "dragon" to 0.62f,
+    "dinosaur" to 0.62f
+)
+
+private val CHARACTER_LABELS = setOf(
+    "comics", "fiction", "superhero", "supervillain", "superman",
+    "joker", "clown", "santa claus"
+)
+
+private val PERSON_SUPPORT_LABELS = setOf(
+    "smile", "hair", "skin", "dude", "crew", "team", "crowd", "baby",
+    "grandparent", "model", "singer", "musician", "standing", "sitting",
+    "dance", "eating", "swimming", "running", "beard", "moustache",
+    "bangs", "eyelash", "mouth", "ear", "hand", "glasses"
+)
+
+private val SCREEN_LABELS = mapOf(
+    "screenshot" to 0.78f, "web page" to 0.72f, "icon" to 0.62f,
+    "menu" to 0.58f, "presentation" to 0.62f, "receipt" to 0.66f,
+    "newspaper" to 0.66f, "news" to 0.58f, "paper" to 0.58f,
+    "whiteboard" to 0.62f, "blackboard" to 0.62f
+)
+
+private fun mergeLabels(
+    target: MutableMap<String, Float>,
+    labels: List<com.google.mlkit.vision.label.ImageLabel>
+) {
+    for (label in labels) {
+        val key = label.text.lowercase()
+        target[key] = max(target[key] ?: 0f, label.confidence)
+    }
+}
+
+private fun cropRegion(
+    source: Bitmap,
+    leftFraction: Float,
+    topFraction: Float,
+    rightFraction: Float,
+    bottomFraction: Float
+): Pair<Bitmap, RectF> {
+    val left = (source.width * leftFraction).toInt().coerceIn(0, source.width - 1)
+    val top = (source.height * topFraction).toInt().coerceIn(0, source.height - 1)
+    val right = (source.width * rightFraction).toInt().coerceIn(left + 1, source.width)
+    val bottom = (source.height * bottomFraction).toInt().coerceIn(top + 1, source.height)
+    val crop = Bitmap.createBitmap(source, left, top, right - left, bottom - top)
+    return crop to RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+}
+
+private fun squareCrop(source: Bitmap, vertical: Float): Pair<Bitmap, RectF> {
+    val side = min(source.width, source.height)
+    val left = (source.width - side) / 2
+    val top = ((source.height - side) * vertical).toInt().coerceIn(0, source.height - side)
+    val crop = Bitmap.createBitmap(source, left, top, side, side)
+    return crop to RectF(left.toFloat(), top.toFloat(), (left + side).toFloat(), (top + side).toFloat())
+}
+
+private fun enhancedBitmap(source: Bitmap): Bitmap {
+    val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    val saturation = ColorMatrix().apply { setSaturation(1.42f) }
+    val contrast = ColorMatrix(
+        floatArrayOf(
+            1.18f, 0f, 0f, 0f, -23f,
+            0f, 1.18f, 0f, 0f, -23f,
+            0f, 0f, 1.18f, 0f, -23f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+    contrast.postConcat(saturation)
+    Canvas(output).drawBitmap(
+        source, 0f, 0f,
+        Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(contrast)
+        }
+    )
+    return output
+}
+
+private fun plausibleFace(face: DetectedFace, bitmap: Bitmap, strict: Boolean): Boolean {
+    val width = face.box.width()
+    val height = face.box.height()
+    if (width < 18f || height < 18f) return false
+    val aspect = width / max(1f, height)
+    if (aspect !in 0.48f..1.75f) return false
+    val areaRatio = width * height / max(1f, bitmap.width.toFloat() * bitmap.height)
+    if (areaRatio !in 0.0015f..0.72f) return false
+    if (face.box.centerX() !in -width * 0.25f..bitmap.width + width * 0.25f) return false
+    if (face.box.centerY() !in -height * 0.25f..bitmap.height + height * 0.25f) return false
+    val landmarks = face.landmarks
+    if (strict && landmarks != null && landmarks.size >= 10) {
+        val eyeLeftX = landmarks[0]
+        val eyeLeftY = landmarks[1]
+        val eyeRightX = landmarks[2]
+        val eyeRightY = landmarks[3]
+        val noseX = landmarks[4]
+        val noseY = landmarks[5]
+        val mouthY = (landmarks[7] + landmarks[9]) / 2f
+        if (abs(eyeLeftY - eyeRightY) > height * 0.28f) return false
+        if (abs(eyeRightX - eyeLeftX) !in width * 0.14f..width * 0.88f) return false
+        if (noseY < min(eyeLeftY, eyeRightY) - height * 0.12f) return false
+        if (mouthY < noseY - height * 0.10f) return false
+        if (noseX !in face.box.left - width * 0.18f..face.box.right + width * 0.18f) return false
+    }
+    return true
+}
+
+private fun mapFace(face: DetectedFace, region: RectF): DetectedFace {
+    val landmarks = face.landmarks?.copyOf()
+    if (landmarks != null) {
+        for (index in 0 until 5) {
+            landmarks[index * 2] += region.left
+            landmarks[index * 2 + 1] += region.top
+        }
+    }
+    return DetectedFace(
+        RectF(
+            face.box.left + region.left, face.box.top + region.top,
+            face.box.right + region.left, face.box.bottom + region.top
+        ),
+        face.score,
+        landmarks
+    )
+}
+
+private fun mapObject(item: DetectedObject, region: RectF): DetectedObject =
+    DetectedObject(
+        RectF(
+            item.box.left + region.left, item.box.top + region.top,
+            item.box.right + region.left, item.box.bottom + region.top
+        ),
+        item.score,
+        item.classId
+    )
+
 private data class VisionResult(
     val hasFace: Boolean,
     val isPet: Boolean,
@@ -603,32 +756,190 @@ private suspend fun detectVision(
     nima: NimaAesthetic? = null,
     wantAnalysis: Boolean = false,
     textRecognizer: com.google.mlkit.vision.text.TextRecognizer? = null,
-    wantOcr: Boolean = false
+    wantOcr: Boolean = false,
+    cachedOcrText: String = ""
 ): VisionResult {
     val bitmap = decodeSmallBitmap(context, item)
         ?: return VisionResult(false, looksLikePet(item), emptyList(), decodeFailed = true)
     try {
-        val faces = mutableListOf<DetectedFace>()
-        if (yuNet != null) {
-            faces += runCatching { yuNet.detect(bitmap) }.getOrDefault(emptyList())
-        }
         val image = InputImage.fromBitmap(bitmap, 0)
+        val labels = mutableMapOf<String, Float>()
+        mergeLabels(
+            labels,
+            runCatching { labeler.process(image).awaitTask() }.getOrDefault(emptyList())
+        )
+        val ocrText = if (wantOcr && textRecognizer != null) {
+            runCatching { recognizeBitmapText(textRecognizer, bitmap) }.getOrDefault("")
+        } else {
+            cachedOcrText
+        }
+        val visualScores = screenAndTextScores(bitmap)
+        var screenScore = visualScores.first
+        val screenLabelScore = SCREEN_LABELS.entries.maxOfOrNull { (name, floor) ->
+            val confidence = labels[name] ?: 0f
+            if (confidence >= 0.55f) max(floor, confidence) else 0f
+        } ?: 0f
+        if (screenLabelScore > 0f && screenScore >= 0.34f) {
+            screenScore = max(screenScore, screenLabelScore)
+        }
+        val ocrWords = ocrText.split(Regex("\\s+")).count { it.length >= 2 }
+        if ((ocrWords >= 18 || ocrText.length >= 140) && screenScore >= 0.32f) {
+            screenScore = max(screenScore, 0.76f)
+        } else if (ocrWords >= 9 && screenScore >= 0.38f) {
+            screenScore = max(screenScore, 0.64f)
+        }
+        val screenshotMetadata = looksLikeScreenshotMetadata(item)
+        val screenUi = screenScore >= 0.62f ||
+            (screenshotMetadata && screenScore >= 0.50f) ||
+            (screenLabelScore >= 0.72f && screenScore >= 0.44f)
+        if (screenUi) {
+            var analysis: PhotoAnalysis? = null
+            var photoEmbedding: FloatArray? = null
+            if (wantAnalysis) {
+                val analyzed = analyzeBitmap(bitmap, emptyList(), embedder, nima, visualScores)
+                analysis = analyzed.first.copy(
+                    faceCenterY = -1f,
+                    exactHash = exactFileHash(context, item),
+                    screenScore = screenScore,
+                    textScore = max(visualScores.second, min(1f, ocrWords / 22f))
+                )
+                photoEmbedding = analyzed.second?.let { reduceEmbedding(it) }
+            }
+            return VisionResult(
+                false, false, emptyList(), analysis, photoEmbedding,
+                if (wantOcr) ocrText else null
+            )
+        }
+
+        val faces = mutableListOf<DetectedFace>()
+        fun addFace(face: DetectedFace, strict: Boolean = false) {
+            if (!plausibleFace(face, bitmap, strict)) return
+            val duplicate = faces.any { existing ->
+                val overlap = RectF()
+                overlap.setIntersect(existing.box, face.box) &&
+                    overlap.width() * overlap.height() >
+                    0.30f * min(
+                        existing.box.width() * existing.box.height(),
+                        face.box.width() * face.box.height()
+                    )
+            }
+            if (!duplicate) faces += face
+        }
+        if (yuNet != null) {
+            runCatching { yuNet.detect(bitmap) }.getOrDefault(emptyList())
+                .forEach { addFace(it) }
+        }
         val mlFaces = runCatching { faceDetector.process(image).awaitTask() }
             .getOrDefault(emptyList())
         for (face in mlFaces) {
             val box = face.boundingBox ?: continue
-            val rect = RectF(box)
-            if (faces.none { existing ->
-                    val overlap = RectF()
-                    overlap.setIntersect(existing.box, rect) &&
-                        overlap.width() * overlap.height() >
-                        0.3f * min(existing.box.width() * existing.box.height(), rect.width() * rect.height())
-                }
-            ) {
-                faces += DetectedFace(rect, 0.8f)
+            addFace(DetectedFace(RectF(box), 0.82f))
+        }
+
+        val objects = mutableListOf<DetectedObject>()
+        if (petDetector != null) {
+            objects += runCatching { petDetector.detectObjects(bitmap) }
+                .getOrDefault(emptyList())
+        }
+        fun hasPersonObject(): Boolean = objects.any {
+            it.classId == 0 && it.score >= 0.45f &&
+                it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.008f
+        }
+        fun hasAnimalObject(): Boolean = objects.any {
+            it.classId in 15..24 &&
+                it.score >= (if (it.classId in 16..17) 0.38f else 0.45f) &&
+                it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f
+        }
+        val labelHint = (labels["person"] ?: 0f) >= 0.38f ||
+            (labels["selfie"] ?: 0f) >= 0.38f ||
+            CHARACTER_LABELS.any { (labels[it] ?: 0f) >= 0.38f } ||
+            PERSON_SUPPORT_LABELS.any { (labels[it] ?: 0f) >= 0.42f } ||
+            ANIMAL_LABEL_THRESHOLDS.keys.any { (labels[it] ?: 0f) >= 0.38f }
+        val objectHint = objects.any {
+            (it.classId == 0 && it.score >= 0.32f) ||
+                (it.classId in 15..24 && it.score >= 0.28f)
+        }
+        val illustrationHint = screenScore >= 0.30f && visualScores.second < 0.38f
+        val subjectHint = labelHint || objectHint || illustrationHint
+        val aspectRatio = bitmap.width.toFloat() / max(1, bitmap.height)
+        if (petDetector != null && (!hasPersonObject() || !hasAnimalObject()) &&
+            (subjectHint || aspectRatio !in 0.72f..1.38f)
+        ) {
+            val center = squareCrop(bitmap, 0.5f)
+            try {
+                runCatching { petDetector.detectObjects(center.first) }
+                    .getOrDefault(emptyList())
+                    .forEach { objects += mapObject(it, center.second) }
+            } finally {
+                if (center.first != bitmap) center.first.recycle()
             }
         }
-        if (faces.isEmpty()) {
+        if (petDetector != null && bitmap.height > bitmap.width * 1.45f &&
+            (!hasPersonObject() || !hasAnimalObject()) && subjectHint
+        ) {
+            val top = squareCrop(bitmap, 0f)
+            try {
+                runCatching { petDetector.detectObjects(top.first) }
+                    .getOrDefault(emptyList())
+                    .forEach { objects += mapObject(it, top.second) }
+            } finally {
+                if (top.first != bitmap) top.first.recycle()
+            }
+        }
+
+        val animeCandidate = if (faces.isEmpty()) {
+            runCatching { animeFaceCandidate(bitmap) }.getOrNull()
+        } else {
+            null
+        }
+        val faceHint = subjectHint || animeCandidate != null || hasPersonObject()
+        if (faces.isEmpty() && faceHint) {
+            val enhanced = enhancedBitmap(bitmap)
+            try {
+                if (yuNet != null) {
+                    runCatching { yuNet.detect(enhanced, 0.38f) }.getOrDefault(emptyList())
+                        .forEach { addFace(it, strict = true) }
+                }
+                if (faces.isEmpty()) {
+                    val enhancedFaces = runCatching {
+                        faceDetector.process(InputImage.fromBitmap(enhanced, 0)).awaitTask()
+                    }.getOrDefault(emptyList())
+                    for (face in enhancedFaces) {
+                        val box = face.boundingBox ?: continue
+                        addFace(DetectedFace(RectF(box), 0.76f))
+                    }
+                }
+            } finally {
+                enhanced.recycle()
+            }
+        }
+        if (faces.isEmpty() && faceHint && bitmap.height > bitmap.width) {
+            for (vertical in listOf(0f, 0.5f)) {
+                val crop = squareCrop(bitmap, vertical)
+                try {
+                    if (yuNet != null) {
+                        runCatching { yuNet.detect(crop.first, 0.38f) }
+                            .getOrDefault(emptyList())
+                            .forEach { addFace(mapFace(it, crop.second), strict = true) }
+                    }
+                    if (faces.isEmpty()) {
+                        val cropFaces = runCatching {
+                            faceDetector.process(InputImage.fromBitmap(crop.first, 0)).awaitTask()
+                        }.getOrDefault(emptyList())
+                        for (face in cropFaces) {
+                            val box = face.boundingBox ?: continue
+                            addFace(
+                                mapFace(DetectedFace(RectF(box), 0.76f), crop.second)
+                            )
+                        }
+                    }
+                } finally {
+                    if (crop.first != bitmap) crop.first.recycle()
+                }
+                if (faces.isNotEmpty()) break
+            }
+        }
+        if (faces.isEmpty() && faceHint) {
             val halfW = bitmap.width / 2
             val halfH = bitmap.height / 2
             if (halfW >= 160 && halfH >= 160) {
@@ -649,15 +960,17 @@ private suspend fun detectVision(
                                 }.getOrDefault(emptyList())
                                 for (face in tileFaces) {
                                     val box = face.boundingBox ?: continue
-                                    faces += DetectedFace(
-                                        RectF(
-                                            left + box.left / 2f, top + box.top / 2f,
-                                            left + box.right / 2f, top + box.bottom / 2f
-                                        ), 0.75f
+                                    addFace(
+                                        DetectedFace(
+                                            RectF(
+                                                left + box.left / 2f, top + box.top / 2f,
+                                                left + box.right / 2f, top + box.bottom / 2f
+                                            ), 0.75f
+                                        )
                                     )
                                 }
                                 if (yuNet != null && faces.isEmpty()) {
-                                    val yuFaces = runCatching { yuNet.detect(upscaled) }
+                                    val yuFaces = runCatching { yuNet.detect(upscaled, 0.42f) }
                                         .getOrDefault(emptyList())
                                     for (face in yuFaces) {
                                         val landmarks = face.landmarks?.copyOf()
@@ -667,11 +980,16 @@ private suspend fun detectVision(
                                                 landmarks[k * 2 + 1] = top + landmarks[k * 2 + 1] / 2f
                                             }
                                         }
-                                        faces += DetectedFace(
-                                            RectF(
-                                                left + face.box.left / 2f, top + face.box.top / 2f,
-                                                left + face.box.right / 2f, top + face.box.bottom / 2f
-                                            ), face.score, landmarks
+                                        addFace(
+                                            DetectedFace(
+                                                RectF(
+                                                    left + face.box.left / 2f,
+                                                    top + face.box.top / 2f,
+                                                    left + face.box.right / 2f,
+                                                    top + face.box.bottom / 2f
+                                                ), face.score, landmarks
+                                            ),
+                                            strict = true
                                         )
                                     }
                                 }
@@ -687,34 +1005,102 @@ private suspend fun detectVision(
                 }
             }
         }
+
+        if ((faces.isEmpty() || !hasAnimalObject()) && subjectHint) {
+            val center = squareCrop(bitmap, 0.5f)
+            try {
+                mergeLabels(
+                    labels,
+                    runCatching {
+                        labeler.process(InputImage.fromBitmap(center.first, 0)).awaitTask()
+                    }.getOrDefault(emptyList())
+                )
+            } finally {
+                if (center.first != bitmap) center.first.recycle()
+            }
+        }
+        if (faces.isEmpty() && subjectHint && bitmap.height > bitmap.width) {
+            val top = squareCrop(bitmap, 0f)
+            try {
+                mergeLabels(
+                    labels,
+                    runCatching {
+                        labeler.process(InputImage.fromBitmap(top.first, 0)).awaitTask()
+                    }.getOrDefault(emptyList())
+                )
+            } finally {
+                if (top.first != bitmap) top.first.recycle()
+            }
+        }
+
+        val characterLabel = CHARACTER_LABELS.maxOfOrNull { labels[it] ?: 0f } ?: 0f
+        val personSupport = PERSON_SUPPORT_LABELS.maxOfOrNull { labels[it] ?: 0f } ?: 0f
+        if (faces.isEmpty()) {
+            val animeFace = animeCandidate
+            if (animeFace != null && (
+                    characterLabel >= 0.42f || personSupport >= 0.42f ||
+                        (labels["person"] ?: 0f) >= 0.42f ||
+                        (labels["selfie"] ?: 0f) >= 0.42f ||
+                        animeFace.score >= 0.68f
+                    )
+            ) {
+                addFace(animeFace)
+            }
+        }
+
         val embeddings = mutableListOf<FloatArray>()
         if (sFace != null) {
-            for (face in faces.filter { it.landmarks != null }.take(8)) {
+            for (face in faces.filter { it.landmarks != null && it.score >= 0.55f }.take(8)) {
                 if (face.box.width() < 36f || face.box.height() < 36f) continue
                 val embedding = runCatching { sFace.embed(bitmap, face) }.getOrNull()
                 if (embedding != null) embeddings += embedding
             }
         }
+
+        val personObject = objects.filter {
+            it.classId == 0 && it.score >= 0.45f &&
+                it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.008f &&
+                it.box.width() / max(1f, it.box.height()) in 0.16f..2.4f
+        }.maxByOrNull { it.score }
+        val toyLabel = max(labels["stuffed toy"] ?: 0f, labels["plush"] ?: 0f)
+        val statueLabel = labels["statue"] ?: 0f
+        val labelPerson = (labels["person"] ?: 0f) >= 0.62f ||
+            (labels["selfie"] ?: 0f) >= 0.58f ||
+            ((labels["person"] ?: 0f) >= 0.48f && personSupport >= 0.48f) ||
+            (characterLabel >= 0.62f && personSupport >= 0.42f) ||
+            (characterLabel >= 0.72f && (labels["comics"] ?: 0f) >= 0.72f) ||
+            ((labels["comics"] ?: 0f) >= 0.58f &&
+                max(labels["person"] ?: 0f, personSupport) >= 0.42f)
+        val hasPerson = faces.isNotEmpty() ||
+            (personObject != null && toyLabel < 0.72f && statueLabel < 0.72f) ||
+            labelPerson
+
         var isPet = looksLikePet(item)
-        if (!isPet && petDetector != null) {
-            val pets = runCatching { petDetector.detect(bitmap) }.getOrDefault(emptyList())
-            for (pet in pets) {
-                if (pet.score >= 0.55f) {
-                    isPet = true
-                    break
-                }
-                val left = max(0, pet.box.left.toInt())
-                val top = max(0, pet.box.top.toInt())
-                val right = min(bitmap.width, pet.box.right.toInt())
-                val bottom = min(bitmap.height, pet.box.bottom.toInt())
+        if (!isPet) {
+            isPet = hasAnimalObject()
+        }
+        if (!isPet) {
+            val lowAnimals = objects.filter {
+                it.classId in 15..24 && it.score >= 0.28f &&
+                    it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f
+            }.sortedByDescending { it.score }.take(3)
+            for (animal in lowAnimals) {
+                val left = max(0, animal.box.left.toInt())
+                val top = max(0, animal.box.top.toInt())
+                val right = min(bitmap.width, animal.box.right.toInt())
+                val bottom = min(bitmap.height, animal.box.bottom.toInt())
                 if (right - left < 32 || bottom - top < 32) continue
                 val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
                 try {
-                    val cropLabels = runCatching {
-                        labeler.process(InputImage.fromBitmap(crop, 0)).awaitTask()
-                    }.getOrDefault(emptyList())
-                    if (cropLabels.any { label ->
-                            label.confidence >= 0.5f && label.text.lowercase() in PET_LABELS
+                    val cropLabels = mutableMapOf<String, Float>()
+                    mergeLabels(
+                        cropLabels,
+                        runCatching {
+                            labeler.process(InputImage.fromBitmap(crop, 0)).awaitTask()
+                        }.getOrDefault(emptyList())
+                    )
+                    if (ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
+                            (cropLabels[name] ?: 0f) >= threshold - 0.04f
                         }
                     ) {
                         isPet = true
@@ -725,27 +1111,45 @@ private suspend fun detectVision(
                 }
             }
         }
-        if (!isPet) {
-            val labels = runCatching { labeler.process(image).awaitTask() }
-                .getOrDefault(emptyList())
-            isPet = labels.any { label ->
-                label.confidence >= 0.6f && label.text.lowercase() in PET_LABELS
+        if (!isPet && toyLabel < 0.72f) {
+            isPet = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
+                val confidence = labels[name] ?: 0f
+                confidence >= threshold ||
+                    (characterLabel >= 0.55f && confidence >= threshold - 0.10f)
             }
         }
+
         var analysis: PhotoAnalysis? = null
         var photoEmbedding: FloatArray? = null
         if (wantAnalysis) {
-            val analyzed = analyzeBitmap(bitmap, faces, embedder, nima)
-            analysis = analyzed.first.copy(exactHash = exactFileHash(context, item))
+            val analysisFaces = if (faces.isNotEmpty()) {
+                faces
+            } else if (personObject != null) {
+                listOf(
+                    DetectedFace(
+                        RectF(
+                            personObject.box.left,
+                            personObject.box.top,
+                            personObject.box.right,
+                            personObject.box.top + personObject.box.height() * 0.34f
+                        ),
+                        personObject.score
+                    )
+                )
+            } else {
+                emptyList()
+            }
+            val analyzed = analyzeBitmap(bitmap, analysisFaces, embedder, nima, visualScores)
+            analysis = analyzed.first.copy(
+                exactHash = exactFileHash(context, item),
+                screenScore = max(analyzed.first.screenScore, screenScore),
+                textScore = max(visualScores.second, min(1f, ocrWords / 22f))
+            )
             photoEmbedding = analyzed.second?.let { reduceEmbedding(it) }
         }
-        val ocrText = if (wantOcr && textRecognizer != null) {
-            runCatching { recognizeBitmapText(textRecognizer, bitmap) }.getOrDefault("")
-        } else {
-            null
-        }
         return VisionResult(
-            faces.isNotEmpty(), isPet, embeddings, analysis, photoEmbedding, ocrText
+            hasPerson, isPet, embeddings, analysis, photoEmbedding,
+            if (wantOcr) ocrText else null
         )
     } finally {
         bitmap.recycle()
@@ -1248,7 +1652,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + featureModelReady + "|" + locationGranted
+        "|" + featureModelReady + "|" + locationGranted + "|vision5"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -1301,19 +1705,20 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) {
         val key = scanKey(item)
         val faceCached = if (featureModelReady) {
-            ("v4:" + key) in faceScanned || ("v3:" + key) in faceScanned
+            ("v5:" + key) in faceScanned
         } else {
-            ("v3nomodel:" + key) in faceScanned || ("v3:" + key) in faceScanned
+            ("v5nomodel:" + key) in faceScanned
         }
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
-        if (faceCached && featureModelReady && ("v4:" + key) !in faceScanned &&
-            ("v3nomodel:" + key) in faceScanned
-        ) { faceScanned.remove("v3nomodel:" + key); dirty = true }
+        if (featureModelReady && ("v5nomodel:" + key) in faceScanned) {
+            faceScanned.remove("v5nomodel:" + key); dirty = true
+        }
         if (locationCached && key !in locationScanned) { locationScanned.add(key); dirty = true }
         val petMismatch = looksLikePet(item) && item.uriString !in pets
         val analysisRetryAt = analysisFailed[key]?.second ?: 0L
-        val analysisCached = (item.uriString in photoAnalysis &&
+        val cachedAnalysis = photoAnalysis[item.uriString]
+        val analysisCached = (cachedAnalysis != null && cachedAnalysis.screenScore >= 0f &&
             !(featureModelReady && ("analysis-nomodel:" + key) in faceScanned)) ||
             analysisRetryAt > nowMs
         val ocrCached = key in ocrScanned
@@ -1414,7 +1819,7 @@ private suspend fun scanMediaInsightsLocked(
     val photoEmbedder = if (needsAnalysis) runCatching { PhotoEmbedder(context) }.getOrNull() else null
     val nima = if (needsAnalysis) runCatching { NimaAesthetic(context) }.getOrNull() else null
     val labeler = if (needsVision) ImageLabeling.getClient(
-        ImageLabelerOptions.Builder().setConfidenceThreshold(0.5f).build()
+        ImageLabelerOptions.Builder().setConfidenceThreshold(0.35f).build()
     ) else null
     val needsOcr = pending.any { it.ocr }
     val textRecognizer = if (needsOcr) runCatching {
@@ -1443,7 +1848,8 @@ private suspend fun scanMediaInsightsLocked(
             val vision = detectVision(
                 context, item, faceDetector, labeler, yuNet, sFace, petDetector,
                 photoEmbedder, nima, wantAnalysis = work.analysis,
-                textRecognizer = textRecognizer, wantOcr = work.ocr
+                textRecognizer = textRecognizer, wantOcr = work.ocr,
+                cachedOcrText = ocrTexts[uri].orEmpty()
             )
             visionOcr = vision.ocrText
             visionDecodeFailed = vision.decodeFailed
@@ -1458,7 +1864,7 @@ private suspend fun scanMediaInsightsLocked(
                     embeddings.remove(uri)
                 }
             }
-            faceScanned.add((if (featureModelReady) "v4:" else "v3nomodel:") + work.key)
+            faceScanned.add((if (featureModelReady) "v5:" else "v5nomodel:") + work.key)
             if (vision.analysis != null) {
                 photoAnalysis[uri] = vision.analysis
                 analysisFailed.remove(work.key)
@@ -1474,13 +1880,20 @@ private suspend fun scanMediaInsightsLocked(
             }
             if (vision.photoEmbedding != null) photoEmbeddings[uri] = vision.photoEmbedding
         } else if (!item.video && looksLikePet(item)) {
-            pets.add(uri)
+            val cachedScreen = photoAnalysis[uri]?.screenScore ?: -1f
+            if (cachedScreen < 0.50f) pets.add(uri) else pets.remove(uri)
         }
         if (work.analysis && !work.face) {
             val analyzed = analyzeOnly(context, item, photoEmbedder, nima)
             if (analyzed.first != null) {
-                val previousFaceY = photoAnalysis[uri]?.faceCenterY ?: -1f
-                photoAnalysis[uri] = analyzed.first!!.copy(faceCenterY = previousFaceY)
+                val previous = photoAnalysis[uri]
+                photoAnalysis[uri] = analyzed.first!!.copy(
+                    faceCenterY = previous?.faceCenterY ?: -1f,
+                    screenScore = max(
+                        analyzed.first!!.screenScore, previous?.screenScore ?: -1f
+                    ),
+                    textScore = max(analyzed.first!!.textScore, previous?.textScore ?: -1f)
+                )
                 analysisFailed.remove(work.key)
                 if (featureModelReady) {
                     faceScanned.remove("analysis-nomodel:" + work.key)

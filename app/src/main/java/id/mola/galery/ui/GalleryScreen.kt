@@ -3171,7 +3171,7 @@ fun CollectionsScreen(
                                             )
                                             Text(
                                                 text = albumName,
-                                                color = AppTheme.text,
+                                                color = Color.White,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,

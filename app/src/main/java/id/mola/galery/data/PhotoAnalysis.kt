@@ -20,7 +20,9 @@ data class PhotoAnalysis(
     val topCalm: Float = 0f,
     val faceCenterY: Float = -1f,
     val perceptualHash: Long = 0L,
-    val exactHash: String = ""
+    val exactHash: String = "",
+    val screenScore: Float = -1f,
+    val textScore: Float = -1f
 )
 
 data class DuplicateGroup(
@@ -159,11 +161,165 @@ private fun grayPixels(bitmap: Bitmap, width: Int, height: Int): FloatArray {
     }
 }
 
+private fun smoothScore(value: Float, low: Float, high: Float): Float =
+    ((value - low) / max(0.0001f, high - low)).coerceIn(0f, 1f)
+
+fun screenAndTextScores(bitmap: Bitmap): Pair<Float, Float> {
+    val scale = min(112f / max(1, bitmap.width), 192f / max(1, bitmap.height))
+    val width = max(24, (bitmap.width * scale).toInt())
+    val height = max(24, (bitmap.height * scale).toInt())
+    val scaled = Bitmap.createScaledBitmap(bitmap, width, height, true)
+    try {
+        val pixels = IntArray(width * height)
+        scaled.getPixels(pixels, 0, width, 0, 0, width, height)
+        fun red(pixel: Int): Int = (pixel shr 16) and 0xFF
+        fun green(pixel: Int): Int = (pixel shr 8) and 0xFF
+        fun blue(pixel: Int): Int = pixel and 0xFF
+        fun luminance(pixel: Int): Float =
+            0.299f * red(pixel) + 0.587f * green(pixel) + 0.114f * blue(pixel)
+        fun colorDistance(a: Int, b: Int): Int =
+            abs(red(a) - red(b)) + abs(green(a) - green(b)) + abs(blue(a) - blue(b))
+        val colorCounts = IntArray(4096)
+        var nearWhite = 0
+        var nearBlack = 0
+        for (pixel in pixels) {
+            val key = ((red(pixel) shr 4) shl 8) or ((green(pixel) shr 4) shl 4) or
+                (blue(pixel) shr 4)
+            colorCounts[key]++
+            val lum = luminance(pixel)
+            if (lum > 238f) nearWhite++
+            if (lum < 18f) nearBlack++
+        }
+        val uniqueColors = colorCounts.count { it > 0 }
+        val dominantColor = (colorCounts.maxOrNull() ?: 0).toFloat() / pixels.size
+        var flatPairs = 0
+        var pairCount = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (x + 1 < width) {
+                    pairCount++
+                    if (colorDistance(pixels[index], pixels[index + 1]) < 28) flatPairs++
+                }
+                if (y + 1 < height) {
+                    pairCount++
+                    if (colorDistance(pixels[index], pixels[index + width]) < 28) flatPairs++
+                }
+            }
+        }
+        val flatRatio = flatPairs.toFloat() / max(1, pairCount)
+        val rowUniform = BooleanArray(height)
+        val columnUniform = BooleanArray(width)
+        for (y in 0 until height) {
+            val counts = IntArray(4096)
+            for (x in 0 until width) {
+                val pixel = pixels[y * width + x]
+                counts[((red(pixel) shr 4) shl 8) or ((green(pixel) shr 4) shl 4) or
+                    (blue(pixel) shr 4)]++
+            }
+            rowUniform[y] = (counts.maxOrNull() ?: 0) >= width * 0.86f
+        }
+        for (x in 0 until width) {
+            val counts = IntArray(4096)
+            for (y in 0 until height) {
+                val pixel = pixels[y * width + x]
+                counts[((red(pixel) shr 4) shl 8) or ((green(pixel) shr 4) shl 4) or
+                    (blue(pixel) shr 4)]++
+            }
+            columnUniform[x] = (counts.maxOrNull() ?: 0) >= height * 0.82f
+        }
+        val uniformRatio = (rowUniform.count { it }.toFloat() / height +
+            columnUniform.count { it }.toFloat() / width) / 2f
+        var topBand = 0
+        while (topBand < height && rowUniform[topBand]) topBand++
+        var bottomBand = 0
+        while (bottomBand < height && rowUniform[height - 1 - bottomBand]) bottomBand++
+        val bandRatio = (topBand + bottomBand).toFloat() / height
+        var horizontalLines = 0
+        for (y in 1 until height) {
+            var strong = 0
+            for (x in 0 until width) {
+                if (abs(luminance(pixels[y * width + x]) -
+                        luminance(pixels[(y - 1) * width + x])) > 52f
+                ) strong++
+            }
+            if (strong >= width * 0.52f) horizontalLines++
+        }
+        var verticalLines = 0
+        for (x in 1 until width) {
+            var strong = 0
+            for (y in 0 until height) {
+                if (abs(luminance(pixels[y * width + x]) -
+                        luminance(pixels[y * width + x - 1])) > 52f
+                ) strong++
+            }
+            if (strong >= height * 0.48f) verticalLines++
+        }
+        val straightScore = min(1f, (horizontalLines + verticalLines) / 13f)
+        var textRows = 0
+        var denseRows = 0
+        for (y in 0 until height) {
+            var transitions = 0
+            var previousDark: Boolean? = null
+            var runLength = 0
+            var shortRuns = 0
+            var runs = 0
+            for (x in 0 until width) {
+                val dark = luminance(pixels[y * width + x]) < 118f
+                if (previousDark == null) {
+                    previousDark = dark
+                    runLength = 1
+                } else if (dark == previousDark) {
+                    runLength++
+                } else {
+                    transitions++
+                    runs++
+                    if (runLength in 1..9) shortRuns++
+                    previousDark = dark
+                    runLength = 1
+                }
+            }
+            if (transitions >= 10 && shortRuns >= max(4, runs / 2)) textRows++
+            if (transitions >= 18) denseRows++
+        }
+        val textRowRatio = textRows.toFloat() / height
+        val denseRowRatio = denseRows.toFloat() / height
+        val whiteRatio = nearWhite.toFloat() / pixels.size
+        val blackRatio = nearBlack.toFloat() / pixels.size
+        val textScore = (
+            smoothScore(textRowRatio, 0.10f, 0.48f) * 0.68f +
+                smoothScore(denseRowRatio, 0.04f, 0.28f) * 0.32f
+            ).coerceIn(0f, 1f)
+        val flatScore = smoothScore(flatRatio, 0.52f, 0.88f)
+        val paletteScore = 1f - smoothScore(uniqueColors.toFloat() / pixels.size, 0.035f, 0.22f)
+        val uniformScore = smoothScore(uniformRatio, 0.10f, 0.52f)
+        val bandScore = smoothScore(bandRatio, 0.035f, 0.24f)
+        var screenScore = flatScore * 0.22f + straightScore * 0.20f +
+            uniformScore * 0.17f + textScore * 0.22f + paletteScore * 0.09f +
+            bandScore * 0.10f
+        if (whiteRatio > 0.52f && textScore > 0.34f && flatRatio > 0.68f) {
+            screenScore = max(screenScore, 0.78f)
+        }
+        if ((whiteRatio > 0.30f || blackRatio > 0.30f) && bandRatio > 0.14f &&
+            textScore > 0.24f
+        ) {
+            screenScore = max(screenScore, 0.66f)
+        }
+        if (dominantColor > 0.42f && straightScore > 0.42f && textScore > 0.28f) {
+            screenScore = max(screenScore, 0.74f)
+        }
+        return screenScore.coerceIn(0f, 1f) to textScore
+    } finally {
+        if (scaled != bitmap) scaled.recycle()
+    }
+}
+
 fun analyzeBitmap(
     bitmap: Bitmap,
     faces: List<DetectedFace>,
     embedder: PhotoEmbedder?,
-    nima: NimaAesthetic?
+    nima: NimaAesthetic?,
+    precomputedScreenText: Pair<Float, Float>? = null
 ): Pair<PhotoAnalysis, FloatArray?> {
     val aesthetic = nima?.let { runCatching { it.score(bitmap) }.getOrDefault(0f) } ?: 0f
     val embedding = embedder?.let { runCatching { it.embed(bitmap) }.getOrNull() }
@@ -222,13 +378,16 @@ fun analyzeBitmap(
     } else {
         -1f
     }
+    val screenText = precomputedScreenText ?: screenAndTextScores(bitmap)
     return PhotoAnalysis(
         aesthetic = aesthetic,
         sharpness = sharpness,
         exposure = exposure,
         topCalm = topCalm,
         faceCenterY = faceCenterY,
-        perceptualHash = hash
+        perceptualHash = hash,
+        screenScore = screenText.first,
+        textScore = screenText.second
     ) to embedding
 }
 
@@ -351,27 +510,88 @@ fun rankFeatured(
     return picked + deferred
 }
 
+fun looksLikeScreenshotMetadata(item: MediaItem): Boolean {
+    val name = displayMolaName(item.name).lowercase()
+    val album = item.album.lowercase()
+    val owner = item.ownerPackage.lowercase()
+    return name.contains("screenshot") || name.contains("screen_shot") ||
+        name.contains("screen-shot") || name.contains("screencap") ||
+        name.contains("tangkapan layar") || album.contains("screenshot") ||
+        album.contains("tangkapan layar") || owner.contains("systemui")
+}
+
+private fun looksLikeDocumentMetadata(item: MediaItem): Boolean {
+    val text = (displayMolaName(item.name) + " " + item.album).lowercase()
+    return listOf(
+        "document", "dokumen", "receipt", "invoice", "struk", "meme",
+        "chat screenshot", "scan_", "scanned"
+    ).any { text.contains(it) }
+}
+
 fun rankWallpaper(items: List<MediaItem>, insights: MediaInsights): List<MediaItem> {
-    return items.filter { !it.video && it.heightPx > it.widthPx && it.widthPx >= 480 }
-        .sortedByDescending { item ->
-            val analysis = insights.analysis[item.uriString]
-            val ratio = item.widthPx.toFloat() / max(1, item.heightPx)
-            val ratioScore = (1f - abs(ratio - 0.462f) * 2.2f).coerceIn(0f, 1f)
-            val megapixels = item.widthPx.toLong() * item.heightPx / 1000000f
-            val faceScore = when {
-                analysis == null || analysis.faceCenterY < 0f -> 0.6f
-                analysis.faceCenterY < 0.30f -> 0f
-                analysis.faceCenterY in 0.38f..0.72f -> 1f
-                else -> 0.5f
-            }
-            (analysis?.aesthetic ?: 4f) +
-                (analysis?.sharpness ?: 0f) * 1.2f +
-                (analysis?.exposure ?: 0f) +
-                (analysis?.topCalm ?: 0.4f) * 1.6f +
-                ratioScore * 1.8f +
-                faceScore * 1.4f +
-                min(megapixels, 20f) / 20f
+    val duplicateExtras = insights.duplicateGroups.flatMap { group ->
+        group.uris.filter { it != group.keepUri }
+    }.toSet()
+    val candidates = items.filter { item ->
+        if (item.video || item.heightPx <= item.widthPx || item.widthPx < 540) {
+            return@filter false
         }
+        if (item.uriString in insights.damagedUris || item.uriString in duplicateExtras) {
+            return@filter false
+        }
+        if (looksLikeScreenshotMetadata(item) || looksLikeDocumentMetadata(item)) {
+            return@filter false
+        }
+        val analysis = insights.analysis[item.uriString]
+        if (analysis != null && analysis.screenScore >= 0.55f) return@filter false
+        if (analysis != null && analysis.textScore >= 0.58f) return@filter false
+        val ocr = insights.ocrTexts[item.uriString].orEmpty()
+        val words = ocr.split(Regex("\\s+")).count { it.length >= 2 }
+        if (words >= 10 || ocr.length >= 90) return@filter false
+        if (words >= 6 && (analysis?.screenScore ?: 0f) >= 0.34f) return@filter false
+        true
+    }.sortedByDescending { item ->
+        val analysis = insights.analysis[item.uriString]
+        val ratio = item.widthPx.toFloat() / max(1, item.heightPx)
+        val ratioScore = (1f - abs(ratio - 0.462f) * 2.2f).coerceIn(0f, 1f)
+        val megapixels = item.widthPx.toLong() * item.heightPx / 1000000f
+        val faceScore = when {
+            analysis == null || analysis.faceCenterY < 0f -> 0.6f
+            analysis.faceCenterY < 0.30f -> 0f
+            analysis.faceCenterY in 0.38f..0.72f -> 1f
+            else -> 0.5f
+        }
+        val screenPenalty = when {
+            analysis == null || analysis.screenScore < 0f -> 0.8f
+            analysis.screenScore >= 0.44f -> 4.5f
+            analysis.screenScore >= 0.36f -> 2.2f
+            else -> analysis.screenScore * 1.4f
+        }
+        val textPenalty = if (analysis == null || analysis.textScore < 0f) {
+            0f
+        } else {
+            analysis.textScore * 2.4f
+        }
+        (analysis?.aesthetic ?: 4f) +
+            (analysis?.sharpness ?: 0f) * 1.2f +
+            (analysis?.exposure ?: 0f) +
+            (analysis?.topCalm ?: 0.4f) * 1.6f +
+            ratioScore * 1.8f +
+            faceScore * 1.4f +
+            min(megapixels, 20f) / 20f -
+            screenPenalty - textPenalty
+    }
+    val picked = mutableListOf<MediaItem>()
+    val deferred = mutableListOf<MediaItem>()
+    for (item in candidates) {
+        val embedding = insights.photoEmbeddings[item.uriString]
+        val tooSimilar = embedding != null && picked.any { chosen ->
+            val chosenEmbedding = insights.photoEmbeddings[chosen.uriString]
+            chosenEmbedding != null && embeddingCosine(embedding, chosenEmbedding) >= 0.94f
+        }
+        if (tooSimilar && picked.size < 60) deferred += item else picked += item
+    }
+    return picked + deferred
 }
 
 private fun distanceKm(a: Pair<Double, Double>, b: Pair<Double, Double>): Double {
