@@ -3675,7 +3675,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     OptionalModelRow(
                         pack = FeatureModel,
                         name = "Mola Galery Feature",
-                        sizeLabel = "37.7 MB"
+                        sizeLabel = "60.4 MB"
                     )
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
@@ -3817,13 +3817,13 @@ fun WallpaperEngineSettings() {
             prefs.edit().putBoolean("wallpaper_gyro", it).apply()
         }
         WallpaperDivider()
-        WallpaperToggleRow("Spatial Subject Depth", spatial) {
+        WallpaperToggleRow("Spatial Depth", spatial) {
             spatial = it
             prefs.edit().putBoolean("wallpaper_spatial", it).apply()
         }
     }
     Text(
-        text = "Spatial Subject Depth separates the subject from the background and moves each layer at a different depth with gyro. Needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
+        text = "Spatial Depth warps the whole photo by its depth map, so tilting the phone looks like moving a camera left, right, up, and down through the scene. Needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
         color = GrayColor,
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)

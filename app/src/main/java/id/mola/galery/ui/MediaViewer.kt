@@ -173,8 +173,13 @@ fun MediaViewer(
 ) {
     androidx.compose.runtime.DisposableEffect(Unit) { AppTheme.forceDark = true; onDispose { AppTheme.forceDark = false } }
     val context = LocalContext.current
-    val pagerState = rememberPagerState(initialPage = initialIndex) { items.size }
-    val currentItem = items[pagerState.currentPage]
+    val viewerItems = remember { items }
+    if (viewerItems.isEmpty()) return
+    val pagerState = rememberPagerState(
+        initialPage = initialIndex.coerceIn(0, viewerItems.lastIndex)
+    ) { viewerItems.size }
+    val currentPage = pagerState.currentPage.coerceIn(0, viewerItems.lastIndex)
+    val currentItem = viewerItems[currentPage]
     var currentHasGainmap by remember(currentItem.uri) { mutableStateOf(false) }
     var currentWideGamut by remember(currentItem.uri) { mutableStateOf(false) }
     var currentVideoHdr by remember(currentItem.uri) { mutableStateOf(false) }
@@ -293,9 +298,9 @@ fun MediaViewer(
         }
     }
     LaunchedEffect(slideshowPlaying) {
-        while (slideshowPlaying && items.size > 1) {
+        while (slideshowPlaying && viewerItems.size > 1) {
             delay(2500)
-            val next = (pagerState.currentPage + 1) % items.size
+            val next = (currentPage + 1) % viewerItems.size
             pagerState.animateScrollToPage(next)
         }
     }
@@ -370,7 +375,7 @@ fun MediaViewer(
         }
     }
     val stripState = rememberLazyListState(
-        initialFirstVisibleItemIndex = (initialIndex - 3).coerceAtLeast(0)
+        initialFirstVisibleItemIndex = (initialIndex - 3).coerceIn(0, viewerItems.lastIndex)
     )
     var stripFirstRun by remember { mutableStateOf(true) }
     LaunchedEffect(pagerState.settledPage) {
@@ -415,7 +420,7 @@ fun MediaViewer(
                     if (currentItem.video) videoChromeHidden = !videoChromeHidden else if (zoomToFill) chromeVisible = !chromeVisible
                 }
         ) { page ->
-            val item = items[page]
+            val item = viewerItems[page.coerceIn(0, viewerItems.lastIndex)]
             key(item.uri) {
                 when {
                     item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress && kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f, { videoView = it }, { if (videoView == it) videoView = null }) { hdr -> if (item.uri == currentItem.uri) currentVideoHdr = hdr }
@@ -890,7 +895,7 @@ fun MediaViewer(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
-                    itemsIndexed(items, key = { _, item -> item.uri.toString() }, contentType = { _, item -> if (item.video) "video" else "photo" }) { index, item ->
+                    itemsIndexed(viewerItems, key = { _, item -> item.uri.toString() }, contentType = { _, item -> if (item.video) "video" else "photo" }) { index, item ->
                         val checked = index == pagerState.currentPage
                         AsyncImage(
                             model = remember(item.uri) {
@@ -1223,7 +1228,7 @@ fun MediaViewer(
                         }) {
                             ellipsisMenuOpen = false
                             val targetItem = currentItem
-                            val albumPhotos = items.filter { !it.video && it.album == targetItem.album }
+                            val albumPhotos = viewerItems.filter { !it.video && it.album == targetItem.album }
                             val uris = (listOf(targetItem) + albumPhotos.filter { it.uri != targetItem.uri })
                                 .take(20).map { it.uri }
                             scope.launch {
