@@ -4133,7 +4133,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     OptionalModelRow(
                         pack = FeatureModel,
                         name = "Mola Galery Feature",
-                        sizeLabel = "60.4 MB"
+                        sizeLabel = "160.8 MB"
                     )
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
@@ -4252,7 +4252,14 @@ fun WallpaperEngineSettings() {
     val prefs = remember {
         context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
     }
-    var spatial by remember { mutableStateOf(prefs.getBoolean("wallpaper_spatial", true)) }
+    var threeDPanorama by remember {
+        mutableStateOf(
+            prefs.getBoolean(
+                "wallpaper_3d_panorama",
+                prefs.getBoolean("wallpaper_spatial", true)
+            )
+        )
+    }
     var gyro by remember { mutableStateOf(prefs.getBoolean("wallpaper_gyro", true)) }
     var panorama by remember { mutableStateOf(prefs.getBoolean("wallpaper_panorama", false)) }
     val values = remember {
@@ -4268,7 +4275,6 @@ fun WallpaperEngineSettings() {
             put("wallpaper_down_distance", prefs.getInt("wallpaper_down_distance", 100))
             put("wallpaper_gyro_sensitivity", prefs.getInt("wallpaper_gyro_sensitivity", 100))
             put("wallpaper_zoom", prefs.getInt("wallpaper_zoom", 100))
-            put("wallpaper_depth_strength", prefs.getInt("wallpaper_depth_strength", 100))
         }
     }
     Text(text = "Wallpaper Engine", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
@@ -4280,9 +4286,9 @@ fun WallpaperEngineSettings() {
             prefs.edit().putBoolean("wallpaper_gyro", it).apply()
         }
         WallpaperDivider()
-        WallpaperToggleRow("Spatial Depth", spatial) {
-            spatial = it
-            prefs.edit().putBoolean("wallpaper_spatial", it).apply()
+        WallpaperToggleRow("3D Panorama", threeDPanorama) {
+            threeDPanorama = it
+            prefs.edit().putBoolean("wallpaper_3d_panorama", it).apply()
         }
         WallpaperDivider()
         WallpaperToggleRow("Panorama Parallax", panorama) {
@@ -4314,11 +4320,9 @@ fun WallpaperEngineSettings() {
         WallpaperDivider()
         WallpaperSectionLabel("Image")
         WallpaperValueStepper(values, prefs, "Zoom", "wallpaper_zoom", 50, 160, 5)
-        WallpaperDivider()
-        WallpaperValueStepper(values, prefs, "Depth Strength", "wallpaper_depth_strength", 0, 200)
     }
     Text(
-        text = "Distance sets how far the image can move in each direction. Sensitivity sets how strongly tilting or swiping reacts in each direction. Spatial Depth separates the subject from an inpainted background plate using its depth map, so tilting reveals filled background without extra zoom or stretching the subject. It needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
+        text = "Gyro Parallax moves the whole image as you tilt your phone. 3D Panorama uses segmentation and automatic depth to separate the subject from an inpainted background, so the subject stays intact while the background is revealed behind it. Panorama Parallax gives wider, room-like movement with gyro and home-screen swiping. Distance sets how far the image can move in each direction, Sensitivity sets how strongly tilting or swiping reacts, and Zoom sets the image size. 3D Panorama needs the Mola Galery Feature model. Rendering and sensors only run while the wallpaper is visible.",
         color = GrayColor,
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)

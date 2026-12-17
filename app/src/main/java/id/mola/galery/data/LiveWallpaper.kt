@@ -33,6 +33,8 @@ import android.os.Looper
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
 object StaticWallpaper {
@@ -203,7 +205,7 @@ private data class WallpaperSettings(
     val mode: String,
     val intensity: Float,
     val gyro: Boolean,
-    val spatial: Boolean,
+    val threeDPanorama: Boolean,
     val panorama: Boolean,
     val generation: Long,
     val leftSensitivity: Float,
@@ -215,8 +217,7 @@ private data class WallpaperSettings(
     val upDistance: Float,
     val downDistance: Float,
     val gyroSensitivity: Float,
-    val zoom: Float,
-    val depthStrength: Float
+    val zoom: Float
 )
 
 class LiveWallpaperService : WallpaperService() {
@@ -252,6 +253,13 @@ class LiveWallpaperService : WallpaperService() {
         @Volatile private var photoIndex = 0
         private var currentBitmap: Bitmap? = null
         private var depthMap: FloatArray? = null
+        private var segmentationMask: FloatArray? = null
+        private var maskWidth = 0
+        private var maskHeight = 0
+        private var builtWithSegmentation = false
+        private var depthSeparation = 0.55f
+        private var currentPhotoKey = ""
+        private val attempted3dKeys = mutableSetOf<String>()
         private var foregroundBitmap: Bitmap? = null
         private var backgroundPlate: Bitmap? = null
         private var plateMarginX = 0f
@@ -299,7 +307,10 @@ class LiveWallpaperService : WallpaperService() {
                 mode = prefs.getString("wallpaper_mode", "video") ?: "video",
                 intensity = prefs.getInt("wallpaper_intensity", 70).coerceIn(0, 100) / 100f,
                 gyro = prefs.getBoolean("wallpaper_gyro", true),
-                spatial = prefs.getBoolean("wallpaper_spatial", true),
+                threeDPanorama = prefs.getBoolean(
+                    "wallpaper_3d_panorama",
+                    prefs.getBoolean("wallpaper_spatial", true)
+                ),
                 panorama = prefs.getBoolean("wallpaper_panorama", false),
                 generation = prefs.getLong("wallpaper_generation", 0L),
                 leftSensitivity = prefs.getInt("wallpaper_left_sensitivity", 100).coerceIn(0, 200) / 100f,
@@ -311,15 +322,14 @@ class LiveWallpaperService : WallpaperService() {
                 upDistance = prefs.getInt("wallpaper_up_distance", 100).coerceIn(0, 200) / 100f,
                 downDistance = prefs.getInt("wallpaper_down_distance", 100).coerceIn(0, 200) / 100f,
                 gyroSensitivity = prefs.getInt("wallpaper_gyro_sensitivity", 100).coerceIn(0, 200) / 100f,
-                zoom = prefs.getInt("wallpaper_zoom", 100).coerceIn(50, 160) / 100f,
-                depthStrength = prefs.getInt("wallpaper_depth_strength", 100).coerceIn(0, 200) / 100f
+                zoom = prefs.getInt("wallpaper_zoom", 100).coerceIn(50, 160) / 100f
             )
         }
 
         private fun active(): Boolean = surfaceValid && (visible || isPreview)
 
         private fun needsFrames(): Boolean =
-            settings.intensity > 0f && (settings.gyro || settings.panorama)
+            settings.intensity > 0f && (settings.gyro || settings.panorama || settings.threeDPanorama)
 
         private fun displayRefreshRate(): Float {
             val displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -379,17 +389,19 @@ class LiveWallpaperService : WallpaperService() {
         private fun applySettings() {
             if (destroyed) return
             val previousMode = settings.mode
-            val previousSpatial = settings.spatial
-            val previousPanorama = settings.panorama
+            val previousThreeDPanorama = settings.threeDPanorama
             settings = readSettings()
-            if (settings.spatial != previousSpatial || settings.panorama != previousPanorama) {
+            if (settings.threeDPanorama != previousThreeDPanorama) {
                 ensureHandler()
                 handler?.post {
                     depthMap = null
                     depthWidth = 0
                     depthHeight = 0
+                    segmentationMask = null
+                    maskWidth = 0
+                    maskHeight = 0
                     recycleSpatialLayers()
-                    currentBitmap?.let { buildDepthMap(it) }
+                    currentBitmap?.let { build3dLayers(it) }
                     if (active() && settings.mode == "photo") {
                         drawPhotoFrame()
                         scheduleFrames()
@@ -823,7 +835,7 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         private fun estimateDepth(bitmap: Bitmap): FloatArray? {
-            if (!settings.spatial) return null
+            if (!settings.threeDPanorama) return null
             val model = FeatureModel.file(
                 this@LiveWallpaperService,
                 "depth_anything_v2_small_q8.onnx"
@@ -896,12 +908,238 @@ class LiveWallpaperService : WallpaperService() {
             }.getOrNull()
         }
 
-        private fun buildDepthMap(bitmap: Bitmap) {
+
+        private fun estimateSegmentation(bitmap: Bitmap): FloatArray? {
+            if (!settings.threeDPanorama) return null
+            val model = FeatureModel.file(
+                this@LiveWallpaperService,
+                "birefnet_lite_512_fp16.onnx"
+            )
+            if (!model.isFile || model.length() != 100426205L) return null
+            return runCatching {
+                val size = 512
+                val scaled = Bitmap.createScaledBitmap(bitmap, size, size, true)
+                val pixels = IntArray(size * size)
+                scaled.getPixels(pixels, 0, size, 0, 0, size, size)
+                if (scaled != bitmap) scaled.recycle()
+                val input = FloatArray(3 * size * size)
+                val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
+                val std = floatArrayOf(0.229f, 0.224f, 0.225f)
+                for (index in pixels.indices) {
+                    val pixel = pixels[index]
+                    input[index] = ((pixel shr 16 and 0xFF) / 255f - mean[0]) / std[0]
+                    input[size * size + index] = ((pixel shr 8 and 0xFF) / 255f - mean[1]) / std[1]
+                    input[2 * size * size + index] = ((pixel and 0xFF) / 255f - mean[2]) / std[2]
+                }
+                val options = OrtSession.SessionOptions().apply {
+                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    setIntraOpNumThreads(2)
+                    setInterOpNumThreads(1)
+                }
+                val session = OrtEnvironment.getEnvironment()
+                    .createSession(model.absolutePath, options)
+                try {
+                    val tensor = OnnxTensor.createTensor(
+                        OrtEnvironment.getEnvironment(),
+                        FloatBuffer.wrap(input),
+                        longArrayOf(1, 3, size.toLong(), size.toLong())
+                    )
+                    try {
+                        val logits = session.run(
+                            mapOf(session.inputNames.first() to tensor)
+                        ).use { result ->
+                            val buffer = (result[0] as OnnxTensor).floatBuffer
+                            FloatArray(size * size).also { buffer.get(it) }
+                        }
+                        var foregroundCount = 0
+                        val mask = FloatArray(logits.size) { index ->
+                            val logit = logits[index].coerceIn(-30f, 30f)
+                            val value = (1.0 / (1.0 + Math.exp(-logit.toDouble()))).toFloat()
+                            if (value > 0.5f) foregroundCount++
+                            value
+                        }
+                        val fraction = foregroundCount.toFloat() / mask.size
+                        if (fraction < 0.001f || fraction > 0.98f) {
+                            null
+                        } else {
+                            maskWidth = size
+                            maskHeight = size
+                            mask
+                        }
+                    } finally {
+                        tensor.close()
+                    }
+                } finally {
+                    session.close()
+                }
+            }.getOrNull()
+        }
+
+        private fun cache3dBase(): String? =
+            currentPhotoKey.takeIf { it.isNotEmpty() }?.let { "cache3d_v2_$it" }
+
+        private fun loadCached3dLayers(bitmap: Bitmap): Boolean {
+            val base = cache3dBase() ?: return false
+            return runCatching {
+                val dir = File(filesDir, "wallpaper")
+                val metadata = File(dir, "${base}_meta.txt").readLines()
+                    .mapNotNull { line ->
+                        val parts = line.split("=", limit = 2)
+                        if (parts.size == 2) parts[0] to parts[1] else null
+                    }.toMap()
+                if (metadata["width"]?.toIntOrNull() != bitmap.width ||
+                    metadata["height"]?.toIntOrNull() != bitmap.height
+                ) return@runCatching false
+                val foreground = BitmapFactory.decodeFile(File(dir, "${base}_foreground.png").absolutePath)
+                    ?: return@runCatching false
+                val plate = BitmapFactory.decodeFile(File(dir, "${base}_plate.png").absolutePath)
+                if (plate == null || foreground.width != bitmap.width ||
+                    foreground.height != bitmap.height || plate.width <= bitmap.width ||
+                    plate.height <= bitmap.height
+                ) {
+                    foreground.recycle()
+                    plate?.recycle()
+                    return@runCatching false
+                }
+                val cachedDepthWidth = metadata["depthWidth"]?.toIntOrNull() ?: 0
+                val cachedDepthHeight = metadata["depthHeight"]?.toIntOrNull() ?: 0
+                val depthFile = File(dir, "${base}_depth.bin")
+                if (cachedDepthWidth > 0 && cachedDepthHeight > 0 &&
+                    depthFile.length() == cachedDepthWidth.toLong() * cachedDepthHeight * 4L
+                ) {
+                    val bytes = depthFile.readBytes()
+                    val floats = FloatArray(cachedDepthWidth * cachedDepthHeight)
+                    ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                        .asFloatBuffer().get(floats)
+                    depthMap = floats
+                    depthWidth = cachedDepthWidth
+                    depthHeight = cachedDepthHeight
+                }
+                var foregroundDepthSum = 0f
+                var foregroundDepthCount = 0
+                var backgroundDepthSum = 0f
+                var backgroundDepthCount = 0
+                for (row in 0 until 64) {
+                    val v = row / 63f
+                    for (column in 0 until 64) {
+                        val u = column / 63f
+                        val alpha = subjectAlpha(u, v)
+                        val depth = sampleDepth(u, v)
+                        if (alpha > 0.7f) {
+                            foregroundDepthSum += depth
+                            foregroundDepthCount++
+                        } else if (alpha < 0.3f) {
+                            backgroundDepthSum += depth
+                            backgroundDepthCount++
+                        }
+                    }
+                }
+                depthSeparation = if (foregroundDepthCount > 0 && backgroundDepthCount > 0) {
+                    ((foregroundDepthSum / foregroundDepthCount) -
+                        (backgroundDepthSum / backgroundDepthCount)).coerceIn(0.1f, 1f)
+                } else {
+                    0.55f
+                }
+                foregroundBitmap = foreground
+                backgroundPlate = plate
+                plateMarginX = metadata["plateMarginX"]?.toFloatOrNull() ?: 0.09f
+                plateMarginY = metadata["plateMarginY"]?.toFloatOrNull() ?: 0.09f
+                depthSeparation = (metadata["depthSeparation"]?.toFloatOrNull() ?: 0.55f)
+                    .coerceIn(0.1f, 1f)
+                builtWithSegmentation = metadata["segmentation"] == "1"
+                true
+            }.getOrDefault(false)
+        }
+
+        private fun saveCached3dLayers(bitmap: Bitmap) {
+            val base = cache3dBase() ?: return
+            val foreground = foregroundBitmap ?: return
+            val plate = backgroundPlate ?: return
+            runCatching {
+                val dir = File(filesDir, "wallpaper").apply { mkdirs() }
+                fun writeBitmap(source: Bitmap, name: String) {
+                    val temp = File(dir, "$name.tmp")
+                    temp.outputStream().use { output ->
+                        check(source.compress(Bitmap.CompressFormat.PNG, 100, output))
+                    }
+                    val target = File(dir, name)
+                    if (target.exists()) target.delete()
+                    check(temp.renameTo(target))
+                }
+                writeBitmap(foreground, "${base}_foreground.png")
+                writeBitmap(plate, "${base}_plate.png")
+                val depth = depthMap
+                if (depth != null && depthWidth > 0 && depthHeight > 0) {
+                    val buffer = ByteBuffer.allocate(depth.size * 4)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                    buffer.asFloatBuffer().put(depth)
+                    File(dir, "${base}_depth.bin").writeBytes(buffer.array())
+                }
+                File(dir, "${base}_meta.txt").writeText(
+                    listOf(
+                        "width=${bitmap.width}",
+                        "height=${bitmap.height}",
+                        "plateMarginX=$plateMarginX",
+                        "plateMarginY=$plateMarginY",
+                        "depthSeparation=$depthSeparation",
+                        "depthWidth=$depthWidth",
+                        "depthHeight=$depthHeight",
+                        "segmentation=${if (builtWithSegmentation) 1 else 0}"
+                    ).joinToString("\n")
+                )
+                dir.listFiles()?.filter {
+                    it.name.startsWith("cache3d_") && !it.name.startsWith(base)
+                }?.forEach { it.delete() }
+            }
+        }
+
+        private fun begin3dBuildAttempt(): Boolean {
+            val base = cache3dBase() ?: return true
+            val marker = File(File(filesDir, "wallpaper"), "${base}_attempt")
+            if (marker.isFile && base !in attempted3dKeys &&
+                System.currentTimeMillis() - marker.lastModified() < 15L * 60L * 1000L
+            ) return false
+            attempted3dKeys += base
+            runCatching {
+                marker.parentFile?.mkdirs()
+                marker.writeText(System.currentTimeMillis().toString())
+            }
+            return true
+        }
+
+        private fun end3dBuildAttempt() {
+            val base = cache3dBase() ?: return
+            runCatching { File(File(filesDir, "wallpaper"), "${base}_attempt").delete() }
+        }
+
+        private fun build3dLayers(bitmap: Bitmap) {
             if (bitmap.isRecycled) return
             depthMap = null
+            depthWidth = 0
+            depthHeight = 0
+            segmentationMask = null
+            maskWidth = 0
+            maskHeight = 0
             recycleSpatialLayers()
-            depthMap = estimateDepth(bitmap)
-            if (depthMap != null) buildSpatialLayers(bitmap)
+            if (!settings.threeDPanorama) return
+            if (loadCached3dLayers(bitmap)) return
+            if (!begin3dBuildAttempt()) return
+            try {
+                depthMap = estimateDepth(bitmap)
+                segmentationMask = estimateSegmentation(bitmap)
+                if (depthMap != null || segmentationMask != null) {
+                    buildSpatialLayers(bitmap)
+                }
+                builtWithSegmentation = segmentationMask != null &&
+                    foregroundBitmap != null && backgroundPlate != null
+                if (foregroundBitmap != null && backgroundPlate != null) {
+                    saveCached3dLayers(bitmap)
+                }
+            } finally {
+                end3dBuildAttempt()
+                runCatching { ortSession?.close() }
+                ortSession = null
+            }
         }
 
         private fun recycleSpatialLayers() {
@@ -911,6 +1149,41 @@ class LiveWallpaperService : WallpaperService() {
             backgroundPlate = null
             plateMarginX = 0f
             plateMarginY = 0f
+            builtWithSegmentation = false
+        }
+
+        private fun sampleMask(u: Float, v: Float): Float {
+            val mask = segmentationMask ?: return -1f
+            if (maskWidth <= 0 || maskHeight <= 0) return -1f
+            val x = (u * (maskWidth - 1)).coerceIn(0f, (maskWidth - 1).toFloat())
+            val y = (v * (maskHeight - 1)).coerceIn(0f, (maskHeight - 1).toFloat())
+            val x0 = x.toInt()
+            val y0 = y.toInt()
+            val x1 = minOf(x0 + 1, maskWidth - 1)
+            val y1 = minOf(y0 + 1, maskHeight - 1)
+            val fx = x - x0
+            val fy = y - y0
+            val top = mask[y0 * maskWidth + x0] * (1f - fx) +
+                mask[y0 * maskWidth + x1] * fx
+            val bottom = mask[y1 * maskWidth + x0] * (1f - fx) +
+                mask[y1 * maskWidth + x1] * fx
+            return top * (1f - fy) + bottom * fy
+        }
+
+        private fun subjectAlpha(u: Float, v: Float): Float {
+            val depthAlpha = smoothStep(0.40f, 0.60f, sampleDepth(u, v))
+            val mask = sampleMask(u, v)
+            if (mask < 0f) return depthAlpha
+            val depthFill = if (mask > 0.12f) depthAlpha * 0.85f else 0f
+            return maxOf(mask, depthFill).coerceIn(0f, 1f)
+        }
+
+        private fun backgroundBlend(u: Float, v: Float): Float {
+            val depthBlend = smoothStep(0.34f, 0.52f, sampleDepth(u, v))
+            val mask = sampleMask(u, v)
+            if (mask < 0f) return depthBlend
+            return maxOf(smoothStep(0.04f, 0.35f, mask), depthBlend * 0.35f)
+                .coerceIn(0f, 1f)
         }
 
         private fun smoothStep(edge0: Float, edge1: Float, value: Float): Float {
@@ -929,7 +1202,7 @@ class LiveWallpaperService : WallpaperService() {
                     val v = if (height > 1) y.toFloat() / (height - 1) else 0f
                     for (x in 0 until width) {
                         val u = if (width > 1) x.toFloat() / (width - 1) else 0f
-                        val alpha = smoothStep(0.40f, 0.60f, sampleDepth(u, v))
+                        val alpha = subjectAlpha(u, v)
                         val index = y * width + x
                         foregroundPixels[index] = if (alpha <= 0.001f) 0 else {
                             val a = (alpha * 255f).toInt().coerceIn(0, 255)
@@ -948,7 +1221,7 @@ class LiveWallpaperService : WallpaperService() {
                     val v = if (height > 1) y.toFloat() / (height - 1) else 0f
                     for (x in 0 until width) {
                         val u = if (width > 1) x.toFloat() / (width - 1) else 0f
-                        val t = smoothStep(0.34f, 0.52f, sampleDepth(u, v))
+                        val t = backgroundBlend(u, v)
                         val index = y * width + x
                         backgroundPixels[index] = if (t <= 0.001f) pixels[index] else {
                             val source = pixels[index]
@@ -1013,7 +1286,13 @@ class LiveWallpaperService : WallpaperService() {
                 val v = if (smallHeight > 1) y.toFloat() / (smallHeight - 1) else 0f
                 for (x in 0 until smallWidth) {
                     val u = if (smallWidth > 1) x.toFloat() / (smallWidth - 1) else 0f
-                    if (sampleDepth(u, v) < 0.40f) {
+                    val mask = sampleMask(u, v)
+                    val known = if (mask >= 0f) {
+                        mask < 0.04f && sampleDepth(u, v) < 0.72f
+                    } else {
+                        sampleDepth(u, v) < 0.40f
+                    }
+                    if (known) {
                         filled[y * smallWidth + x] = true
                         knownCount++
                     }
@@ -1114,22 +1393,33 @@ class LiveWallpaperService : WallpaperService() {
             if (files.isEmpty()) return
             if (currentBitmap == null) {
                 photoIndex = photoIndex.coerceIn(0, files.lastIndex)
-                currentBitmap = decodePhoto(files[photoIndex])
+                val file = files[photoIndex]
+                currentBitmap = decodePhoto(file)
+                currentPhotoKey = "${file.length()}_${file.lastModified()}"
                 lastDepthAttemptMs = 0L
             }
         }
 
-        private fun scheduleDepthBuild() {
-            if (!settings.spatial || depthMap != null || depthBuildPending) return
+        private fun schedule3dBuild() {
+            if (!settings.threeDPanorama || depthBuildPending) return
+            val hasLayers = foregroundBitmap != null && backgroundPlate != null
+            if (hasLayers && builtWithSegmentation) return
             val bitmap = currentBitmap ?: return
             val now = System.currentTimeMillis()
             if (now - lastDepthAttemptMs < 5000L) return
             lastDepthAttemptMs = now
+            if (hasLayers && !builtWithSegmentation) {
+                val model = FeatureModel.file(
+                    this@LiveWallpaperService,
+                    "birefnet_lite_512_fp16.onnx"
+                )
+                if (!model.isFile || model.length() != 100426205L) return
+            }
             depthBuildPending = true
             handler?.post {
                 depthBuildPending = false
                 if (destroyed || currentBitmap !== bitmap || bitmap.isRecycled) return@post
-                buildDepthMap(bitmap)
+                build3dLayers(bitmap)
                 if (active() && settings.mode == "photo") {
                     drawPhotoFrame()
                     scheduleFrames()
@@ -1235,7 +1525,7 @@ class LiveWallpaperService : WallpaperService() {
             return top * (1f - fy) + bottom * fy
         }
 
-        private fun drawSpatial(canvas: Canvas, bitmap: Bitmap) {
+        private fun draw3dPanorama(canvas: Canvas, bitmap: Bitmap) {
             val foreground = foregroundBitmap
             val plate = backgroundPlate
             if (foreground == null || plate == null) {
@@ -1251,14 +1541,16 @@ class LiveWallpaperService : WallpaperService() {
             val drawnHeight = bitmap.height * scale
             val left = (width - drawnWidth) / 2f
             val top = (height - drawnHeight) / 2f
+            val foregroundDepthFactor = 0.75f + depthSeparation * 0.45f
+            val backgroundDepthFactor = 1.15f - depthSeparation * 0.35f
             val foregroundRawX = -cameraX * width * 0.042f * strength *
-                settings.depthStrength * panoramaFactor
+                foregroundDepthFactor * panoramaFactor
             val foregroundRawY = -cameraY * height * 0.036f * strength *
-                settings.depthStrength * panoramaFactor
+                foregroundDepthFactor * panoramaFactor
             val backgroundRawX = -cameraX * width * 0.011f * strength *
-                settings.depthStrength * panoramaFactor
+                backgroundDepthFactor * panoramaFactor
             val backgroundRawY = -cameraY * height * 0.009f * strength *
-                settings.depthStrength * panoramaFactor
+                backgroundDepthFactor * panoramaFactor
             val foregroundShiftX = foregroundRawX * distanceX(foregroundRawX)
             val foregroundShiftY = foregroundRawY * distanceY(foregroundRawY)
             val backgroundShiftX = backgroundRawX * distanceX(backgroundRawX)
@@ -1298,11 +1590,11 @@ class LiveWallpaperService : WallpaperService() {
                 val v = row.toFloat() / meshHeight
                 for (column in 0..meshWidth) {
                     val u = column.toFloat() / meshWidth
-                    val inner = (sampleDepth(u, v) - 0.62f) * settings.depthStrength
+                    val inner = (sampleDepth(u, v) - 0.62f) * 0.45f
                     verts[index++] = left + u * drawnWidth + foregroundShiftX -
-                        cameraX * inner * width * 0.010f * strength * panoramaFactor
+                        cameraX * inner * width * 0.006f * strength * panoramaFactor
                     verts[index++] = top + v * drawnHeight + foregroundShiftY -
-                        cameraY * inner * height * 0.008f * strength * panoramaFactor
+                        cameraY * inner * height * 0.005f * strength * panoramaFactor
                 }
             }
             canvas.drawBitmapMesh(foreground, meshWidth, meshHeight, verts, 0, null, 0, paint)
@@ -1317,9 +1609,9 @@ class LiveWallpaperService : WallpaperService() {
             val coverScale = maxOf(width / bitmap.width, height / bitmap.height)
             val coverWidth = bitmap.width * coverScale
             val coverHeight = bitmap.height * coverScale
-            val marginX = 1.0f * maxShiftX * settings.depthStrength *
+            val marginX = 1.0f * maxShiftX *
                 maxOf(settings.leftDistance, settings.rightDistance)
-            val marginY = 1.0f * maxShiftY * settings.depthStrength *
+            val marginY = 1.0f * maxShiftY *
                 maxOf(settings.upDistance, settings.downDistance)
             val zoomX = (width + marginX * 2f) / coverWidth
             val zoomY = (height + marginY * 2f) / coverHeight
@@ -1337,7 +1629,7 @@ class LiveWallpaperService : WallpaperService() {
                 val v = row.toFloat() / meshHeight
                 for (column in 0..meshWidth) {
                     val u = column.toFloat() / meshWidth
-                    val depth = (sampleDepth(u, v) - 0.42f) * settings.depthStrength * 1.3f
+                    val depth = (sampleDepth(u, v) - 0.42f) * 0.9f
                     val shiftX = -cameraX * depth * maxShiftX
                     val shiftY = -cameraY * depth * maxShiftY
                     verts[index++] = left + u * drawnWidth + shiftX * distanceX(shiftX)
@@ -1364,7 +1656,9 @@ class LiveWallpaperService : WallpaperService() {
                 updateCamera()
                 val current = currentBitmap
                 if (current != null && !current.isRecycled) {
-                    if (depthMap != null) drawSpatial(canvas, current)
+                    if (settings.threeDPanorama && foregroundBitmap != null &&
+                        backgroundPlate != null
+                    ) draw3dPanorama(canvas, current)
                     else if (settings.panorama) drawPanorama(canvas, current)
                     else drawCover(canvas, current)
                     drawn = true
@@ -1374,7 +1668,7 @@ class LiveWallpaperService : WallpaperService() {
             }
             if (drawn) {
                 appliedGeneration = settings.generation
-                scheduleDepthBuild()
+                schedule3dBuild()
             }
         }
 
@@ -1385,6 +1679,11 @@ class LiveWallpaperService : WallpaperService() {
             depthMap = null
             depthWidth = 0
             depthHeight = 0
+            segmentationMask = null
+            maskWidth = 0
+            maskHeight = 0
+            currentPhotoKey = ""
+            depthSeparation = 0.55f
         }
     }
 }

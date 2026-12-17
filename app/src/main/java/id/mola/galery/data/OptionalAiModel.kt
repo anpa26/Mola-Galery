@@ -248,6 +248,7 @@ object FeatureModel : OptionalModelPack(
         "realesr_general_x4v3.tflite" to 3549456L,
         "sface_int8.onnx" to 9896933L,
         "depth_anything_v2_small_q8.onnx" to 27258801L,
+        "birefnet_lite_512_fp16.onnx" to 100426205L,
         "yunet_face.onnx" to 232589L
     )
 )
