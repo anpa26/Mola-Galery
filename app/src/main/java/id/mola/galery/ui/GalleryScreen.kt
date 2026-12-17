@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -161,6 +162,8 @@ import id.mola.galery.data.loadCachedInsights
 import id.mola.galery.data.scanMediaInsights
 import id.mola.galery.data.IndexingWorker
 import id.mola.galery.data.MediaInsightsState
+import id.mola.galery.data.resetPeoplePetsData
+import id.mola.galery.data.PersonGroup
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import android.util.Log
@@ -628,6 +631,10 @@ fun MolaScreen() {
         val todayCalendar = Calendar.getInstance()
         val filtered = sourceItems.filter { item ->
             (showTrash || if (showHidden) item.uriString in hiddenKeys else item.uriString !in hiddenKeys) &&
+                (if (specialFilter?.startsWith("person:") == true) {
+                    val groupId = specialFilter?.removePrefix("person:")?.toIntOrNull()
+                    item.uriString in (insights.personGroups.firstOrNull { it.id == groupId }?.uris ?: emptySet())
+                } else true) &&
                 when (specialFilter) {
                     "memories" -> item.uri in memoryUris
                     "people" -> item.uriString in insights.peopleUris
@@ -1084,6 +1091,7 @@ fun MolaScreen() {
                                         memoryLabel = memorySelection.first,
                                         peopleItems = peopleItems,
                                         petItems = petItems,
+                                        personGroups = insights.personGroups,
                                         tripItems = tripItems,
                                         insightsScanning = insights.scanning,
                                         indexingPercent = if (insights.scanning) {
@@ -1185,6 +1193,8 @@ fun MolaScreen() {
                         specialFilter == "recent_days" -> "Recent Days"
                         specialFilter == "wallpaper" -> "Wallpaper Suggestions"
                         specialFilter == "people" -> "People"
+                        specialFilter?.startsWith("person:") == true ->
+                            "Person " + ((specialFilter?.removePrefix("person:")?.toIntOrNull() ?: 0) + 1)
                         specialFilter == "pets" -> "Pets"
                         specialFilter == "trips" -> "Trips"
                         specialFilter == "map" -> "Map"
@@ -2598,6 +2608,7 @@ fun CollectionsScreen(
     memoryLabel: String,
     peopleItems: List<MediaItem>,
     petItems: List<MediaItem>,
+    personGroups: List<PersonGroup> = emptyList(),
     tripItems: List<MediaItem>,
     insightsScanning: Boolean,
     indexingPercent: Int?,
@@ -2901,6 +2912,25 @@ fun CollectionsScreen(
                                         false,
                                         Modifier.weight(1f)
                                     ) { onSpecialClick("pets") }
+                                }
+                                if (personGroups.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        personGroups.take(24).forEach { group ->
+                                            val cover = peopleItems.firstOrNull { it.uriString == group.coverUri }
+                                                ?: peopleItems.firstOrNull { it.uriString in group.uris }
+                                            PinnedCard(
+                                                "Person ${group.id + 1} \u00b7 ${group.uris.size}",
+                                                false,
+                                                cover?.uri,
+                                                false,
+                                                Modifier.width(110.dp)
+                                            ) { onSpecialClick("person:" + group.id) }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3395,6 +3425,26 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(text = "People & Pets", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                resetPeoplePetsData(context)
+                            }
+                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = "Reset People & Pets Data", color = Color(0xFFFF453A), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Text(text = "Deletes face groups stored on this device and rescans.", color = GrayColor, fontSize = 14.sp)
+                        }
+                    }
+                }
             }
         }
         Box(
