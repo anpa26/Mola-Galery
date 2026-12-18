@@ -243,7 +243,7 @@ class FastFaceIndexWorker(
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "mola-fast-face-index",
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             )
         }

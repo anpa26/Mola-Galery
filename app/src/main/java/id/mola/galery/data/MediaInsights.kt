@@ -365,7 +365,9 @@ data class NamedPerson(
 
 private fun namedPeopleFile(context: Context): File = File(context.filesDir, "named_people.txt")
 
-fun loadNamedPeople(context: Context): List<NamedPerson> {
+private val namedPeopleLock = Any()
+
+fun loadNamedPeople(context: Context): List<NamedPerson> = synchronized(namedPeopleLock) {
     val file = namedPeopleFile(context)
     if (!file.exists()) return emptyList()
     val byName = linkedMapOf<String, NamedPerson>()
@@ -398,8 +400,11 @@ fun loadNamedPeople(context: Context): List<NamedPerson> {
 }
 
 private fun saveNamedPeople(context: Context, people: List<NamedPerson>) {
+    synchronized(namedPeopleLock) {
     runCatching {
-        namedPeopleFile(context).bufferedWriter().use { writer ->
+        val target = namedPeopleFile(context)
+        val temp = File(context.filesDir, "named_people.txt.tmp")
+        temp.bufferedWriter().use { writer ->
             for (person in people) {
                 val encodedName = Base64.encodeToString(
                     person.name.toByteArray(Charsets.UTF_8), Base64.NO_WRAP
@@ -415,6 +420,11 @@ private fun saveNamedPeople(context: Context, people: List<NamedPerson>) {
                 }
             }
         }
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
+        }
+    }
     }
 }
 
@@ -450,6 +460,7 @@ fun setPersonName(context: Context, item: MediaItem, rawName: String): SetPerson
             }
         )
     }
+    return synchronized(namedPeopleLock) {
     val people = loadNamedPeople(context)
         .map { person ->
             if (person.name.equals(name, true)) {
@@ -490,10 +501,11 @@ fun setPersonName(context: Context, item: MediaItem, rawName: String): SetPerson
         .commit()
     FastFaceIndexWorker.schedule(context)
     val savedName = people.first { it.name.equals(name, true) }.name
-    return SetPersonNameResult(
+    SetPersonNameResult(
         true,
         "Saved as $savedName. Fast face indexing started."
     )
+    }
 }
 
 fun personNameForUri(context: Context, uri: String): String? =
