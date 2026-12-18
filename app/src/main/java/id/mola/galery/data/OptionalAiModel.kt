@@ -525,9 +525,9 @@ object IndexingModel : OptionalModelPack(
     )
 )
 
-private const val FLOW_SEA_RAFT_SIZE = 35701215L
-private const val FLOW_MEMFLOW_SIZE = 67236104L
-private const val FLOW_WAFT_SIZE = 257462084L
+private const val FLOW_FASTFLOWNET_SIZE = 5700949L
+private const val FLOW_NEUFLOW_SIZE = 15534964L
+private const val FLOW_RAFT_LARGE_SIZE = 21362467L
 
 private val spanFile = ModelFile(
     "span.onnx", 1725161L,
@@ -545,19 +545,19 @@ private val omniSrFile = ModelFile(
     ModelCdn.EXPORTED_BASE_URL + "omnisr.onnx"
 )
 
-private val seaRaftFile = ModelFile(
-    "sea_raft.onnx", FLOW_SEA_RAFT_SIZE,
-    ModelCdn.EXPORTED_BASE_URL + "sea_raft.onnx"
+private val fastFlowNetFile = ModelFile(
+    "fastflownet.onnx", FLOW_FASTFLOWNET_SIZE,
+    ModelCdn.EXPORTED_BASE_URL + "fastflownet.onnx"
 )
 
-private val memFlowFile = ModelFile(
-    "memflow.onnx", FLOW_MEMFLOW_SIZE,
-    ModelCdn.EXPORTED_BASE_URL + "memflow.onnx"
+private val neuFlowFile = ModelFile(
+    "neuflow.onnx", FLOW_NEUFLOW_SIZE,
+    ModelCdn.EXPORTED_BASE_URL + "neuflow.onnx"
 )
 
-private val waftFile = ModelFile(
-    "waft.onnx", FLOW_WAFT_SIZE,
-    ModelCdn.EXPORTED_BASE_URL + "waft.onnx"
+private val raftLargeFile = ModelFile(
+    "raft_large.onnx", FLOW_RAFT_LARGE_SIZE,
+    ModelCdn.EXPORTED_BASE_URL + "raft_large.onnx"
 )
 
 
@@ -583,9 +583,9 @@ object StabilizerModel : OptionalModelPack(
     notificationId = MolaNotifications.STABILIZER_DOWNLOAD_ID,
     showCompute = false,
     tiers = mapOf(
-        ModelTier.LIGHT to listOf(seaRaftFile),
-        ModelTier.BALANCED to listOf(memFlowFile),
-        ModelTier.SMART to listOf(waftFile)
+        ModelTier.LIGHT to listOf(fastFlowNetFile),
+        ModelTier.BALANCED to listOf(neuFlowFile),
+        ModelTier.SMART to listOf(raftLargeFile)
     )
 )
 
@@ -683,16 +683,8 @@ private val eraserSmartFiles = listOf(
 
 private val eraserBalancedFiles = listOf(
     ModelFile(
-        "zits_inpaint.onnx", 199443001L,
-        ModelCdn.EXPORTED_BASE_URL + "zits_inpaint.onnx"
-    ),
-    ModelFile(
-        "zits_edge_line.onnx", 74227264L,
-        ModelCdn.EXPORTED_BASE_URL + "zits_edge_line.onnx"
-    ),
-    ModelFile(
-        "zits_ssu.onnx", 313945L,
-        ModelCdn.EXPORTED_BASE_URL + "zits_ssu.onnx"
+        "madf.onnx", 170376000L,
+        ModelCdn.EXPORTED_BASE_URL + "madf.onnx"
     )
 )
 

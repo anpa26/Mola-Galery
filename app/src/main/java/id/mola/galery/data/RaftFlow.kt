@@ -10,9 +10,11 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.abs
 
-class RaftFlow(context: Context) {
+class RaftFlow(private val context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private val session: OrtSession
+    private var session: OrtSession
+    private var plainCpu = false
+    private val fileName: String
     private val pixels = IntArray(480 * 360)
     private val buffer1: FloatBuffer = ByteBuffer.allocateDirect(3 * 480 * 360 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -21,10 +23,10 @@ class RaftFlow(context: Context) {
     private val dxs = FloatArray(60 * 45)
     private val dys = FloatArray(60 * 45)
     init {
-        val fileName = when (StabilizerModel.effectiveTier(context)) {
-            ModelTier.LIGHT -> "sea_raft.onnx"
-            ModelTier.BALANCED -> "memflow.onnx"
-            ModelTier.SMART -> "waft.onnx"
+        fileName = when (StabilizerModel.effectiveTier(context)) {
+            ModelTier.LIGHT -> "fastflownet.onnx"
+            ModelTier.BALANCED -> "neuflow.onnx"
+            ModelTier.SMART -> "raft_large.onnx"
             else -> throw IllegalStateException("Stabilizer model not downloaded")
         }
         session = createOrtSession(
@@ -55,14 +57,25 @@ class RaftFlow(context: Context) {
         val width = first.width
         val height = first.height
         val shape = longArrayOf(1, 3, height.toLong(), width.toLong())
-        val tensor1 = OnnxTensor.createTensor(environment, toBuffer(first, buffer1), shape)
-        val tensor2 = OnnxTensor.createTensor(environment, toBuffer(second, buffer2), shape)
+        toBuffer(first, buffer1)
+        toBuffer(second, buffer2)
+        val result = try {
+            runOnce(shape)
+        } catch (error: ai.onnxruntime.OrtException) {
+            if (plainCpu) throw error
+            plainCpu = true
+            runCatching { session.close() }
+            session = createOrtSession(
+                context, StabilizerModel,
+                StabilizerModel.file(context, fileName).absolutePath, threads = 6,
+                forcePlainCpu = true
+            )
+            buffer1.rewind()
+            buffer2.rewind()
+            runOnce(shape)
+        }
         try {
-            val names = session.inputNames.toList()
-            val inputs = mapOf(names[0] to tensor1, names[1] to tensor2)
-            val result = session.run(inputs)
-            try {
-                val flowTensor = result[0] as OnnxTensor
+            val flowTensor = result[0] as OnnxTensor
                 val flow = flowTensor.floatBuffer
                 val plane = width * height
                 val step = 8
@@ -87,9 +100,17 @@ class RaftFlow(context: Context) {
                 val scaleX = originalWidth.toFloat() / width
                 val scaleY = originalHeight.toFloat() / height
                 return median(dxs, count) * scaleX to median(dys, count) * scaleY
-            } finally {
-                result.close()
-            }
+        } finally {
+            result.close()
+        }
+    }
+
+    private fun runOnce(shape: LongArray): OrtSession.Result {
+        val tensor1 = OnnxTensor.createTensor(environment, buffer1, shape)
+        val tensor2 = OnnxTensor.createTensor(environment, buffer2, shape)
+        try {
+            val names = session.inputNames.toList()
+            return session.run(mapOf(names[0] to tensor1, names[1] to tensor2))
         } finally {
             tensor1.close()
             tensor2.close()
