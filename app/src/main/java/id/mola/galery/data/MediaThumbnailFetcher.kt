@@ -9,7 +9,6 @@ import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
 import coil3.request.Options
 import coil3.size.Dimension
-import kotlinx.coroutines.delay
 
 class MediaThumbnailFetcher(
     private val uri: Uri,
@@ -22,16 +21,9 @@ class MediaThumbnailFetcher(
         val sizeBytes = fragment.substringAfter('_', "").toLongOrNull() ?: 0L
         val cleanUri = uri.buildUpon().fragment(null).build()
         val bucket = ThumbnailDiskCache.bucketSize(targetPx)
-        var bitmap = ThumbnailDiskCache.load(
+        val bitmap = ThumbnailDiskCache.load(
             options.context, cleanUri, bucket, modified, sizeBytes
-        )
-        if (bitmap == null) {
-            delay(350)
-            bitmap = ThumbnailDiskCache.load(
-                options.context, cleanUri, bucket, modified, sizeBytes
-            )
-        }
-        if (bitmap == null) return null
+        ) ?: return null
         return ImageFetchResult(
             image = bitmap.asImage(shareable = true),
             isSampled = true,

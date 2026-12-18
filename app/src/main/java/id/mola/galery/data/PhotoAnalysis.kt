@@ -469,7 +469,7 @@ fun rankFeatured(
     val deferred = mutableListOf<MediaItem>()
     for (item in candidates) {
         val embedding = insights.photoEmbeddings[item.uriString]
-        val tooSimilar = embedding != null && picked.any { chosen ->
+        val tooSimilar = picked.size < 60 && embedding != null && picked.any { chosen ->
             val chosenEmbedding = insights.photoEmbeddings[chosen.uriString]
             chosenEmbedding != null && embeddingCosine(embedding, chosenEmbedding) >= 0.93f
         }
@@ -553,7 +553,7 @@ fun rankWallpaper(items: List<MediaItem>, insights: MediaInsights): List<MediaIt
     val deferred = mutableListOf<MediaItem>()
     for (item in candidates) {
         val embedding = insights.photoEmbeddings[item.uriString]
-        val tooSimilar = embedding != null && picked.any { chosen ->
+        val tooSimilar = picked.size < 60 && embedding != null && picked.any { chosen ->
             val chosenEmbedding = insights.photoEmbeddings[chosen.uriString]
             chosenEmbedding != null && embeddingCosine(embedding, chosenEmbedding) >= 0.94f
         }

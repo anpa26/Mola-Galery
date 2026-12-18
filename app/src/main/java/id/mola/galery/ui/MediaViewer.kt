@@ -144,7 +144,7 @@ import id.mola.galery.data.specificMediaStoreUris
 import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedLocation
 import id.mola.galery.data.readMediaLocation
-import id.mola.galery.data.thumbUri
+import id.mola.galery.data.thumbRequest
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
@@ -502,8 +502,7 @@ fun MediaViewer(
                     item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress && kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f, { videoView = it }, { if (videoView == it) videoView = null }) { hdr -> if (item.uri == currentItem.uri) currentVideoHdr = hdr }
                     item.video -> AsyncImage(
                         model = remember(item.uri) {
-                            coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
-                                .crossfade(false).build()
+                            thumbRequest(context, item, 720)
                         },
                         contentDescription = item.name,
                         contentScale = ContentScale.Fit,
@@ -975,8 +974,7 @@ fun MediaViewer(
                         val checked = index == pagerState.currentPage
                         AsyncImage(
                             model = remember(item.uri) {
-                                coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(144)
-                                    .crossfade(false).build()
+                                thumbRequest(context, item, 144)
                             },
                             contentDescription = item.name,
                             contentScale = ContentScale.Crop,
@@ -1481,8 +1479,7 @@ fun ZoomableImage(
         } else {
             AsyncImage(
                 model = remember(item.uri) {
-                    coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
-                        .crossfade(false).build()
+                    thumbRequest(context, item, 720)
                 },
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
@@ -1897,8 +1894,7 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
     if (readyProbe == null) {
         AsyncImage(
             model = remember(item.uri) {
-                coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
-                    .crossfade(false).build()
+                thumbRequest(context, item, 720)
             },
             contentDescription = item.name,
             contentScale = ContentScale.Fit,
@@ -1962,8 +1958,7 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
         androidx.compose.runtime.key(posterRetry) {
         AsyncImage(
             model = remember(item.uri, posterRetry) {
-                coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
-                    .crossfade(false).build()
+                thumbRequest(context, item, 720)
             },
             onError = { if (posterRetry < 3) posterRetry++ },
             contentDescription = null,
@@ -2003,8 +1998,7 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
         if (!rendering) {
             AsyncImage(
                 model = remember(item.uri, posterRetry) {
-                    coil3.request.ImageRequest.Builder(context).data(thumbUri(item)).size(720)
-                        .crossfade(false).build()
+                    thumbRequest(context, item, 720)
                 },
                 onError = { if (posterRetry < 3) posterRetry++ },
                 contentDescription = item.name,

@@ -7,13 +7,16 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
 import android.util.Size
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import id.mola.galery.model.MediaItem
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 object ThumbnailDiskCache {
     private const val MAX_BYTES = 256L * 1024 * 1024
-    private const val JPEG_QUALITY = 88
+    private const val JPEG_QUALITY = 85
     private val writeCount = AtomicInteger(0)
     private val loadCount = AtomicInteger(0)
     private val locks = Array(64) { Any() }
@@ -91,7 +94,7 @@ object ThumbnailDiskCache {
         synchronized(lockFor(file)) {
             decodeCached()?.let { return it }
             val generated = generate(context, uri, size) ?: return null
-            val result = if (size <= 384 && generated.config != Bitmap.Config.RGB_565) {
+            val result = if (size <= 720 && generated.config != Bitmap.Config.RGB_565) {
                 runCatching { generated.copy(Bitmap.Config.RGB_565, false) }.getOrNull()
                     ?.also { generated.recycle() } ?: generated
             } else {
@@ -125,7 +128,7 @@ object ThumbnailDiskCache {
             if (file.exists()) file.delete()
             temp.renameTo(file)
         }.getOrDefault(false)
-        if (ok && writeCount.incrementAndGet() % 128 == 0) prune(context)
+        if (ok && writeCount.incrementAndGet() % 512 == 0) prune(context)
         return ok
     }
 
@@ -208,3 +211,15 @@ fun thumbUri(item: MediaItem): Uri =
 
 fun thumbMemoryKey(item: MediaItem, size: Int): String =
     item.uriString + "_" + size + "_" + item.modifiedSeconds + "_" + item.sizeBytes
+
+fun thumbRequest(context: Context, item: MediaItem, sizePx: Int): ImageRequest {
+    val bucket = ThumbnailDiskCache.bucketSize(sizePx)
+    return ImageRequest.Builder(context)
+        .data(thumbUri(item))
+        .size(bucket)
+        .memoryCacheKey(thumbMemoryKey(item, bucket))
+        .placeholderMemoryCacheKey(thumbMemoryKey(item, if (bucket == 384) 288 else 384))
+        .diskCachePolicy(CachePolicy.DISABLED)
+        .crossfade(false)
+        .build()
+}

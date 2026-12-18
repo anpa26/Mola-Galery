@@ -156,8 +156,7 @@ import id.mola.galery.data.deleteMediaDirectly
 import id.mola.galery.data.loadMedia
 import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.loadMediaFirst
-import id.mola.galery.data.thumbMemoryKey
-import id.mola.galery.data.thumbUri
+import id.mola.galery.data.thumbRequest
 import id.mola.galery.data.ThumbnailWorker
 import id.mola.galery.data.prefetchThumbnails
 import id.mola.galery.data.loadTrash
@@ -215,6 +214,15 @@ import id.mola.galery.ui.glass.backdrop.backdrops.rememberCombinedBackdrop
 import id.mola.galery.util.formatDuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+private data class CollectionsData(
+    val peopleItems: List<MediaItem>,
+    val petItems: List<MediaItem>,
+    val tripItems: List<MediaItem>,
+    val featuredRanked: List<MediaItem>,
+    val wallpaperRanked: List<MediaItem>,
+    val memorySelection: Pair<String, List<MediaItem>>
+)
 
 private val CardColor: Color get() = AppTheme.card
 private val GrayColor: Color get() = AppTheme.secondary
@@ -875,37 +883,55 @@ fun MolaScreen() {
         }
     }
     val collectionsDataNeeded = collectionsOpened || specialFilter != null
-    val peopleItems = remember(baseItems, insights, collectionsDataNeeded) {
-        if (!collectionsDataNeeded) emptyList()
-        else baseItems.filter { it.uriString in insights.peopleUris }
+    var collectionsData by remember {
+        mutableStateOf(
+            CollectionsData(
+                emptyList(), emptyList(), emptyList(), emptyList(), emptyList(),
+                "Memories" to emptyList()
+            )
+        )
     }
-    val petItems = remember(baseItems, insights, collectionsDataNeeded) {
-        if (!collectionsDataNeeded) emptyList()
-        else baseItems.filter { it.uriString in insights.petUris }
-    }
-    val tripGroups = remember(baseItems, insights, collectionsDataNeeded) {
-        if (!collectionsDataNeeded) emptyList() else groupTrips(baseItems, insights)
-    }
-    val tripItems = remember(baseItems, insights, collectionsDataNeeded, tripGroups) {
-        if (!collectionsDataNeeded) emptyList()
-        else if (tripGroups.isNotEmpty()) {
-            val byUri = baseItems.associateBy { it.uriString }
-            tripGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
-        } else baseItems.filter {
-            it.uriString in insights.locations ||
-                (it.lat != 0.0 || it.lng != 0.0) ||
-                it.album.contains("Travel", true) || it.album.contains("Trips", true) ||
-                it.album.contains("Trip", true)
+    LaunchedEffect(baseItems, favorites, insights, collectionsDataNeeded) {
+        if (!collectionsDataNeeded) return@LaunchedEffect
+        val items = baseItems
+        val favoriteSet = favorites
+        val currentInsights = insights
+        collectionsData = withContext(Dispatchers.Default) {
+            val tripGroups = groupTrips(items, currentInsights)
+            val tripItems = if (tripGroups.isNotEmpty()) {
+                val byUri = items.associateBy { it.uriString }
+                tripGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
+            } else items.filter {
+                it.uriString in currentInsights.locations ||
+                    (it.lat != 0.0 || it.lng != 0.0) ||
+                    it.album.contains("Travel", true) || it.album.contains("Trips", true) ||
+                    it.album.contains("Trip", true)
+            }
+            val profileGroup = currentInsights.personGroups.firstOrNull { it.profile }
+            CollectionsData(
+                peopleItems = items.filter { it.uriString in currentInsights.peopleUris },
+                petItems = items.filter { it.uriString in currentInsights.petUris },
+                tripItems = tripItems,
+                featuredRanked = rankFeatured(items, favoriteSet, currentInsights),
+                wallpaperRanked = rankWallpaper(items, currentInsights),
+                memorySelection = selectMemories(
+                    items,
+                    favoriteSet,
+                    currentInsights.locations.keys,
+                    profileGroup?.name,
+                    profileGroup?.uris.orEmpty()
+                )
+            )
         }
     }
-    val featuredRanked = remember(baseItems, favorites, insights, collectionsDataNeeded) {
-        if (!collectionsDataNeeded) emptyList()
-        else rankFeatured(baseItems, favorites, insights)
-    }
-    val wallpaperRanked = remember(baseItems, insights, collectionsDataNeeded) {
-        if (!collectionsDataNeeded) emptyList()
-        else rankWallpaper(baseItems, insights)
-    }
+    val peopleItems = collectionsData.peopleItems
+    val petItems = collectionsData.petItems
+    val tripItems = collectionsData.tripItems
+    val featuredRanked = collectionsData.featuredRanked
+    val wallpaperRanked = collectionsData.wallpaperRanked
+    val memorySelection = collectionsData.memorySelection
+    val memoryItems = memorySelection.second
+    val memoryUris = remember(memoryItems) { memoryItems.map { it.uri }.toSet() }
     val duplicateRanked = remember(nonHiddenItems, hideDamagedFiles, damagedUris, insights, showDuplicates) {
         if (!showDuplicates) emptyList()
         else {
@@ -918,22 +944,6 @@ fun MolaScreen() {
             insights.duplicateGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
         }
     }
-    val memorySelection = remember(baseItems, favorites, insights, collectionsDataNeeded) {
-        if (!collectionsDataNeeded) {
-            "Memories" to emptyList()
-        } else {
-            val profileGroup = insights.personGroups.firstOrNull { it.profile }
-            selectMemories(
-                baseItems,
-                favorites,
-                insights.locations.keys,
-                profileGroup?.name,
-                profileGroup?.uris.orEmpty()
-            )
-        }
-    }
-    val memoryItems = memorySelection.second
-    val memoryUris = remember(memoryItems) { memoryItems.map { it.uri }.toSet() }
     val albumsByName = remember(baseItems) { baseItems.groupBy { it.album } }
     var searchIndex by remember { mutableStateOf<Map<String, SearchIndexEntry>>(emptyMap()) }
     LaunchedEffect(allItems, trashItems, insights.ocrTexts, insights.placeNames, cachedOcrTexts, cachedPlaceNames) {
@@ -1328,7 +1338,7 @@ fun MolaScreen() {
                                             ) {
                                                 AsyncImage(
                                                     model = remember(albumItems.first().uri) {
-                                                        ImageRequest.Builder(albumContext).data(thumbUri(albumItems.first())).size(384).crossfade(false).build()
+                                                        thumbRequest(albumContext, albumItems.first(), 384)
                                                     },
                                                     contentDescription = albumName,
                                                     contentScale = ContentScale.Crop,
@@ -1442,6 +1452,8 @@ fun MolaScreen() {
                                         petItems = petItems,
                                         personGroups = insights.personGroups,
                                         tripItems = tripItems,
+                                        featuredItems = featuredRanked.take(60),
+                                        wallpaperItems = wallpaperRanked.take(60),
                                         insights = insights,
                                         insightsScanning = insights.scanning,
                                         indexingPercent = if (insights.scanning) {
@@ -2206,7 +2218,7 @@ fun MolaScreen() {
                         ) {
                             AsyncImage(
                                 model = remember(menuItem.uri) {
-                                    ImageRequest.Builder(context).data(thumbUri(menuItem)).size(720).crossfade(false).build()
+                                    thumbRequest(context, menuItem, 720)
                                 },
                                 contentDescription = menuItem.name,
                                 contentScale = ContentScale.Crop,
@@ -2797,8 +2809,7 @@ fun SpecialCard(title: String, item: List<MediaItem>, cardSize: Int = 1, onClick
             ) {
                 AsyncImage(
                     model = remember(media.uri, cardSize) {
-                        ImageRequest.Builder(cardContext).data(thumbUri(media))
-                            .size(listOf(330, 450, 660)[cardSize]).crossfade(false).build()
+thumbRequest(cardContext, media, listOf(330, 450, 660)[cardSize])
                     },
                     contentDescription = media.name,
                     contentScale = ContentScale.Crop,
@@ -3061,6 +3072,8 @@ fun CollectionsScreen(
     petItems: List<MediaItem>,
     personGroups: List<PersonGroup> = emptyList(),
     tripItems: List<MediaItem>,
+    featuredItems: List<MediaItem> = emptyList(),
+    wallpaperItems: List<MediaItem> = emptyList(),
     insights: MediaInsights = MediaInsights(),
     insightsScanning: Boolean,
     indexingPercent: Int?,
@@ -3101,15 +3114,10 @@ fun CollectionsScreen(
         "shared" to "Shared Albums", "recent_days" to "Recent Days",
         "trips" to "Trips", "utilities" to "Utilities", "wallpaper" to "Wallpaper Suggestions"
     )
-    val featuredItems = remember(allItems, favorites, insights) {
-        rankFeatured(allItems, favorites, insights).take(60)
-    }
     val recentDayItems = remember(allItems) {
         allItems.filter { it.timestampSeconds >= System.currentTimeMillis() / 1000 - 7L * 24 * 3600 }
     }
-    val wallpaperItems = remember(allItems, insights) {
-        rankWallpaper(allItems, insights).take(60)
-    }
+    val peopleByUri = remember(peopleItems) { peopleItems.associateBy { it.uriString } }
     val pinnedCovers = remember(allItems, favorites, tripItems) {
         mapOf(
             "Favorites" to allItems.filter { it.uri in favorites }.maxByOrNull { it.timestampSeconds },
@@ -3237,7 +3245,8 @@ fun CollectionsScreen(
                                             pinnedName == "Map",
                                             Modifier.weight(1f).alpha(
                                                 if (editPinnedMode && pinnedName !in visiblePinned) 0.35f else 1f
-                                            )
+                                            ),
+                                            coverItem = pinnedCovers[pinnedName]
                                         ) {
                                             if (editPinnedMode) {
                                                 onPinnedChange(pinnedName)
@@ -3279,8 +3288,7 @@ fun CollectionsScreen(
                                         ) {
                                             AsyncImage(
                                                 model = remember(albumItems.first().uri, collectionsCardSize) {
-                                                    ImageRequest.Builder(context).data(thumbUri(albumItems.first()))
-                                                        .size(listOf(330, 450, 660)[collectionsCardSize]).crossfade(false).build()
+thumbRequest(context, albumItems.first(), listOf(330, 450, 660)[collectionsCardSize])
                                                 },
                                                 contentDescription = albumName,
                                                 contentScale = ContentScale.Crop,
@@ -3351,14 +3359,16 @@ fun CollectionsScreen(
                                         false,
                                         peopleItems.firstOrNull()?.uri,
                                         false,
-                                        Modifier.weight(1f)
+                                        Modifier.weight(1f),
+                                        coverItem = peopleItems.firstOrNull()
                                     ) { onSpecialClick("people") }
                                     PinnedCard(
                                         if (petItems.isEmpty()) "Pets" else "Pets \u00b7 ${petItems.size}",
                                         false,
                                         petItems.firstOrNull()?.uri,
                                         false,
-                                        Modifier.weight(1f)
+                                        Modifier.weight(1f),
+                                        coverItem = petItems.firstOrNull()
                                     ) { onSpecialClick("pets") }
                                 }
                                 if (personGroups.isNotEmpty()) {
@@ -3368,8 +3378,8 @@ fun CollectionsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         personGroups.take(24).forEach { group ->
-                                            val cover = peopleItems.firstOrNull { it.uriString == group.coverUri }
-                                                ?: peopleItems.firstOrNull { it.uriString in group.uris }
+                                            val cover = group.coverUri?.let { peopleByUri[it] }
+                                                ?: group.uris.firstNotNullOfOrNull { peopleByUri[it] }
                                             val coverUri = cover?.uri ?: if (group.profile) {
                                                 profileImageFile(context)
                                                     .takeIf { it.exists() }
@@ -3382,7 +3392,8 @@ fun CollectionsScreen(
                                                 false,
                                                 coverUri,
                                                 false,
-                                                Modifier.width(110.dp)
+                                                Modifier.width(110.dp),
+                                                coverItem = cover
                                             ) { onSpecialClick("person:" + group.id) }
                                         }
                                     }
@@ -4283,7 +4294,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
 }
 
 @Composable
-fun PinnedCard(name: String, heart: Boolean, coverUri: Uri?, map: Boolean, modifier: Modifier, onClick: () -> Unit) {
+fun PinnedCard(name: String, heart: Boolean, coverUri: Uri?, map: Boolean, modifier: Modifier, coverItem: MediaItem? = null, onClick: () -> Unit) {
     val context = LocalContext.current
     Box(
         modifier = modifier
@@ -4292,10 +4303,11 @@ fun PinnedCard(name: String, heart: Boolean, coverUri: Uri?, map: Boolean, modif
             .background(CardColor)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
     ) {
-        if (coverUri != null) {
+        if (coverUri != null || coverItem != null) {
             AsyncImage(
-                model = remember(coverUri) {
-                    ImageRequest.Builder(context).data(coverUri).size(384).crossfade(false).build()
+                model = remember(coverUri, coverItem?.uriString, coverItem?.modifiedSeconds, coverItem?.sizeBytes) {
+                    if (coverItem != null) thumbRequest(context, coverItem, 384)
+                    else ImageRequest.Builder(context).data(coverUri).size(384).crossfade(false).build()
                 },
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
@@ -4815,7 +4827,7 @@ fun MediaCell(
     onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .aspectRatio(1f)
             .background(AppTheme.card2)
@@ -4826,14 +4838,12 @@ fun MediaCell(
                 onLongClick = onLongClick
             )
     ) {
-        val badgeScale = (maxWidth.value / 130f).coerceIn(0.62f, 1.15f)
+        val badgeScale = (thumbSize / 384f).coerceIn(0.62f, 1.15f)
         val cellContext = LocalContext.current
         var thumbRetry by remember(item.uriString) { mutableIntStateOf(0) }
         AsyncImage(
             model = remember(item.uriString, thumbSize, item.modifiedSeconds, item.sizeBytes, thumbRetry) {
-                ImageRequest.Builder(cellContext).data(thumbUri(item)).size(thumbSize).crossfade(false)
-                                .memoryCacheKey(thumbMemoryKey(item, thumbSize))
-                                .diskCachePolicy(coil3.request.CachePolicy.DISABLED).build()
+thumbRequest(cellContext, item, thumbSize)
             },
             onError = { if (thumbRetry < 3) thumbRetry++ },
             contentDescription = item.name,

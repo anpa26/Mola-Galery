@@ -53,6 +53,8 @@ object AppUpdateChecker {
     private const val CACHE_NOTES_KEY = "update_cache_notes"
     private const val CACHE_CURRENT_NOTES_VERSION_KEY = "update_cache_current_notes_version"
     private const val CACHE_CURRENT_NOTES_KEY = "update_cache_current_notes"
+    private const val CACHE_CHECKED_AT_KEY = "update_cache_checked_at"
+    private const val CACHE_MAX_AGE_MS = 10L * 60L * 1000L
 
     private val _available = MutableStateFlow<UpdateInfo?>(null)
     val available = _available.asStateFlow()
@@ -99,7 +101,9 @@ object AppUpdateChecker {
                 val cached = loadCachedUpdate(preferences, currentVersion)
                 if (cached != null) {
                     _available.value = cached
-                } else if (_available.value?.let { !isNewer(it.version, currentVersion) } == true) {
+                } else if (_download.value is DownloadState.Idle ||
+                    _download.value is DownloadState.Failed
+                ) {
                     _available.value = null
                 }
                 val cachedCurrentNotes = preferences
@@ -108,6 +112,18 @@ object AppUpdateChecker {
                         preferences.getString(CACHE_CURRENT_NOTES_VERSION_KEY, null) == currentVersion
                     }
                 val response = requestReleases(preferences.getString(CACHE_ETAG_KEY, null))
+                if (response == null && cached == null &&
+                    (_download.value is DownloadState.Idle ||
+                        _download.value is DownloadState.Failed)
+                ) {
+                    clearCachedUpdate(preferences)
+                    _available.value = null
+                }
+                if (response?.first == 304) {
+                    preferences.edit()
+                        .putLong(CACHE_CHECKED_AT_KEY, System.currentTimeMillis())
+                        .apply()
+                }
                 if (response == null || response.first == 304) {
                     if (showWhatsNew && cachedCurrentNotes != null) {
                         _whatsNew.value = WhatsNewInfo(currentVersion, cachedCurrentNotes)
@@ -168,6 +184,9 @@ object AppUpdateChecker {
         preferences: android.content.SharedPreferences,
         currentVersion: String
     ): UpdateInfo? {
+        val checkedAt = preferences.getLong(CACHE_CHECKED_AT_KEY, 0L)
+        val ageMs = System.currentTimeMillis() - checkedAt
+        if (checkedAt <= 0L || ageMs > CACHE_MAX_AGE_MS) return null
         val version = preferences.getString(CACHE_VERSION_KEY, null) ?: return null
         if (!isNewer(version, currentVersion)) return null
         return UpdateInfo(
@@ -188,6 +207,7 @@ object AppUpdateChecker {
         currentNotes: String?
     ) {
         preferences.edit().apply {
+            putLong(CACHE_CHECKED_AT_KEY, System.currentTimeMillis())
             if (etag.isNullOrBlank()) remove(CACHE_ETAG_KEY) else putString(CACHE_ETAG_KEY, etag)
             if (newest == null) {
                 remove(CACHE_VERSION_KEY)
@@ -211,6 +231,19 @@ object AppUpdateChecker {
             if (currentNotes == null) remove(CACHE_CURRENT_NOTES_KEY)
             else putString(CACHE_CURRENT_NOTES_KEY, currentNotes)
         }.apply()
+    }
+
+    private fun clearCachedUpdate(preferences: android.content.SharedPreferences) {
+        preferences.edit()
+            .remove(CACHE_ETAG_KEY)
+            .remove(CACHE_VERSION_KEY)
+            .remove(CACHE_URL_KEY)
+            .remove(CACHE_APK_URL_KEY)
+            .remove(CACHE_APK_SHA_KEY)
+            .remove(CACHE_APK_SIZE_KEY)
+            .remove(CACHE_NOTES_KEY)
+            .remove(CACHE_CHECKED_AT_KEY)
+            .apply()
     }
 
     fun dismissWhatsNew(context: Context) {

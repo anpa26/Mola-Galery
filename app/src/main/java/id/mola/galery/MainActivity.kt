@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
         SingletonImageLoader.setUnsafe(
             ImageLoader.Builder(this)
                 .memoryCache {
-                    MemoryCache.Builder().maxSizePercent(this@MainActivity, 0.15).build()
+                    MemoryCache.Builder().maxSizePercent(this@MainActivity, 0.20).build()
                 }
                 .diskCache {
                     DiskCache.Builder()
