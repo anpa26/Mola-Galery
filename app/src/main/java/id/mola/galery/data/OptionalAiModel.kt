@@ -468,7 +468,7 @@ abstract class OptionalModelPack(
 private fun indexingFiles(dir: String, base: String, files: List<Pair<String, Long>>) =
     files.map { (name, size) -> ModelFile("$dir/$name", size, base + name) }
 
-private val indexingLightFiles = listOf(
+private val indexingMobileClipFiles = listOf(
     ModelFile(
         "light/visual_wfp16.onnx", 2891772L,
         ModelCdn.EXPORTED_BASE_URL + "mobileclip2-s4-visual-wfp16.onnx"
@@ -479,7 +479,7 @@ private val indexingLightFiles = listOf(
     )
 )
 
-private val indexingBalancedFiles = listOf(
+private val indexingSigLipFiles = listOf(
     ModelFile(
         "balanced/vision_model_q4f16.onnx", 54630849L,
         "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/" +
@@ -487,7 +487,7 @@ private val indexingBalancedFiles = listOf(
     )
 )
 
-private val indexingSmartFiles = indexingFiles(
+private val indexingFlorenceFiles = indexingFiles(
     "smart",
     "https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/main/onnx/",
     listOf(
@@ -502,7 +502,7 @@ private val indexingSmartFiles = indexingFiles(
     "https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/main/tokenizer.json"
 )
 
-private val indexingUltraFiles = indexingFiles(
+private val indexingSmolFiles = indexingFiles(
     "ultra",
     "https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct/resolve/main/onnx/",
     listOf(
@@ -524,10 +524,10 @@ object IndexingModel : OptionalModelPack(
     notificationId = MolaNotifications.INDEXING_DOWNLOAD_ID,
     showCompute = false,
     tiers = mapOf(
-        ModelTier.LIGHT to indexingLightFiles,
-        ModelTier.BALANCED to indexingBalancedFiles,
-        ModelTier.SMART to indexingSmartFiles,
-        ModelTier.ULTRA to indexingUltraFiles
+        ModelTier.LIGHT to indexingSigLipFiles,
+        ModelTier.BALANCED to indexingFlorenceFiles,
+        ModelTier.SMART to indexingSmolFiles,
+        ModelTier.ULTRA to indexingMobileClipFiles
     )
 )
 
@@ -633,6 +633,19 @@ fun ensureIndexingSplitMigration(context: Context) {
                 }
             }
             editor.putBoolean("stabilizer_split_migrated", true)
+        }
+        if (!prefs.getBoolean("indexing_tier_size_order_migrated", false)) {
+            when (prefs.getString("model_tier_indexing", null)) {
+                ModelTier.LIGHT.key ->
+                    editor.putString("model_tier_indexing", ModelTier.ULTRA.key)
+                ModelTier.BALANCED.key ->
+                    editor.putString("model_tier_indexing", ModelTier.LIGHT.key)
+                ModelTier.SMART.key ->
+                    editor.putString("model_tier_indexing", ModelTier.BALANCED.key)
+                ModelTier.ULTRA.key ->
+                    editor.putString("model_tier_indexing", ModelTier.SMART.key)
+            }
+            editor.putBoolean("indexing_tier_size_order_migrated", true)
         }
         if (!prefs.getBoolean("indexing_v13_cleaned", false)) {
             val keep = IndexingModel.tiers.values.flatten().map { it.path }.toSet()

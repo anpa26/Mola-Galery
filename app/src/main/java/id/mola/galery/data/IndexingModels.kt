@@ -344,41 +344,42 @@ private interface IndexingBackend {
 
 private class ClipBackend(
     private val context: Context,
-    private val tier: ModelTier
+    tier: ModelTier
 ) : IndexingBackend {
+    private val mobileClip = tier == ModelTier.ULTRA
     private val dir = IndexingModel.file(
-        context, if (tier == ModelTier.LIGHT) "light" else "balanced"
+        context, if (mobileClip) "light" else "balanced"
     )
     private val session = SafeSession(
         context,
         File(
             dir,
-            if (tier == ModelTier.LIGHT) "visual_wfp16.onnx" else "vision_model_q4f16.onnx"
+            if (mobileClip) "visual_wfp16.onnx" else "vision_model_q4f16.onnx"
         ).absolutePath
     )
     private val prompts = loadPrompts(
         context,
-        if (tier == ModelTier.LIGHT) "indexing_prompts_light.bin"
+        if (mobileClip) "indexing_prompts_light.bin"
         else "indexing_prompts_balanced.bin"
     )
-    private val size = if (tier == ModelTier.LIGHT) 256 else 224
-    private val mean = if (tier == ModelTier.LIGHT) {
+    private val size = if (mobileClip) 256 else 224
+    private val mean = if (mobileClip) {
         floatArrayOf(0.48145466f, 0.4578275f, 0.40821073f)
     } else {
         floatArrayOf(0.5f, 0.5f, 0.5f)
     }
-    private val std = if (tier == ModelTier.LIGHT) {
+    private val std = if (mobileClip) {
         floatArrayOf(0.26862954f, 0.26130258f, 0.27577711f)
     } else {
         floatArrayOf(0.5f, 0.5f, 0.5f)
     }
-    private val scoreScale = if (tier == ModelTier.LIGHT) 1f else 2.2f
-    private val floor = if (tier == ModelTier.LIGHT) 0.15f else 0.11f
+    private val scoreScale = if (mobileClip) 1f else 2.2f
+    private val floor = if (mobileClip) 0.15f else 0.11f
 
     override fun embedImage(source: Bitmap): FloatArray? {
         val pixels = bitmapPixels(
             source, size, size, mean, std,
-            centerCropSquare = tier == ModelTier.LIGHT
+            centerCropSquare = mobileClip
         )
         val result = session.run {
             mapOf(
@@ -388,7 +389,7 @@ private class ClipBackend(
             )
         }
         try {
-            val output = result[if (tier == ModelTier.LIGHT) 0 else 1] as OnnxTensor
+            val output = result[if (mobileClip) 0 else 1] as OnnxTensor
             return normalize(tensorFloats(output))
         } finally {
             result.close()
@@ -1033,9 +1034,9 @@ class IndexingEngine(context: Context) {
     private val tier: ModelTier = IndexingModel.effectiveTier(context)
         ?: throw IllegalStateException("Indexing model not downloaded")
     private val backend: IndexingBackend = when (tier) {
-        ModelTier.LIGHT, ModelTier.BALANCED -> ClipBackend(context, tier)
-        ModelTier.SMART -> FlorenceBackend(context)
-        ModelTier.ULTRA -> SmolBackend(context)
+        ModelTier.LIGHT, ModelTier.ULTRA -> ClipBackend(context, tier)
+        ModelTier.BALANCED -> FlorenceBackend(context)
+        ModelTier.SMART -> SmolBackend(context)
     }
 
     fun analyze(source: Bitmap): Pair<IndexingVerdict, FloatArray>? =
