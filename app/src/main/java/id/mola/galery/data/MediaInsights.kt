@@ -2691,24 +2691,25 @@ suspend fun fastFaceIndex(
     if (!IndexingModel.isDownloaded(context)) {
         return@withLock loadCachedInsights(context)
     }
+    ensureProfileFaceEmbedding(context)
     val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
     val people = prefs.getStringSet("people", emptySet()).orEmpty().toMutableSet()
+    val pets = prefs.getStringSet("pets", emptySet()).orEmpty().toMutableSet()
     val faceScanned = prefs.getStringSet("face_scanned", emptySet()).orEmpty().toMutableSet()
+    val ocrScanned = prefs.getStringSet("ocr_scanned", emptySet()).orEmpty().toMutableSet()
+    val searchIndex = loadSearchIndex(context)
+    val ocrTexts = searchIndex.first.toMutableMap()
+    val placeNames = searchIndex.second
     val embeddings = loadFaceEmbeddings(context)
         .mapValues { it.value.toMutableList() }.toMutableMap()
-    val seedUris = loadNamedPeople(context)
-        .flatMap { person -> person.seeds.map { it.uri } }.toSet()
-    val pending = items.filter { item ->
-        !item.video && item.uriString !in embeddings &&
-            (item.uriString in seedUris ||
-                ("fastface-v1:" + scanKey(item)) !in faceScanned)
-    }
+    val pending = items.filter { !it.video }
     val base = loadCachedInsights(context)
     fun publish(scanning: Boolean, progress: Float) {
         val groups = personGroupsFor(context, embeddings)
         val value = base.copy(
             peopleUris = (people.toSet() + groups.flatMap { it.uris }) -
                 excludedPeopleUris(context),
+            petUris = pets.toSet() - excludedPetUris(context),
             scanning = scanning,
             progress = progress,
             personGroups = groups
@@ -2728,13 +2729,22 @@ suspend fun fastFaceIndex(
             FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
                 .setMinFaceSize(0.04f)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
                 .build()
         )
+        val labeler = ImageLabeling.getClient(
+            ImageLabelerOptions.Builder().setConfidenceThreshold(0.35f).build()
+        )
         val embedder = runCatching { PhotoEmbedder(context) }.getOrNull()
+        val textRecognizer = runCatching {
+            TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        }.getOrNull()
 
         fun close() {
             faceDetector.close()
+            labeler.close()
             embedder?.close()
+            textRecognizer?.close()
         }
     }
     val workerCount = min(
@@ -2744,31 +2754,19 @@ suspend fun fastFaceIndex(
     fun save() {
         prefs.edit()
             .putStringSet("people", people)
+            .putStringSet("pets", pets)
             .putStringSet("face_scanned", faceScanned)
+            .putStringSet("ocr_scanned", ocrScanned)
             .commit()
         saveFaceEmbeddings(context, embeddings)
+        saveSearchIndex(context, ocrTexts, placeNames)
     }
-    suspend fun computeFace(worker: FastFaceWorker, item: MediaItem): List<FloatArray> {
-        val bitmap = decodeSmallBitmap(context, item) ?: return emptyList()
-        try {
-            val embedder = worker.embedder ?: return emptyList()
-            if (embedder.isFiction(bitmap)) return emptyList()
-            val faces = runCatching {
-                worker.faceDetector.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
-            }.getOrDefault(emptyList())
-                .mapNotNull { face -> face.boundingBox?.let { DetectedFace(RectF(it), 0.82f) } }
-                .filter {
-                    plausibleFace(it, bitmap, false) &&
-                        it.box.width() >= 36f && it.box.height() >= 36f
-                }
-                .take(8)
-            return faces.mapNotNull { face ->
-                runCatching { embedder.faceEmbedding(bitmap, face) }.getOrNull()
-            }
-        } finally {
-            bitmap.recycle()
-        }
-    }
+    suspend fun computeVision(worker: FastFaceWorker, item: MediaItem): VisionResult =
+        detectVision(
+            context, item, worker.faceDetector, worker.labeler,
+            worker.embedder, wantAnalysis = false,
+            textRecognizer = worker.textRecognizer, wantOcr = true
+        )
     var done = 0
     var lastPercent = -1
     try {
@@ -2777,16 +2775,29 @@ suspend fun fastFaceIndex(
             val results = kotlinx.coroutines.coroutineScope {
                 batch.mapIndexed { slot, item ->
                     async(kotlinx.coroutines.Dispatchers.Default) {
-                        computeFace(workers[slot], item)
+                        computeVision(workers[slot], item)
                     }
                 }.awaitAll()
             }
-            for ((item, faceEmbeddings) in batch.zip(results)) {
-                if (faceEmbeddings.isNotEmpty()) {
-                    embeddings[item.uriString] = faceEmbeddings.toMutableList()
-                    people.add(item.uriString)
+            for ((item, vision) in batch.zip(results)) {
+                if (!vision.decodeFailed) {
+                    if (vision.hasFace) people.add(item.uriString)
+                    else people.remove(item.uriString)
+                    if (vision.isPet) pets.add(item.uriString)
+                    else pets.remove(item.uriString)
+                    if (vision.embeddings.isNotEmpty()) {
+                        embeddings[item.uriString] = vision.embeddings.toMutableList()
+                    } else {
+                        embeddings.remove(item.uriString)
+                    }
+                    vision.ocrText?.let { text ->
+                        if (text.isBlank()) ocrTexts.remove(item.uriString)
+                        else ocrTexts[item.uriString] = text
+                        ocrScanned.add("ocr10:" + scanKey(item))
+                    }
                 }
-                faceScanned.add("fastface-v1:" + scanKey(item))
+                faceScanned.remove("fastface-v1:" + scanKey(item))
+                faceScanned.add("v17:" + scanKey(item))
                 done++
                 val percent = done * 100 / pending.size
                 if (percent != lastPercent) {
