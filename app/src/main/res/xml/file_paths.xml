@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="mola_code_cache" path="mola_code_cache/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

@@ -1,0 +1,289 @@
+package id.mola.galery.data
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+object AppUpdateChecker {
+    data class UpdateInfo(
+        val version: String,
+        val releaseUrl: String,
+        val apkUrl: String?,
+        val apkSha256: String?,
+        val apkSize: Long?,
+        val notes: String?
+    )
+
+    sealed interface DownloadState {
+        data object Idle : DownloadState
+        data class Downloading(val fraction: Float) : DownloadState
+        data class Ready(val file: File) : DownloadState
+        data class Failed(val message: String) : DownloadState
+    }
+
+    private const val RELEASES_URL =
+        "https://api.github.com/repos/anpa26/Mola-Galery/releases?per_page=30"
+    private const val CACHE_SUBDIR = "updates"
+
+    private val _available = MutableStateFlow<UpdateInfo?>(null)
+    val available = _available.asStateFlow()
+
+    private val _download = MutableStateFlow<DownloadState>(DownloadState.Idle)
+    val download = _download.asStateFlow()
+
+    @Volatile
+    private var checked = false
+
+    @Volatile
+    private var downloadCancelled = false
+
+    @Volatile
+    private var activeConnection: HttpURLConnection? = null
+
+    suspend fun check(context: Context) = withContext(Dispatchers.IO) {
+        if (checked) return@withContext
+        checked = true
+        runCatching {
+            File(context.cacheDir, CACHE_SUBDIR).listFiles()?.forEach { it.delete() }
+            val currentVersion = runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.3"
+            val body = requestText(RELEASES_URL) ?: return@runCatching
+            val releases = JSONArray(body)
+            var newest: UpdateInfo? = null
+            for (index in 0 until releases.length()) {
+                val release = releases.optJSONObject(index) ?: continue
+                if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
+                val tag = release.optString("tag_name").trim()
+                val version = tag.removePrefix("v").removePrefix("V")
+                if (!isVersionTag(version)) continue
+                if (!isNewer(version, currentVersion)) continue
+                val existing = newest
+                if (existing != null && !isNewer(version, existing.version)) continue
+                val asset = selectUpdateApk(release)
+                newest = UpdateInfo(
+                    version = version,
+                    releaseUrl = release.optString("html_url"),
+                    apkUrl = asset?.optString("browser_download_url")?.takeIf { it.isNotBlank() },
+                    apkSha256 = asset?.optString("digest")
+                        ?.removePrefix("sha256:")
+                        ?.takeIf { it.length == 64 },
+                    apkSize = asset?.optLong("size")?.takeIf { it > 0L },
+                    notes = release.optString("body").trim().takeIf { it.isNotBlank() }
+                )
+            }
+            _available.value = newest
+        }
+    }
+
+    suspend fun downloadApk(context: Context): Unit = withContext(Dispatchers.IO) {
+        val info = _available.value ?: return@withContext
+        val url = info.apkUrl ?: return@withContext
+        if (_download.value is DownloadState.Downloading) return@withContext
+        downloadCancelled = false
+        _download.value = DownloadState.Downloading(0f)
+        runCatching {
+            val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }
+            val target = File(dir, "Mola-Galery-" + info.version + ".apk")
+            val digest = MessageDigest.getInstance("SHA-256")
+            var readTotal = 0L
+            val connection = openConnection(url)
+            activeConnection = connection
+            try {
+                val code = connection.responseCode
+                check(code in 200..299) { "Download failed: HTTP " + code }
+                val total = connection.contentLengthLong.takeIf { it > 0L } ?: info.apkSize
+                connection.inputStream.use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            if (downloadCancelled) {
+                                target.delete()
+                                _download.value = DownloadState.Idle
+                                return@withContext
+                            }
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            readTotal += read
+                            total?.let {
+                                _download.value = DownloadState.Downloading(
+                                    (readTotal.toFloat() / it.toFloat()).coerceIn(0f, 1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                activeConnection = null
+                connection.disconnect()
+            }
+            if (downloadCancelled) {
+                target.delete()
+                _download.value = DownloadState.Idle
+                return@withContext
+            }
+            val actual = digest.digest().joinToString("") {
+                "%02x".format(java.util.Locale.ROOT, it)
+            }
+            val failure = when {
+                info.apkSize != null && readTotal != info.apkSize ->
+                    "Downloaded APK size does not match the release"
+                info.apkSha256 != null && !info.apkSha256.equals(actual, ignoreCase = true) ->
+                    "Downloaded APK failed its SHA-256 check"
+                else -> null
+            }
+            if (failure != null) {
+                target.delete()
+                error(failure)
+            }
+            val archive = runCatching {
+                context.packageManager.getPackageArchiveInfo(target.absolutePath, 0)
+            }.getOrNull()
+            if (archive?.packageName != context.packageName) {
+                target.delete()
+                error("Downloaded APK is not " + context.packageName)
+            }
+            _download.value = DownloadState.Ready(target)
+        }.onFailure { error ->
+            _download.value = if (downloadCancelled) {
+                DownloadState.Idle
+            } else {
+                DownloadState.Failed(error.message ?: "Download failed")
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        downloadCancelled = true
+        activeConnection?.disconnect()
+    }
+
+    fun resetDownload() {
+        if (_download.value !is DownloadState.Downloading) {
+            _download.value = DownloadState.Idle
+        }
+    }
+
+    fun installApk(context: Context, file: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            val opened = runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                        .setData(Uri.parse("package:" + context.packageName))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.isSuccess
+            if (opened) return
+        }
+        val archive = runCatching {
+            context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+        }.getOrNull()
+        if (archive?.packageName != context.packageName) {
+            file.delete()
+            _download.value = DownloadState.Failed("Downloaded APK is not " + context.packageName)
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                context.packageName + ".fileprovider",
+                file
+            )
+            context.startActivity(
+                Intent(Intent.ACTION_INSTALL_PACKAGE)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                    .putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                    .addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                    )
+            )
+        }.onFailure { error ->
+            _download.value = DownloadState.Failed(error.message ?: "Could not open installer")
+        }
+    }
+
+    private fun requestText(url: String): String? {
+        val connection = openConnection(url)
+        return try {
+            if (connection.responseCode !in 200..299) {
+                null
+            } else {
+                connection.inputStream.bufferedReader().use { it.readText() }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun openConnection(url: String): HttpURLConnection {
+        return (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 30000
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "Mola-Galery")
+        }
+    }
+
+    private fun selectUpdateApk(release: JSONObject): JSONObject? {
+        val assets = release.optJSONArray("assets") ?: return null
+        var fallback: JSONObject? = null
+        for (index in 0 until assets.length()) {
+            val asset = assets.optJSONObject(index) ?: continue
+            val name = asset.optString("name")
+            if (!name.endsWith(".apk", ignoreCase = true)) continue
+            if (asset.optString("state") != "uploaded") continue
+            if (name.equals("Mola-Galery.apk", ignoreCase = true)) return asset
+            if (fallback == null) fallback = asset
+        }
+        return fallback
+    }
+
+    private fun isVersionTag(version: String): Boolean {
+        val base = version.substringBefore('-').substringBefore('+')
+        val parts = base.split('.')
+        return parts.size in 2..4 && parts.all { part ->
+            part.isNotEmpty() && part.all { it.isDigit() }
+        }
+    }
+
+    private data class ParsedVersion(val parts: List<Int>, val isPreRelease: Boolean)
+
+    private fun parseVersion(raw: String): ParsedVersion {
+        val clean = raw.removePrefix("v").removePrefix("V")
+        val dash = clean.indexOf('-')
+        val base = (if (dash >= 0) clean.substring(0, dash) else clean).substringBefore('+')
+        return ParsedVersion(base.split('.').map { it.toIntOrNull() ?: 0 }, dash >= 0)
+    }
+
+    private fun isNewer(latest: String, current: String): Boolean {
+        val next = parseVersion(latest)
+        val installed = parseVersion(current)
+        for (index in 0 until maxOf(next.parts.size, installed.parts.size)) {
+            val a = next.parts.getOrElse(index) { 0 }
+            val b = installed.parts.getOrElse(index) { 0 }
+            if (a != b) return a > b
+        }
+        return installed.isPreRelease && !next.isPreRelease
+    }
+}

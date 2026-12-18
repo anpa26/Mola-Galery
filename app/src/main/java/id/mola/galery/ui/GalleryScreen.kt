@@ -180,6 +180,7 @@ import id.mola.galery.data.SearchIndexEntry
 import id.mola.galery.data.buildSearchIndexEntry
 import id.mola.galery.data.parseSearchQuery
 import id.mola.galery.data.searchScore
+import id.mola.galery.data.AppUpdateChecker
 import id.mola.galery.data.IndexingWorker
 import id.mola.galery.data.MediaInsightsState
 import id.mola.galery.data.resetPeoplePetsData
@@ -280,6 +281,12 @@ fun MolaScreen() {
             ContextCompat.checkSelfPermission(
                 context, Manifest.permission.ACCESS_MEDIA_LOCATION
             ) == PackageManager.PERMISSION_GRANTED
+    }
+    val updateInfo by AppUpdateChecker.available.collectAsState()
+    val updateDownloadState by AppUpdateChecker.download.collectAsState()
+    var updateDismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) AppUpdateChecker.check(context)
     }
     var allItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
@@ -2437,6 +2444,26 @@ fun MolaScreen() {
                     onCancel = { codePrompt = null }
                 )
             }
+            UpdateAvailablePopup(
+                info = updateInfo?.takeIf {
+                    hasPermission && !updateDismissed && !viewerOpen &&
+                        pendingConfirm == null && !showAbout && codePrompt == null
+                },
+                downloadState = updateDownloadState,
+                onLater = { updateDismissed = true },
+                onDownload = {
+                    refreshScope.launch { AppUpdateChecker.downloadApk(context) }
+                },
+                onCancelDownload = { AppUpdateChecker.cancelDownload() },
+                onInstall = { file -> AppUpdateChecker.installApk(context, file) },
+                onOpenRelease = {
+                    updateInfo?.releaseUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    }
+                }
+            )
             PermissionSheet(
                 visible = !hasPermission,
                 denied = permissionDenied,

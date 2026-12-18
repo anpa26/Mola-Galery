@@ -53,7 +53,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import id.mola.galery.data.AppUpdateChecker
 import id.mola.galery.ui.glass.liquidGlass
+import java.io.File
 
 data class GlassConfirm(
     val title: String,
@@ -635,6 +637,228 @@ private fun PrivacyPoint(
                 color = AppTheme.secondary,
                 fontSize = 14.sp
             )
+        }
+    }
+}
+
+@Composable
+fun UpdateAvailablePopup(
+    info: AppUpdateChecker.UpdateInfo?,
+    downloadState: AppUpdateChecker.DownloadState,
+    onLater: () -> Unit,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onInstall: (File) -> Unit,
+    onOpenRelease: () -> Unit
+) {
+    val downloading = downloadState is AppUpdateChecker.DownloadState.Downloading
+    if (info != null) {
+        BackHandler {
+            if (downloading) onCancelDownload() else onLater()
+        }
+    }
+    var lastInfo by remember { mutableStateOf<AppUpdateChecker.UpdateInfo?>(null) }
+    if (info != null) lastInfo = info
+    AnimatedVisibility(
+        visible = info != null,
+        enter = fadeIn(tween(160)),
+        exit = fadeOut(tween(140))
+    ) {
+        val current = lastInfo ?: return@AnimatedVisibility
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (!downloading) onLater()
+                }
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = info != null,
+                enter = scaleIn(
+                    animationSpec = tween(200),
+                    initialScale = 0.94f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeIn(tween(160)),
+                exit = scaleOut(
+                    animationSpec = tween(150),
+                    targetScale = 0.96f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeOut(tween(130))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 380.dp)
+                        .fillMaxWidth()
+                        .liquidGlass(
+                            RoundedCornerShape(28.dp),
+                            useLens = false,
+                            tintAlpha = 0.68f,
+                            blurDp = 28f,
+                            brightness = -0.14f
+                        )
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .padding(horizontal = 22.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Update Available",
+                        color = AppTheme.text,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Mola Galery " + current.version + " is available.",
+                        color = AppTheme.secondary,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    val notes = current.notes
+                        ?.lineSequence()
+                        ?.map { line ->
+                            line.trim()
+                                .removePrefix("#")
+                                .removePrefix("##")
+                                .removePrefix("###")
+                                .trim()
+                                .replace("**", "")
+                                .replace("`", "")
+                        }
+                        ?.filter { it.isNotBlank() }
+                        ?.joinToString("\n")
+                        ?.trim()
+                    if (!notes.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AppTheme.overlay.copy(alpha = 0.08f))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = notes,
+                                color = AppTheme.text,
+                                fontSize = 13.sp,
+                                modifier = Modifier.verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
+                    when (val state = downloadState) {
+                        is AppUpdateChecker.DownloadState.Downloading -> {
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(AppTheme.overlay.copy(alpha = 0.16f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(state.fraction.coerceIn(0f, 1f))
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color(0xFF409CFF))
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Downloading " +
+                                    (state.fraction.coerceIn(0f, 1f) * 100f).toInt() + "%",
+                                color = AppTheme.secondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            GlassPopupButton(
+                                label = "Cancel",
+                                tintColor = null,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { onCancelDownload() }
+                        }
+                        is AppUpdateChecker.DownloadState.Ready -> {
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                GlassPopupButton(
+                                    label = "Later",
+                                    tintColor = null,
+                                    modifier = Modifier.weight(1f)
+                                ) { onLater() }
+                                GlassPopupButton(
+                                    label = "Install Now",
+                                    tintColor = Color(0xFF0055D4),
+                                    modifier = Modifier.weight(1f)
+                                ) { onInstall(state.file) }
+                            }
+                        }
+                        is AppUpdateChecker.DownloadState.Failed -> {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = state.message,
+                                color = Color(0xFFFF9F0A),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                GlassPopupButton(
+                                    label = "Later",
+                                    tintColor = null,
+                                    modifier = Modifier.weight(1f)
+                                ) { onLater() }
+                                GlassPopupButton(
+                                    label = if (current.apkUrl == null) "Open Release" else "Try Again",
+                                    tintColor = Color(0xFF0055D4),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (current.apkUrl == null) onOpenRelease() else onDownload()
+                                }
+                            }
+                        }
+                        AppUpdateChecker.DownloadState.Idle -> {
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                GlassPopupButton(
+                                    label = "Later",
+                                    tintColor = null,
+                                    modifier = Modifier.weight(1f)
+                                ) { onLater() }
+                                GlassPopupButton(
+                                    label = if (current.apkUrl == null) "Open Release" else "Download",
+                                    tintColor = Color(0xFF0055D4),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (current.apkUrl == null) onOpenRelease() else onDownload()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
