@@ -10,6 +10,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +44,15 @@ object AppUpdateChecker {
         "https://api.github.com/repos/anpa26/Mola-Galery/releases?per_page=30"
     private const val CACHE_SUBDIR = "updates"
     private const val LAST_SEEN_VERSION_KEY = "last_seen_version"
+    private const val CACHE_ETAG_KEY = "update_cache_etag"
+    private const val CACHE_VERSION_KEY = "update_cache_version"
+    private const val CACHE_URL_KEY = "update_cache_url"
+    private const val CACHE_APK_URL_KEY = "update_cache_apk_url"
+    private const val CACHE_APK_SHA_KEY = "update_cache_apk_sha"
+    private const val CACHE_APK_SIZE_KEY = "update_cache_apk_size"
+    private const val CACHE_NOTES_KEY = "update_cache_notes"
+    private const val CACHE_CURRENT_NOTES_VERSION_KEY = "update_cache_current_notes_version"
+    private const val CACHE_CURRENT_NOTES_KEY = "update_cache_current_notes"
 
     private val _available = MutableStateFlow<UpdateInfo?>(null)
     val available = _available.asStateFlow()
@@ -53,8 +63,7 @@ object AppUpdateChecker {
     private val _whatsNew = MutableStateFlow<WhatsNewInfo?>(null)
     val whatsNew = _whatsNew.asStateFlow()
 
-    @Volatile
-    private var checked = false
+    private val checking = AtomicBoolean(false)
 
     @Volatile
     private var downloadCancelled = false
@@ -63,77 +72,145 @@ object AppUpdateChecker {
     private var activeConnection: HttpURLConnection? = null
 
     suspend fun check(context: Context) = withContext(Dispatchers.IO) {
-        if (checked) return@withContext
-        checked = true
-        runCatching {
-            File(context.cacheDir, CACHE_SUBDIR).listFiles()?.forEach { it.delete() }
-            val packageInfo = runCatching {
-                context.packageManager.getPackageInfo(context.packageName, 0)
-            }.getOrNull()
-            val currentVersion = packageInfo?.versionName
-                ?.takeIf { it.isNotBlank() } ?: "1.3"
-            val preferences = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-            val lastSeenVersion = preferences.getString(LAST_SEEN_VERSION_KEY, null)
-            val updatedInstall = packageInfo != null &&
-                packageInfo.lastUpdateTime > packageInfo.firstInstallTime + 60_000L
-            val showWhatsNew = when {
-                lastSeenVersion == null -> updatedInstall
-                isNewer(currentVersion, lastSeenVersion) -> true
-                else -> {
-                    if (lastSeenVersion != currentVersion) {
+        if (!checking.compareAndSet(false, true)) return@withContext
+        try {
+            runCatching {
+                val packageInfo = runCatching {
+                    context.packageManager.getPackageInfo(context.packageName, 0)
+                }.getOrNull()
+                val currentVersion = packageInfo?.versionName
+                    ?.takeIf { it.isNotBlank() } ?: "1.3"
+                val preferences = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+                val lastSeenVersion = preferences.getString(LAST_SEEN_VERSION_KEY, null)
+                val updatedInstall = packageInfo != null &&
+                    packageInfo.lastUpdateTime > packageInfo.firstInstallTime + 60_000L
+                val showWhatsNew = when {
+                    lastSeenVersion == null -> updatedInstall
+                    isNewer(currentVersion, lastSeenVersion) -> true
+                    else -> {
+                        if (lastSeenVersion != currentVersion) {
+                            preferences.edit()
+                                .putString(LAST_SEEN_VERSION_KEY, currentVersion)
+                                .apply()
+                        }
+                        false
+                    }
+                }
+                val cached = loadCachedUpdate(preferences, currentVersion)
+                if (cached != null) {
+                    _available.value = cached
+                } else if (_available.value?.let { !isNewer(it.version, currentVersion) } == true) {
+                    _available.value = null
+                }
+                val cachedCurrentNotes = preferences
+                    .getString(CACHE_CURRENT_NOTES_KEY, null)
+                    ?.takeIf {
+                        preferences.getString(CACHE_CURRENT_NOTES_VERSION_KEY, null) == currentVersion
+                    }
+                val response = requestReleases(preferences.getString(CACHE_ETAG_KEY, null))
+                if (response == null || response.first == 304) {
+                    if (showWhatsNew && cachedCurrentNotes != null) {
+                        _whatsNew.value = WhatsNewInfo(currentVersion, cachedCurrentNotes)
+                    } else if (response?.first == 304 && showWhatsNew) {
+                        _whatsNew.value = WhatsNewInfo(currentVersion, null)
+                    } else if (lastSeenVersion == null && !updatedInstall) {
                         preferences.edit()
                             .putString(LAST_SEEN_VERSION_KEY, currentVersion)
                             .apply()
                     }
-                    false
+                    return@runCatching
                 }
-            }
-            val body = requestText(RELEASES_URL)
-            if (body == null) {
-                if (lastSeenVersion == null && !updatedInstall) {
+                val body = response.second ?: return@runCatching
+                val releases = JSONArray(body)
+                var newest: UpdateInfo? = null
+                var currentNotes: String? = null
+                for (index in 0 until releases.length()) {
+                    val release = releases.optJSONObject(index) ?: continue
+                    if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
+                    val tag = release.optString("tag_name").trim()
+                    val version = tag.removePrefix("v").removePrefix("V")
+                    if (!isVersionTag(version)) continue
+                    if (version == currentVersion) {
+                        currentNotes = release.optString("body").trim()
+                            .takeIf { it.isNotBlank() }
+                    }
+                    if (!isNewer(version, currentVersion)) continue
+                    val existing = newest
+                    if (existing != null && !isNewer(version, existing.version)) continue
+                    val asset = selectUpdateApk(release)
+                    newest = UpdateInfo(
+                        version = version,
+                        releaseUrl = release.optString("html_url"),
+                        apkUrl = asset?.optString("browser_download_url")?.takeIf { it.isNotBlank() },
+                        apkSha256 = asset?.optString("digest")
+                            ?.removePrefix("sha256:")
+                            ?.takeIf { it.length == 64 },
+                        apkSize = asset?.optLong("size")?.takeIf { it > 0L },
+                        notes = release.optString("body").trim().takeIf { it.isNotBlank() }
+                    )
+                }
+                saveCachedUpdate(preferences, response.third, newest, currentVersion, currentNotes)
+                _available.value = newest
+                if (showWhatsNew) {
+                    _whatsNew.value = WhatsNewInfo(currentVersion, currentNotes)
+                } else if (lastSeenVersion == null) {
                     preferences.edit()
                         .putString(LAST_SEEN_VERSION_KEY, currentVersion)
                         .apply()
                 }
-                return@runCatching
             }
-            val releases = JSONArray(body)
-            var newest: UpdateInfo? = null
-            var currentNotes: String? = null
-            for (index in 0 until releases.length()) {
-                val release = releases.optJSONObject(index) ?: continue
-                if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
-                val tag = release.optString("tag_name").trim()
-                val version = tag.removePrefix("v").removePrefix("V")
-                if (!isVersionTag(version)) continue
-                if (version == currentVersion) {
-                    currentNotes = release.optString("body").trim()
-                        .takeIf { it.isNotBlank() }
-                }
-                if (!isNewer(version, currentVersion)) continue
-                val existing = newest
-                if (existing != null && !isNewer(version, existing.version)) continue
-                val asset = selectUpdateApk(release)
-                newest = UpdateInfo(
-                    version = version,
-                    releaseUrl = release.optString("html_url"),
-                    apkUrl = asset?.optString("browser_download_url")?.takeIf { it.isNotBlank() },
-                    apkSha256 = asset?.optString("digest")
-                        ?.removePrefix("sha256:")
-                        ?.takeIf { it.length == 64 },
-                    apkSize = asset?.optLong("size")?.takeIf { it > 0L },
-                    notes = release.optString("body").trim().takeIf { it.isNotBlank() }
-                )
-            }
-            _available.value = newest
-            if (showWhatsNew) {
-                _whatsNew.value = WhatsNewInfo(currentVersion, currentNotes)
-            } else if (lastSeenVersion == null) {
-                preferences.edit()
-                    .putString(LAST_SEEN_VERSION_KEY, currentVersion)
-                    .apply()
-            }
+        } finally {
+            checking.set(false)
         }
+    }
+
+    private fun loadCachedUpdate(
+        preferences: android.content.SharedPreferences,
+        currentVersion: String
+    ): UpdateInfo? {
+        val version = preferences.getString(CACHE_VERSION_KEY, null) ?: return null
+        if (!isNewer(version, currentVersion)) return null
+        return UpdateInfo(
+            version = version,
+            releaseUrl = preferences.getString(CACHE_URL_KEY, null).orEmpty(),
+            apkUrl = preferences.getString(CACHE_APK_URL_KEY, null),
+            apkSha256 = preferences.getString(CACHE_APK_SHA_KEY, null),
+            apkSize = preferences.getLong(CACHE_APK_SIZE_KEY, 0L).takeIf { it > 0L },
+            notes = preferences.getString(CACHE_NOTES_KEY, null)
+        )
+    }
+
+    private fun saveCachedUpdate(
+        preferences: android.content.SharedPreferences,
+        etag: String?,
+        newest: UpdateInfo?,
+        currentVersion: String,
+        currentNotes: String?
+    ) {
+        preferences.edit().apply {
+            if (etag.isNullOrBlank()) remove(CACHE_ETAG_KEY) else putString(CACHE_ETAG_KEY, etag)
+            if (newest == null) {
+                remove(CACHE_VERSION_KEY)
+                remove(CACHE_URL_KEY)
+                remove(CACHE_APK_URL_KEY)
+                remove(CACHE_APK_SHA_KEY)
+                remove(CACHE_APK_SIZE_KEY)
+                remove(CACHE_NOTES_KEY)
+            } else {
+                putString(CACHE_VERSION_KEY, newest.version)
+                putString(CACHE_URL_KEY, newest.releaseUrl)
+                if (newest.apkUrl == null) remove(CACHE_APK_URL_KEY)
+                else putString(CACHE_APK_URL_KEY, newest.apkUrl)
+                if (newest.apkSha256 == null) remove(CACHE_APK_SHA_KEY)
+                else putString(CACHE_APK_SHA_KEY, newest.apkSha256)
+                putLong(CACHE_APK_SIZE_KEY, newest.apkSize ?: 0L)
+                if (newest.notes == null) remove(CACHE_NOTES_KEY)
+                else putString(CACHE_NOTES_KEY, newest.notes)
+            }
+            putString(CACHE_CURRENT_NOTES_VERSION_KEY, currentVersion)
+            if (currentNotes == null) remove(CACHE_CURRENT_NOTES_KEY)
+            else putString(CACHE_CURRENT_NOTES_KEY, currentNotes)
+        }.apply()
     }
 
     fun dismissWhatsNew(context: Context) {
@@ -277,14 +354,24 @@ object AppUpdateChecker {
         }
     }
 
-    private fun requestText(url: String): String? {
-        val connection = openConnection(url)
+    private fun requestReleases(etag: String?): Triple<Int, String?, String?>? {
+        val connection = openConnection(RELEASES_URL)
+        if (!etag.isNullOrBlank()) {
+            connection.setRequestProperty("If-None-Match", etag)
+        }
         return try {
-            if (connection.responseCode !in 200..299) {
-                null
-            } else {
-                connection.inputStream.bufferedReader().use { it.readText() }
+            val code = connection.responseCode
+            when {
+                code == 304 -> Triple(code, null, etag)
+                code in 200..299 -> Triple(
+                    code,
+                    connection.inputStream.bufferedReader().use { it.readText() },
+                    connection.getHeaderField("ETag")
+                )
+                else -> null
             }
+        } catch (error: Exception) {
+            null
         } finally {
             connection.disconnect()
         }

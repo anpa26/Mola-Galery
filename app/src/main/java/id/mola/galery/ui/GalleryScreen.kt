@@ -286,8 +286,25 @@ fun MolaScreen() {
     val whatsNewInfo by AppUpdateChecker.whatsNew.collectAsState()
     val updateDownloadState by AppUpdateChecker.download.collectAsState()
     var updateDismissed by remember { mutableStateOf(false) }
+    val updateScope = rememberCoroutineScope()
+    val updateLifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(hasPermission) {
         if (hasPermission) AppUpdateChecker.check(context)
+    }
+    DisposableEffect(updateLifecycleOwner, hasPermission) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    if (hasPermission) {
+                        updateScope.launch { AppUpdateChecker.check(context) }
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> updateDismissed = false
+                else -> Unit
+            }
+        }
+        updateLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { updateLifecycleOwner.lifecycle.removeObserver(observer) }
     }
     var allItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
