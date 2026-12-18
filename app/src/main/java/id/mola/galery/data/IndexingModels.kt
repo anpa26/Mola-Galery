@@ -312,6 +312,9 @@ class IndexingEngine(private val context: Context) {
         }
     }
 
+    fun isFiction(source: Bitmap): Boolean =
+        screenshotScore(source).first >= 0.60f || animeScore(source) >= 0.75f
+
     fun analyze(source: Bitmap): Pair<IndexingVerdict, FloatArray>? {
         return runCatching {
             val detected = detectScores(source)

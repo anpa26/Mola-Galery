@@ -63,6 +63,9 @@ class PhotoEmbedder(context: Context) {
 
     fun verdict(source: Bitmap): IndexingVerdict? = analyze(source)?.first
 
+    fun isFiction(source: Bitmap): Boolean =
+        runCatching { engine.isFiction(source) }.getOrDefault(false)
+
     fun aesthetic(source: Bitmap): Float = analyze(source)?.first?.aesthetic ?: 0f
 
     fun ocrText(source: Bitmap): String {

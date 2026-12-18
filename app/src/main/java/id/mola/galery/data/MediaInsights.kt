@@ -450,7 +450,16 @@ fun setPersonName(context: Context, item: MediaItem, rawName: String): SetPerson
             }
         )
     }
-    val people = loadNamedPeople(context).toMutableList()
+    val people = loadNamedPeople(context)
+        .map { person ->
+            if (person.name.equals(name, true)) {
+                person
+            } else {
+                person.copy(seeds = person.seeds.filter { it.uri != item.uriString })
+            }
+        }
+        .filter { it.seeds.isNotEmpty() }
+        .toMutableList()
     val index = people.indexOfFirst { it.name.equals(name, true) }
     val seed = NamedPersonSeed(item.uriString, embedding)
     if (index >= 0) {
@@ -463,10 +472,27 @@ fun setPersonName(context: Context, item: MediaItem, rawName: String): SetPerson
         people += NamedPerson(name, item.uriString, listOf(seed))
     }
     saveNamedPeople(context, people)
+    val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+    val encodedName = Base64.encodeToString(
+        name.lowercase().toByteArray(Charsets.UTF_8), Base64.NO_WRAP
+    )
+    prefs.edit()
+        .putStringSet(
+            "people_excluded",
+            excludedPeopleUris(context) - item.uriString
+        )
+        .putStringSet(
+            "person_name_excluded",
+            prefs.getStringSet("person_name_excluded", emptySet()).orEmpty()
+                .filter { it != encodedName + "\t" + item.uriString }
+                .toSet()
+        )
+        .commit()
+    FastFaceIndexWorker.schedule(context)
     val savedName = people.first { it.name.equals(name, true) }.name
     return SetPersonNameResult(
         true,
-        "Saved as $savedName. Indexing will match this face in People & Pets."
+        "Saved as $savedName. Fast face indexing started."
     )
 }
 
@@ -2642,4 +2668,127 @@ private suspend fun scanMediaInsightsLocked(
     onScanActive(false, 1f)
     onProgress(result)
     return result
+}
+
+suspend fun fastFaceIndex(
+    context: Context,
+    items: List<MediaItem>,
+    onScanActive: (Boolean, Float) -> Unit = { _, _ -> },
+    onProgress: (MediaInsights) -> Unit = {}
+): MediaInsights = scanMutex.withLock {
+    if (!IndexingModel.isDownloaded(context)) {
+        return@withLock loadCachedInsights(context)
+    }
+    val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+    val people = prefs.getStringSet("people", emptySet()).orEmpty().toMutableSet()
+    val faceScanned = prefs.getStringSet("face_scanned", emptySet()).orEmpty().toMutableSet()
+    val embeddings = loadFaceEmbeddings(context)
+        .mapValues { it.value.toMutableList() }.toMutableMap()
+    val seedUris = loadNamedPeople(context)
+        .flatMap { person -> person.seeds.map { it.uri } }.toSet()
+    val pending = items.filter { item ->
+        !item.video && item.uriString !in embeddings &&
+            (item.uriString in seedUris ||
+                ("fastface-v1:" + scanKey(item)) !in faceScanned)
+    }
+    val base = loadCachedInsights(context)
+    fun publish(scanning: Boolean, progress: Float) {
+        val groups = personGroupsFor(context, embeddings)
+        val value = base.copy(
+            peopleUris = (people.toSet() + groups.flatMap { it.uris }) -
+                excludedPeopleUris(context),
+            scanning = scanning,
+            progress = progress,
+            personGroups = groups
+        )
+        MediaInsightsState.publish(value)
+        onScanActive(scanning, progress)
+        onProgress(value)
+    }
+    if (pending.isEmpty()) {
+        publish(false, 1f)
+        return@withLock MediaInsightsState.state.value ?: base
+    }
+    Log.d("MolaInsights", "fast face index pending=" + pending.size)
+    publish(true, 0f)
+    class FastFaceWorker {
+        val faceDetector = FaceDetection.getClient(
+            FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                .setMinFaceSize(0.04f)
+                .build()
+        )
+        val embedder = runCatching { PhotoEmbedder(context) }.getOrNull()
+
+        fun close() {
+            faceDetector.close()
+            embedder?.close()
+        }
+    }
+    val workerCount = min(
+        4, max(1, min(pending.size, Runtime.getRuntime().availableProcessors() / 2))
+    )
+    val workers = List(workerCount) { FastFaceWorker() }
+    fun save() {
+        prefs.edit()
+            .putStringSet("people", people)
+            .putStringSet("face_scanned", faceScanned)
+            .commit()
+        saveFaceEmbeddings(context, embeddings)
+    }
+    suspend fun computeFace(worker: FastFaceWorker, item: MediaItem): List<FloatArray> {
+        val bitmap = decodeSmallBitmap(context, item) ?: return emptyList()
+        try {
+            val embedder = worker.embedder ?: return emptyList()
+            if (embedder.isFiction(bitmap)) return emptyList()
+            val faces = runCatching {
+                worker.faceDetector.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
+            }.getOrDefault(emptyList())
+                .mapNotNull { face -> face.boundingBox?.let { DetectedFace(RectF(it), 0.82f) } }
+                .filter {
+                    plausibleFace(it, bitmap, false) &&
+                        it.box.width() >= 36f && it.box.height() >= 36f
+                }
+                .take(8)
+            return faces.mapNotNull { face ->
+                runCatching { embedder.faceEmbedding(bitmap, face) }.getOrNull()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+    var done = 0
+    var lastPercent = -1
+    try {
+        for (batch in pending.chunked(workers.size)) {
+            currentCoroutineContext().ensureActive()
+            val results = kotlinx.coroutines.coroutineScope {
+                batch.mapIndexed { slot, item ->
+                    async(kotlinx.coroutines.Dispatchers.Default) {
+                        computeFace(workers[slot], item)
+                    }
+                }.awaitAll()
+            }
+            for ((item, faceEmbeddings) in batch.zip(results)) {
+                if (faceEmbeddings.isNotEmpty()) {
+                    embeddings[item.uriString] = faceEmbeddings.toMutableList()
+                    people.add(item.uriString)
+                }
+                faceScanned.add("fastface-v1:" + scanKey(item))
+                done++
+                val percent = done * 100 / pending.size
+                if (percent != lastPercent) {
+                    lastPercent = percent
+                    publish(true, percent / 100f)
+                }
+                if (done % 50 == 0) save()
+            }
+        }
+    } finally {
+        workers.forEach { it.close() }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { save() }
+    }
+    publish(false, 1f)
+    Log.d("MolaInsights", "fast face index done=" + done)
+    MediaInsightsState.state.value ?: base
 }
