@@ -528,23 +528,21 @@ object IndexingModel : OptionalModelPack(
 private const val FLOW_SEA_RAFT_SIZE = 35701215L
 private const val FLOW_MEMFLOW_SIZE = 67236104L
 private const val FLOW_WAFT_SIZE = 257462084L
-private const val FLOW_MEMFOF_SIZE = 303657316L
 
-private val swinIrFile = ModelFile(
-    "swinir.onnx", 61316800L,
-    "https://huggingface.co/rocca/swin-ir-onnx/resolve/main/" +
-        "003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_GAN.onnx"
+private val spanFile = ModelFile(
+    "span.onnx", 1725161L,
+    "https://huggingface.co/Tomoali/4xNomosUni_span_multijpg-onnx/resolve/main/" +
+        "purephoto_nchw_256x256_fp32.onnx"
 )
 
-private val datFile = ModelFile(
-    "dat.onnx", 48760847L,
-    "https://huggingface.co/Phips/4xRealWebPhoto_v4_dat2/resolve/main/" +
-        "4xRealWebPhoto_v4_fp32_opset17.onnx"
+private val compactFile = ModelFile(
+    "compact.onnx", 4866428L,
+    "https://huggingface.co/skillsafe-ai/realesr-general-x4v3/resolve/main/model.onnx"
 )
 
-private val drctFile = ModelFile(
-    "drct.onnx", 93061181L,
-    ModelCdn.EXPORTED_BASE_URL + "drct.onnx"
+private val omniSrFile = ModelFile(
+    "omnisr.onnx", 5460840L,
+    ModelCdn.EXPORTED_BASE_URL + "omnisr.onnx"
 )
 
 private val seaRaftFile = ModelFile(
@@ -562,10 +560,6 @@ private val waftFile = ModelFile(
     ModelCdn.EXPORTED_BASE_URL + "waft.onnx"
 )
 
-private val memfofFile = ModelFile(
-    "memfof.onnx", FLOW_MEMFOF_SIZE,
-    ModelCdn.EXPORTED_BASE_URL + "memfof.onnx"
-)
 
 object FeatureModel : OptionalModelPack(
     packKey = "feature",
@@ -575,9 +569,9 @@ object FeatureModel : OptionalModelPack(
     notificationId = MolaNotifications.FEATURE_DOWNLOAD_ID,
     showCompute = false,
     tiers = mapOf(
-        ModelTier.LIGHT to listOf(swinIrFile),
-        ModelTier.BALANCED to listOf(datFile),
-        ModelTier.SMART to listOf(drctFile)
+        ModelTier.LIGHT to listOf(spanFile),
+        ModelTier.BALANCED to listOf(compactFile),
+        ModelTier.SMART to listOf(omniSrFile)
     )
 )
 
@@ -591,8 +585,7 @@ object StabilizerModel : OptionalModelPack(
     tiers = mapOf(
         ModelTier.LIGHT to listOf(seaRaftFile),
         ModelTier.BALANCED to listOf(memFlowFile),
-        ModelTier.SMART to listOf(waftFile),
-        ModelTier.ULTRA to listOf(memfofFile)
+        ModelTier.SMART to listOf(waftFile)
     )
 )
 
@@ -676,6 +669,13 @@ fun ensureIndexingSplitMigration(context: Context) {
 
 private val eraserLightFiles = listOf(
     ModelFile(
+        "aot.onnx", 60879109L,
+        "https://huggingface.co/benote93/mon-lama-int8/resolve/main/aot_gan_full.onnx"
+    )
+)
+
+private val eraserSmartFiles = listOf(
+    ModelFile(
         "lama.onnx", 208044816L,
         "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx"
     )
@@ -696,7 +696,7 @@ private val eraserBalancedFiles = listOf(
     )
 )
 
-private val eraserSmartFiles = listOf(
+private val eraserUltraFiles = listOf(
     ModelFile(
         "mat.onnx", 309342964L,
         ModelCdn.EXPORTED_BASE_URL + "mat.onnx"
@@ -713,7 +713,8 @@ object AiEraserModel : OptionalModelPack(
     tiers = mapOf(
         ModelTier.LIGHT to eraserLightFiles,
         ModelTier.BALANCED to eraserBalancedFiles,
-        ModelTier.SMART to eraserSmartFiles
+        ModelTier.SMART to eraserSmartFiles,
+        ModelTier.ULTRA to eraserUltraFiles
     )
 )
 

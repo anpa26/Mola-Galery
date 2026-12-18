@@ -76,9 +76,10 @@ object MagicEraser {
             ?: throw IllegalStateException("Could not read this photo")
         try {
             val pipeline: EraserPipeline = when (AiEraserModel.effectiveTier(context)) {
-                ModelTier.SMART -> MatPipeline(context)
+                ModelTier.ULTRA -> MatPipeline(context)
+                ModelTier.SMART -> LamaPipeline(context)
                 ModelTier.BALANCED -> ZitsPipeline(context)
-                else -> LamaPipeline(context)
+                else -> AotPipeline(context)
             }
             try {
             clusters.forEachIndexed { index, cluster ->
@@ -631,6 +632,31 @@ private fun chwToBitmap(buffer: FloatBuffer, size: Int, scale: Float, offset: Fl
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
     return bitmap
+}
+
+private class AotPipeline(context: Context) : EraserPipeline {
+    private val model = OrtInpaintSession(context, "aot.onnx")
+
+    override suspend fun inpaint(
+        crop: Bitmap,
+        mask: Bitmap,
+        onProgress: (Float) -> Unit
+    ): Bitmap {
+        onProgress(0.15f)
+        val size = crop.width
+        val shape = longArrayOf(1, 3, size.toLong(), size.toLong())
+        val maskShape = longArrayOf(1, 1, size.toLong(), size.toLong())
+        val output = model.run(
+            mapOf(
+                "image" to (bitmapToChw(crop, 1f / 255f, 0f) to shape),
+                "mask" to (maskToBuffer(mask, invert = false) to maskShape)
+            )
+        )[0]
+        onProgress(0.95f)
+        return chwToBitmap(output, size, 255f, 0f)
+    }
+
+    override fun close() = model.close()
 }
 
 private class LamaPipeline(context: Context) : EraserPipeline {

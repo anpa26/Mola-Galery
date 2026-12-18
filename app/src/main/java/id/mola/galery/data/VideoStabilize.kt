@@ -106,12 +106,10 @@ object VideoStabilize {
         onProgress: (Float) -> Unit
     ): List<Pair<Float, Float>> {
         val q = quality.coerceIn(10f, 100f) / 100f
-        val longSide = (256f + q * 384f).roundToInt()
-        val sampleFps = 3f + q * 12f
-        val maxSamples = (90f + q * 270f).roundToInt()
-        val scale = longSide.toFloat() / max(width, height)
-        val analysisWidth = max(128, (width * scale / 8).roundToInt() * 8)
-        val analysisHeight = max(128, (height * scale / 8).roundToInt() * 8)
+        val sampleFps = 2f + q * 6f
+        val maxSamples = (60f + q * 180f).roundToInt()
+        val analysisWidth = 480
+        val analysisHeight = 360
         val step = max(
             max(1, kotlin.math.ceil(fps / sampleFps).toInt()),
             kotlin.math.ceil(frameCount / maxSamples.toFloat()).toInt()
@@ -133,11 +131,18 @@ object VideoStabilize {
         try {
             for ((position, frameIndex) in sampleIndices.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                val frame = runCatching {
-                    retriever.getFramesAtIndex(frameIndex, 1).firstOrNull()
+                val timeUs = (frameIndex * 1_000_000.0 / fps).toLong()
+                val scaled = runCatching {
+                    retriever.getScaledFrameAtTime(
+                        timeUs, MediaMetadataRetriever.OPTION_CLOSEST,
+                        analysisWidth, analysisHeight
+                    )
+                }.getOrNull() ?: runCatching {
+                    retriever.getFramesAtIndex(frameIndex, 1).firstOrNull()?.let { frame ->
+                        Bitmap.createScaledBitmap(frame, analysisWidth, analysisHeight, true)
+                            .also { if (it != frame && !frame.isRecycled) frame.recycle() }
+                    }
                 }.getOrNull() ?: continue
-                val scaled = Bitmap.createScaledBitmap(frame, analysisWidth, analysisHeight, true)
-                if (scaled != frame && !frame.isRecycled) frame.recycle()
                 val previous = previousBitmap
                 if (previous != null) {
                     var motion: Pair<Float, Float>? = null
@@ -470,6 +475,7 @@ private class SurfaceRenderer(surface: Surface, private val width: Int, private 
     private val textureId: Int
     private val positionBuffer: FloatBuffer
     private val texBuffer: FloatBuffer
+    private var textureAllocated = false
 
     init {
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -543,7 +549,12 @@ private class SurfaceRenderer(surface: Surface, private val width: Int, private 
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+        if (textureAllocated && bitmap.width == width && bitmap.height == height) {
+            GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bitmap)
+        } else {
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+            textureAllocated = bitmap.width == width && bitmap.height == height
+        }
         val positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
         val texHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
         GLES20.glEnableVertexAttribArray(positionHandle)

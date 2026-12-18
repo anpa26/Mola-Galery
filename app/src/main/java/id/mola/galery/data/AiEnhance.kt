@@ -28,8 +28,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 object AiEnhance {
-    private const val TILE = 64
-    private const val OVERLAP = 8
+    private const val TILE = 128
+    private const val OVERLAP = 16
     private const val SCALE = 4
 
     suspend fun enhance(
@@ -131,17 +131,17 @@ object AiEnhance {
         onProgress: (Float) -> Unit
     ): Bitmap {
         val fileName = when (FeatureModel.effectiveTier(context)) {
-            ModelTier.LIGHT -> "swinir.onnx"
-            ModelTier.BALANCED -> "dat.onnx"
-            else -> "drct.onnx"
+            ModelTier.LIGHT -> "span.onnx"
+            ModelTier.BALANCED -> "compact.onnx"
+            else -> "omnisr.onnx"
         }
+        val modelPath = FeatureModel.file(context, fileName).absolutePath
         val environment = OrtEnvironment.getEnvironment()
-        val session = createOrtSession(
-            context, FeatureModel,
-            FeatureModel.file(context, fileName).absolutePath,
-            threads = 6,
-            forcePlainCpu = true
+        var session = createOrtSession(
+            context, FeatureModel, modelPath,
+            threads = 6
         )
+        var plainCpu = false
         try {
             val inputInfo = session.inputInfo.values.first().info as ai.onnxruntime.TensorInfo
             val fp16 = inputInfo.type == ai.onnxruntime.OnnxJavaType.FLOAT16
@@ -175,71 +175,89 @@ object AiEnhance {
                             values[2 * plane + index] = (pixel and 0xFF) / 255f
                         }
                     }
-                    val shape = longArrayOf(1, 3, tileSize.toLong(), tileSize.toLong())
-                    val tensor = if (fp16) {
-                        val buffer = ByteBuffer.allocateDirect(values.size * 2)
-                            .order(ByteOrder.nativeOrder())
-                        for (value in values) buffer.putShort(floatToHalf(value).toShort())
-                        buffer.rewind()
-                        OnnxTensor.createTensor(
-                            environment, buffer, shape, ai.onnxruntime.OnnxJavaType.FLOAT16
-                        )
-                    } else {
-                        val buffer = ByteBuffer.allocateDirect(values.size * 4)
-                            .order(ByteOrder.nativeOrder())
-                        buffer.asFloatBuffer().put(values)
-                        buffer.rewind()
-                        OnnxTensor.createTensor(environment, buffer.asFloatBuffer(), shape)
-                    }
-                    try {
-                        val result = session.run(mapOf(session.inputNames.first() to tensor))
+                    fun runTile(): FloatArray {
+                        val shape = longArrayOf(1, 3, tileSize.toLong(), tileSize.toLong())
+                        val tensor = if (fp16) {
+                            val buffer = ByteBuffer.allocateDirect(values.size * 2)
+                                .order(ByteOrder.nativeOrder())
+                            for (value in values) buffer.putShort(floatToHalf(value).toShort())
+                            buffer.rewind()
+                            OnnxTensor.createTensor(
+                                environment, buffer, shape, ai.onnxruntime.OnnxJavaType.FLOAT16
+                            )
+                        } else {
+                            val buffer = ByteBuffer.allocateDirect(values.size * 4)
+                                .order(ByteOrder.nativeOrder())
+                            buffer.asFloatBuffer().put(values)
+                            buffer.rewind()
+                            OnnxTensor.createTensor(environment, buffer.asFloatBuffer(), shape)
+                        }
                         try {
-                            val outputTensor = result[0] as OnnxTensor
-                            val outShape = outputTensor.info.shape
-                            val outTile = tileSize * SCALE
-                            if (outShape.size == 4 &&
-                                (outShape[1] != 3L || outShape[2] != outTile.toLong() ||
-                                    outShape[3] != outTile.toLong())
-                            ) {
-                                throw ai.onnxruntime.OrtException(
-                                    "Unexpected Enhance output shape " +
-                                        outShape.joinToString("x")
-                                )
-                            }
-                            val outPlane = outTile * outTile
-                            val output = FloatArray(3 * outPlane)
-                            if (fp16) {
-                                val buffer = outputTensor.byteBuffer
-                                    .order(ByteOrder.nativeOrder())
-                                for (i in output.indices) {
-                                    output[i] = halfToFloat(buffer.getShort(i * 2).toInt() and 0xFFFF)
+                            val result = session.run(mapOf(session.inputNames.first() to tensor))
+                            try {
+                                val outputTensor = result[0] as OnnxTensor
+                                val outShape = outputTensor.info.shape
+                                val outTile = tileSize * SCALE
+                                if (outShape.size == 4 &&
+                                    (outShape[1] != 3L || outShape[2] != outTile.toLong() ||
+                                        outShape[3] != outTile.toLong())
+                                ) {
+                                    throw ai.onnxruntime.OrtException(
+                                        "Unexpected Enhance output shape " +
+                                            outShape.joinToString("x")
+                                    )
                                 }
-                            } else {
-                                outputTensor.floatBuffer.get(output)
-                            }
-                            val validX = tileX * step
-                            val validY = tileY * step
-                            val validWidth = min(step, source.width - validX)
-                            val validHeight = min(step, source.height - validY)
-                            for (y in 0 until validHeight * SCALE) {
-                                val tileRow = (OVERLAP * SCALE + y) * outTile
-                                val outRow = (validY * SCALE + y) * outWidth + validX * SCALE
-                                for (x in 0 until validWidth * SCALE) {
-                                    val index = tileRow + OVERLAP * SCALE + x
-                                    val red = (output[index] * 255f).roundToInt().coerceIn(0, 255)
-                                    val green = (output[outPlane + index] * 255f)
-                                        .roundToInt().coerceIn(0, 255)
-                                    val blue = (output[outPlane * 2 + index] * 255f)
-                                        .roundToInt().coerceIn(0, 255)
-                                    outPixels[outRow + x] =
-                                        (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
+                                val output = FloatArray(3 * outTile * outTile)
+                                if (fp16) {
+                                    val buffer = outputTensor.byteBuffer
+                                        .order(ByteOrder.nativeOrder())
+                                    for (i in output.indices) {
+                                        output[i] =
+                                            halfToFloat(buffer.getShort(i * 2).toInt() and 0xFFFF)
+                                    }
+                                } else {
+                                    outputTensor.floatBuffer.get(output)
                                 }
+                                return output
+                            } finally {
+                                result.close()
                             }
                         } finally {
-                            result.close()
+                            tensor.close()
                         }
-                    } finally {
-                        tensor.close()
+                    }
+                    val output = try {
+                        runTile()
+                    } catch (error: ai.onnxruntime.OrtException) {
+                        if (plainCpu) throw error
+                        plainCpu = true
+                        runCatching { session.close() }
+                        session = createOrtSession(
+                            context, FeatureModel, modelPath,
+                            threads = 6,
+                            forcePlainCpu = true
+                        )
+                        runTile()
+                    }
+                    val outTile = tileSize * SCALE
+                    val outPlane = outTile * outTile
+                    val validX = tileX * step
+                    val validY = tileY * step
+                    val validWidth = min(step, source.width - validX)
+                    val validHeight = min(step, source.height - validY)
+                    for (y in 0 until validHeight * SCALE) {
+                        val tileRow = (OVERLAP * SCALE + y) * outTile
+                        val outRow = (validY * SCALE + y) * outWidth + validX * SCALE
+                        for (x in 0 until validWidth * SCALE) {
+                            val index = tileRow + OVERLAP * SCALE + x
+                            val red = (output[index] * 255f).roundToInt().coerceIn(0, 255)
+                            val green = (output[outPlane + index] * 255f)
+                                .roundToInt().coerceIn(0, 255)
+                            val blue = (output[outPlane * 2 + index] * 255f)
+                                .roundToInt().coerceIn(0, 255)
+                            outPixels[outRow + x] =
+                                (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
+                        }
                     }
                     done++
                     onProgress(done.toFloat() / totalTiles)

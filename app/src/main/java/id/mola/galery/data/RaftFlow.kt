@@ -5,18 +5,26 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.abs
 
 class RaftFlow(context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
+    private val pixels = IntArray(480 * 360)
+    private val buffer1: FloatBuffer = ByteBuffer.allocateDirect(3 * 480 * 360 * 4)
+        .order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private val buffer2: FloatBuffer = ByteBuffer.allocateDirect(3 * 480 * 360 * 4)
+        .order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private val dxs = FloatArray(60 * 45)
+    private val dys = FloatArray(60 * 45)
     init {
         val fileName = when (StabilizerModel.effectiveTier(context)) {
             ModelTier.LIGHT -> "sea_raft.onnx"
             ModelTier.BALANCED -> "memflow.onnx"
             ModelTier.SMART -> "waft.onnx"
-            ModelTier.ULTRA -> "memfof.onnx"
             else -> throw IllegalStateException("Stabilizer model not downloaded")
         }
         session = createOrtSession(
@@ -26,8 +34,10 @@ class RaftFlow(context: Context) {
     }
 
     fun medianMotion(first: Bitmap, second: Bitmap): Pair<Float, Float> {
-        val inputFirst = Bitmap.createScaledBitmap(first, 480, 360, true)
-        val inputSecond = Bitmap.createScaledBitmap(second, 480, 360, true)
+        val inputFirst = if (first.width == 480 && first.height == 360) first
+            else Bitmap.createScaledBitmap(first, 480, 360, true)
+        val inputSecond = if (second.width == 480 && second.height == 360) second
+            else Bitmap.createScaledBitmap(second, 480, 360, true)
         try {
             return medianMotionInternal(inputFirst, inputSecond, first.width, first.height)
         } finally {
@@ -45,8 +55,8 @@ class RaftFlow(context: Context) {
         val width = first.width
         val height = first.height
         val shape = longArrayOf(1, 3, height.toLong(), width.toLong())
-        val tensor1 = OnnxTensor.createTensor(environment, toBuffer(first), shape)
-        val tensor2 = OnnxTensor.createTensor(environment, toBuffer(second), shape)
+        val tensor1 = OnnxTensor.createTensor(environment, toBuffer(first, buffer1), shape)
+        val tensor2 = OnnxTensor.createTensor(environment, toBuffer(second, buffer2), shape)
         try {
             val names = session.inputNames.toList()
             val inputs = mapOf(names[0] to tensor1, names[1] to tensor2)
@@ -56,10 +66,6 @@ class RaftFlow(context: Context) {
                 val flow = flowTensor.floatBuffer
                 val plane = width * height
                 val step = 8
-                val countX = (width + step - 1) / step
-                val countY = (height + step - 1) / step
-                val dxs = FloatArray(countX * countY)
-                val dys = FloatArray(countX * countY)
                 var count = 0
                 var y = 0
                 while (y < height) {
@@ -90,12 +96,10 @@ class RaftFlow(context: Context) {
         }
     }
 
-    private fun toBuffer(bitmap: Bitmap): FloatBuffer {
+    private fun toBuffer(bitmap: Bitmap, buffer: FloatBuffer): FloatBuffer {
         val width = bitmap.width
         val height = bitmap.height
-        val pixels = IntArray(width * height)
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        val buffer = FloatBuffer.allocate(3 * width * height)
         val plane = width * height
         for (i in pixels.indices) {
             val pixel = pixels[i]
