@@ -465,54 +465,55 @@ abstract class OptionalModelPack(
     }
 }
 
-private fun qwenFiles(dir: String, base: String, files: List<Pair<String, Long>>) =
+private fun indexingFiles(dir: String, base: String, files: List<Pair<String, Long>>) =
     files.map { (name, size) -> ModelFile("$dir/$name", size, base + name) }
 
-private val indexingLightFiles = qwenFiles(
-    "light",
-    "https://huggingface.co/onnx-community/Qwen3-VL-2B-Instruct-ONNX/resolve/main/onnx/",
-    listOf(
-        "vision_encoder_q4f16.onnx" to 393718L,
-        "vision_encoder_q4f16.onnx_data" to 196945920L,
-        "embed_tokens_q4f16.onnx" to 1064L,
-        "embed_tokens_q4f16.onnx_data" to 179892224L,
-        "decoder_model_merged_q4f16.onnx" to 756907L,
-        "decoder_model_merged_q4f16.onnx_data" to 995102720L
+private val indexingLightFiles = listOf(
+    ModelFile(
+        "light/visual_wfp16.onnx", 2891772L,
+        ModelCdn.EXPORTED_BASE_URL + "mobileclip2-s4-visual-wfp16.onnx"
+    ),
+    ModelFile(
+        "light/visual_wfp16.onnx.data", 643083520L,
+        ModelCdn.EXPORTED_BASE_URL + "mobileclip2-s4-visual-wfp16.onnx.data"
     )
-) + ModelFile(
-    "light/tokenizer.json", 9117036L,
-    "https://huggingface.co/onnx-community/Qwen3-VL-2B-Instruct-ONNX/resolve/main/tokenizer.json"
 )
 
-private val indexingBalancedFiles = qwenFiles(
-    "balanced",
-    "https://huggingface.co/onnx-community/Qwen2.5-VL-3B-Instruct-ONNX/resolve/main/onnx/",
-    listOf(
-        "vision_encoder_q4f16.onnx" to 557062L,
-        "vision_encoder_q4f16.onnx_data" to 588801536L,
-        "embed_tokens_q4f16.onnx" to 1064L,
-        "embed_tokens_q4f16.onnx_data" to 179892224L,
-        "decoder_model_merged_q4f16.onnx" to 865718L,
-        "decoder_model_merged_q4f16.onnx_data" to 1784664064L
+private val indexingBalancedFiles = listOf(
+    ModelFile(
+        "balanced/vision_model_q4f16.onnx", 54630849L,
+        "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/" +
+            "resolve/main/onnx/vision_model_q4f16.onnx"
     )
-) + ModelFile(
-    "balanced/tokenizer.json", 9116486L,
-    "https://huggingface.co/onnx-community/Qwen2.5-VL-3B-Instruct-ONNX/resolve/main/tokenizer.json"
 )
 
-private val indexingSmartFiles = qwenFiles(
+private val indexingSmartFiles = indexingFiles(
     "smart",
-    "https://huggingface.co/onnx-community/Qwen3-VL-4B-Instruct-ONNX/resolve/main/" +
-        "onnxruntime/cpu_and_mobile/cpu-int4-rtn-block-32/",
+    "https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/main/onnx/",
     listOf(
-        "vision.onnx" to 2948457L,
-        "vision.onnx.data" to 183828480L,
-        "embedding.onnx" to 2337L,
-        "embedding.onnx.data" to 206667776L,
-        "text.onnx" to 1349047L,
-        "text.onnx.data" to 2518253568L,
-        "tokenizer.json" to 11422649L
+        "vision_encoder_q4f16.onnx" to 62416644L,
+        "encoder_model_q4f16.onnx" to 25705965L,
+        "decoder_model_q4f16.onnx" to 56188858L,
+        "decoder_with_past_model_q4f16.onnx" to 52125446L,
+        "embed_tokens_int8.onnx" to 39390433L
     )
+) + ModelFile(
+    "smart/tokenizer.json", 2297961L,
+    "https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/main/tokenizer.json"
+)
+
+private val indexingUltraFiles = indexingFiles(
+    "ultra",
+    "https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct/resolve/main/onnx/",
+    listOf(
+        "vision_encoder_q4f16.onnx" to 57691749L,
+        "embed_tokens_q4f16.onnx" to 94618005L,
+        "decoder_model_merged_q4.onnx" to 229119396L
+    )
+) + ModelFile(
+    "ultra/tokenizer.json", 3548256L,
+    "https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct/" +
+        "resolve/main/tokenizer.json"
 )
 
 object IndexingModel : OptionalModelPack(
@@ -525,13 +526,14 @@ object IndexingModel : OptionalModelPack(
     tiers = mapOf(
         ModelTier.LIGHT to indexingLightFiles,
         ModelTier.BALANCED to indexingBalancedFiles,
-        ModelTier.SMART to indexingSmartFiles
+        ModelTier.SMART to indexingSmartFiles,
+        ModelTier.ULTRA to indexingUltraFiles
     )
 )
 
 private const val FLOW_FASTFLOWNET_SIZE = 5700949L
 private const val FLOW_NEUFLOW_SIZE = 15534964L
-private const val FLOW_RAFT_LARGE_SIZE = 21362467L
+private const val FLOW_GMFLOW_SIZE = 30137908L
 
 private val spanFile = ModelFile(
     "span.onnx", 1725161L,
@@ -559,9 +561,9 @@ private val neuFlowFile = ModelFile(
     ModelCdn.EXPORTED_BASE_URL + "neuflow.onnx"
 )
 
-private val raftLargeFile = ModelFile(
-    "raft_large.onnx", FLOW_RAFT_LARGE_SIZE,
-    ModelCdn.EXPORTED_BASE_URL + "raft_large.onnx"
+private val gmflowFile = ModelFile(
+    "gmflow.onnx", FLOW_GMFLOW_SIZE,
+    ModelCdn.EXPORTED_BASE_URL + "gmflow.onnx"
 )
 
 
@@ -589,7 +591,7 @@ object StabilizerModel : OptionalModelPack(
     tiers = mapOf(
         ModelTier.LIGHT to listOf(fastFlowNetFile),
         ModelTier.BALANCED to listOf(neuFlowFile),
-        ModelTier.SMART to listOf(raftLargeFile)
+        ModelTier.SMART to listOf(gmflowFile)
     )
 )
 
@@ -631,6 +633,18 @@ fun ensureIndexingSplitMigration(context: Context) {
                 }
             }
             editor.putBoolean("stabilizer_split_migrated", true)
+        }
+        if (!prefs.getBoolean("indexing_v13_cleaned", false)) {
+            val keep = IndexingModel.tiers.values.flatten().map { it.path }.toSet()
+            val indexingRoot = File(appContext.filesDir, "models/indexing")
+            for (tierDir in listOf("light", "balanced", "smart", "ultra")) {
+                File(indexingRoot, tierDir).listFiles()?.forEach { file ->
+                    if (file.isFile && "$tierDir/${file.name}" !in keep) {
+                        runCatching { file.delete() }
+                    }
+                }
+            }
+            editor.putBoolean("indexing_v13_cleaned", true)
         }
         if (prefs.getBoolean("indexing_split_migrated", false)) {
             editor.apply()

@@ -29,7 +29,7 @@ class RaftFlow(private val context: Context) {
         fileName = when (tier) {
             ModelTier.LIGHT -> "fastflownet.onnx"
             ModelTier.BALANCED -> "neuflow.onnx"
-            ModelTier.SMART -> "raft_large.onnx"
+            ModelTier.SMART -> "gmflow.onnx"
             else -> throw IllegalStateException("Stabilizer model not downloaded")
         }
         session = createOrtSession(

@@ -37,9 +37,9 @@ data class TripGroup(
 )
 
 class PhotoEmbedder(context: Context) {
-    private val qwen = QwenVl(context)
+    private val engine = IndexingEngine(context)
     private var cachedBitmapId = 0
-    private var cachedVerdict: QwenVerdict? = null
+    private var cachedVerdict: IndexingVerdict? = null
     private var cachedEmbedding: FloatArray? = null
 
     val hasClip: Boolean get() = true
@@ -47,21 +47,21 @@ class PhotoEmbedder(context: Context) {
     val clipScores: (FloatArray) -> Map<String, Float>?
         get() = { cachedVerdict?.scores() }
 
-    private fun analyze(source: Bitmap): Pair<QwenVerdict, FloatArray>? {
+    private fun analyze(source: Bitmap): Pair<IndexingVerdict, FloatArray>? {
         val id = System.identityHashCode(source)
         val verdict = cachedVerdict
         val embedding = cachedEmbedding
         if (id == cachedBitmapId && verdict != null && embedding != null) {
             return verdict to embedding
         }
-        val result = runCatching { qwen.analyze(source) }.getOrNull() ?: return null
+        val result = runCatching { engine.analyze(source) }.getOrNull() ?: return null
         cachedBitmapId = id
         cachedVerdict = result.first
         cachedEmbedding = result.second
         return result
     }
 
-    fun verdict(source: Bitmap): QwenVerdict? = analyze(source)?.first
+    fun verdict(source: Bitmap): IndexingVerdict? = analyze(source)?.first
 
     fun aesthetic(source: Bitmap): Float = analyze(source)?.first?.aesthetic ?: 0f
 
@@ -72,10 +72,10 @@ class PhotoEmbedder(context: Context) {
     }
 
     fun faceEmbedding(source: Bitmap, face: DetectedFace): FloatArray? =
-        runCatching { qwen.faceEmbedding(source, face) }.getOrNull()
+        runCatching { engine.faceEmbedding(source, face) }.getOrNull()
 
     fun extractText(source: Bitmap): String =
-        runCatching { qwen.extractText(source) }.getOrDefault("")
+        runCatching { engine.extractText(source) }.getOrDefault("")
 
     fun clipScoresForBitmap(source: Bitmap): Map<String, Float>? =
         analyze(source)?.first?.scores()
@@ -83,7 +83,7 @@ class PhotoEmbedder(context: Context) {
     fun embed(source: Bitmap): FloatArray? = analyze(source)?.second
 
     fun close() {
-        qwen.close()
+        engine.close()
     }
 }
 

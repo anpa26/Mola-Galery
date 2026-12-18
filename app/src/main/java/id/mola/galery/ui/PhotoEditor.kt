@@ -1858,12 +1858,6 @@ private fun ModelTierPill(tier: ModelTier, enabled: Boolean, onClick: (Rect) -> 
             fontWeight = FontWeight.Medium,
             maxLines = 1
         )
-        Spacer(modifier = Modifier.width(4.dp))
-        ChevronIcon(
-            if (enabled) Color.White else Color(0xFF8E8E93),
-            Modifier.size(14.dp),
-            down = true
-        )
     }
 }
 
