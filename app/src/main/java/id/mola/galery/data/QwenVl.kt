@@ -128,9 +128,14 @@ class QwenVl(context: Context) {
                 "screen captures and photos of screens. Set toy true for plush, figurine, " +
                 "doll, or toy. Set statue true for statue, sculpture, or mannequin. " +
                 "Set document true for documents, receipts, papers, or text pages. " +
+                "person_confidence and animal_confidence say how sure you are that a " +
+                "real living person or animal is present: below 55 when it might be " +
+                "drawn, rendered, a toy, or only partly visible, above 80 only for a " +
+                "clearly photographic real subject. " +
                 "Fields: {\"real_person\":true/false,\"real_animal\":true/false," +
                 "\"anime\":true/false,\"screenshot\":true/false,\"illustration\":true/false," +
                 "\"toy\":true/false,\"statue\":true/false,\"food\":true/false," +
+                "\"person_confidence\":0-100,\"animal_confidence\":0-100," +
                 "\"landscape\":true/false,\"document\":true/false,\"aesthetic\":1-10," +
                 "\"text\":\"visible text, max 120 chars, empty if none\"," +
                 "\"keywords\":\"5 comma separated search keywords\"}"
@@ -142,7 +147,7 @@ class QwenVl(context: Context) {
     }
 
     fun extractText(source: Bitmap): String {
-        val features = visionFeatures(source) ?: return ""
+        val features = visionFeatures(source, 896 * 896) ?: return ""
         try {
             val answer = generate(
                 features,
@@ -202,9 +207,9 @@ class QwenVl(context: Context) {
 
     private data class VisionFeatures(val tensor: OnnxTensor, val tokens: Int, val rows: Int, val cols: Int)
 
-    private fun visionFeatures(source: Bitmap): VisionFeatures? {
+    private fun visionFeatures(source: Bitmap, maxPixels: Int = 640 * 640): VisionFeatures? {
         val factor = spec.patchSize * 2
-        val resized = smartResize(source, factor, 224 * 224, 448 * 448)
+        val resized = smartResize(source, factor, 256 * 256, maxPixels)
         val bitmap = if (resized.first == source.width && resized.second == source.height) {
             source
         } else {
@@ -548,8 +553,10 @@ class QwenVl(context: Context) {
                 json.optBoolean("screenshot") || json.optBoolean("toy") ||
                 json.optBoolean("statue") || json.optBoolean("document")
             QwenVerdict(
-                realPerson = json.optBoolean("real_person") && !fiction,
-                realAnimal = json.optBoolean("real_animal") && !fiction,
+                realPerson = json.optBoolean("real_person") && !fiction &&
+                    json.optInt("person_confidence", 70) >= 55,
+                realAnimal = json.optBoolean("real_animal") && !fiction &&
+                    json.optInt("animal_confidence", 70) >= 55,
                 anime = json.optBoolean("anime"),
                 screenshot = json.optBoolean("screenshot"),
                 illustration = json.optBoolean("illustration"),

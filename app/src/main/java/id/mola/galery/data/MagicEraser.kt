@@ -20,6 +20,8 @@ import kotlinx.coroutines.ensureActive
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,6 +40,40 @@ data class EraserStroke(
 object MagicEraser {
     private const val MODEL_SIZE = 512
     private const val MAX_SIDE = 4096
+
+    @Volatile
+    private var cachedTier: ModelTier? = null
+
+    @Volatile
+    private var cachedPipeline: EraserPipeline? = null
+
+    private fun obtainPipeline(context: Context): EraserPipeline {
+        val tier = AiEraserModel.effectiveTier(context) ?: ModelTier.LIGHT
+        synchronized(this) {
+            val cached = cachedPipeline
+            if (cached != null && cachedTier == tier) return cached
+            cached?.close()
+            val pipeline: EraserPipeline = when (tier) {
+                ModelTier.ULTRA -> MatPipeline(context)
+                ModelTier.SMART -> LamaPipeline(context)
+                ModelTier.BALANCED -> MadfPipeline(context)
+                else -> AotPipeline(context)
+            }
+            cachedTier = tier
+            cachedPipeline = pipeline
+            return pipeline
+        }
+    }
+
+    private fun evictPipeline(pipeline: EraserPipeline) {
+        synchronized(this) {
+            if (cachedPipeline === pipeline) {
+                cachedPipeline = null
+                cachedTier = null
+            }
+        }
+        pipeline.close()
+    }
 
     private class MappedStroke(
         val points: List<Pair<Float, Float>>,
@@ -61,7 +97,7 @@ object MagicEraser {
     ): Bitmap {
         if (!AiEraserModel.isDownloaded(context)) {
             throw IllegalStateException(
-                "AI Eraser model not downloaded yet."
+                "Mola Eraser Feature model not downloaded yet."
             )
         }
         if (strokes.isEmpty()) throw IllegalStateException("Paint over what you want to erase first")
@@ -74,23 +110,19 @@ object MagicEraser {
         val result = base.copy(Bitmap.Config.ARGB_8888, true)
             ?: throw IllegalStateException("Could not read this photo")
         try {
-            val pipeline: EraserPipeline = when (AiEraserModel.effectiveTier(context)) {
-                ModelTier.ULTRA -> MatPipeline(context)
-                ModelTier.SMART -> LamaPipeline(context)
-                ModelTier.BALANCED -> MadfPipeline(context)
-                else -> AotPipeline(context)
-            }
+            val pipeline = obtainPipeline(context)
             try {
-            clusters.forEachIndexed { index, cluster ->
-                currentCoroutineContext().ensureActive()
-                val start = 0.05f + 0.93f * index / clusters.size
-                val span = 0.93f / clusters.size
-                eraseCluster(pipeline, result, cluster) { value ->
-                    onProgress(start + span * value)
+                clusters.forEachIndexed { index, cluster ->
+                    currentCoroutineContext().ensureActive()
+                    val start = 0.05f + 0.93f * index / clusters.size
+                    val span = 0.93f / clusters.size
+                    eraseCluster(pipeline, result, cluster) { value ->
+                        onProgress(start + span * value)
+                    }
                 }
-            }
-            } finally {
-                pipeline.close()
+            } catch (error: Throwable) {
+                if (error !is CancellationException) evictPipeline(pipeline)
+                throw error
             }
             onProgress(1f)
             return result
@@ -381,24 +413,63 @@ object MagicEraser {
         result.getPixels(pixels, 0, regionWidth, regionLeft, regionTop, regionWidth, regionHeight)
         val generatedPixels = IntArray(MODEL_SIZE * MODEL_SIZE)
         generated.getPixels(generatedPixels, 0, MODEL_SIZE, 0, 0, MODEL_SIZE, MODEL_SIZE)
+        val maskX0 = IntArray(regionWidth)
+        val maskFx = FloatArray(regionWidth)
+        val modelX0 = IntArray(regionWidth)
+        val modelFx = FloatArray(regionWidth)
+        for (x in 0 until regionWidth) {
+            val imageX = regionLeft + x
+            val maskX = ((imageX - originX) / side * maskSize).coerceIn(0f, maskSize - 1f)
+            maskX0[x] = floor(maskX).toInt().coerceIn(0, maskSize - 1)
+            maskFx[x] = maskX - maskX0[x]
+            val modelX = ((imageX - originX) / side * MODEL_SIZE).coerceIn(0f, MODEL_SIZE - 1f)
+            modelX0[x] = floor(modelX).toInt().coerceIn(0, MODEL_SIZE - 1)
+            modelFx[x] = modelX - modelX0[x]
+        }
         for (y in 0 until regionHeight) {
             val imageY = regionTop + y
             val maskY = ((imageY - originY) / side * maskSize).coerceIn(0f, maskSize - 1f)
+            val maskY0 = floor(maskY).toInt().coerceIn(0, maskSize - 1)
+            val maskY1 = min(maskSize - 1, maskY0 + 1)
+            val maskFy = maskY - maskY0
             val modelY = ((imageY - originY) / side * MODEL_SIZE).coerceIn(0f, MODEL_SIZE - 1f)
+            val modelY0 = floor(modelY).toInt().coerceIn(0, MODEL_SIZE - 1)
+            val modelY1 = min(MODEL_SIZE - 1, modelY0 + 1)
+            val modelFy = modelY - modelY0
+            val maskRow0 = maskY0 * maskSize
+            val maskRow1 = maskY1 * maskSize
+            val modelRow0 = modelY0 * MODEL_SIZE
+            val modelRow1 = modelY1 * MODEL_SIZE
+            val rowIndex = y * regionWidth
             for (x in 0 until regionWidth) {
-                val imageX = regionLeft + x
-                val maskX = ((imageX - originX) / side * maskSize).coerceIn(0f, maskSize - 1f)
-                val alpha = sampleAlpha(featherPixels, maskSize, maskX, maskY)
+                val mx0 = maskX0[x]
+                val mx1 = min(maskSize - 1, mx0 + 1)
+                val mfx = maskFx[x]
+                val alphaTop = ((featherPixels[maskRow0 + mx0] ushr 24) and 0xFF) * (1f - mfx) +
+                    ((featherPixels[maskRow0 + mx1] ushr 24) and 0xFF) * mfx
+                val alphaBottom = ((featherPixels[maskRow1 + mx0] ushr 24) and 0xFF) * (1f - mfx) +
+                    ((featherPixels[maskRow1 + mx1] ushr 24) and 0xFF) * mfx
+                val alpha = (alphaTop * (1f - maskFy) + alphaBottom * maskFy) / 255f
                 if (alpha <= 0.003f) continue
-                val modelX = ((imageX - originX) / side * MODEL_SIZE).coerceIn(0f, MODEL_SIZE - 1f)
-                val generatedRed = sampleChannel(generatedPixels, 16, modelX, modelY)
-                val generatedGreen = sampleChannel(generatedPixels, 8, modelX, modelY)
-                val generatedBlue = sampleChannel(generatedPixels, 0, modelX, modelY)
-                val index = y * regionWidth + x
+                val gx0 = modelX0[x]
+                val gx1 = min(MODEL_SIZE - 1, gx0 + 1)
+                val gfx = modelFx[x]
+                val p00 = generatedPixels[modelRow0 + gx0]
+                val p10 = generatedPixels[modelRow0 + gx1]
+                val p01 = generatedPixels[modelRow1 + gx0]
+                val p11 = generatedPixels[modelRow1 + gx1]
+                fun channel(shift: Int): Float {
+                    val top = ((p00 shr shift) and 0xFF) * (1f - gfx) +
+                        ((p10 shr shift) and 0xFF) * gfx
+                    val bottom = ((p01 shr shift) and 0xFF) * (1f - gfx) +
+                        ((p11 shr shift) and 0xFF) * gfx
+                    return top * (1f - modelFy) + bottom * modelFy
+                }
+                val index = rowIndex + x
                 val original = pixels[index]
-                val red = blend((original shr 16) and 0xFF, generatedRed, alpha)
-                val green = blend((original shr 8) and 0xFF, generatedGreen, alpha)
-                val blue = blend(original and 0xFF, generatedBlue, alpha)
+                val red = blend((original shr 16) and 0xFF, channel(16), alpha)
+                val green = blend((original shr 8) and 0xFF, channel(8), alpha)
+                val blue = blend(original and 0xFF, channel(0), alpha)
                 pixels[index] = ((original ushr 24) shl 24) or (red shl 16) or (green shl 8) or blue
             }
         }
@@ -406,32 +477,6 @@ object MagicEraser {
         rawMask.recycle()
         small.recycle()
         featherMask.recycle()
-    }
-
-    private fun sampleAlpha(pixels: IntArray, size: Int, x: Float, y: Float): Float {
-        val x0 = floor(x).toInt().coerceIn(0, size - 1)
-        val y0 = floor(y).toInt().coerceIn(0, size - 1)
-        val x1 = min(size - 1, x0 + 1)
-        val y1 = min(size - 1, y0 + 1)
-        val fx = x - x0
-        val fy = y - y0
-        fun alphaAt(px: Int, py: Int) = ((pixels[py * size + px] ushr 24) and 0xFF) / 255f
-        val top = alphaAt(x0, y0) * (1f - fx) + alphaAt(x1, y0) * fx
-        val bottom = alphaAt(x0, y1) * (1f - fx) + alphaAt(x1, y1) * fx
-        return top * (1f - fy) + bottom * fy
-    }
-
-    private fun sampleChannel(pixels: IntArray, shift: Int, x: Float, y: Float): Float {
-        val x0 = floor(x).toInt().coerceIn(0, MODEL_SIZE - 1)
-        val y0 = floor(y).toInt().coerceIn(0, MODEL_SIZE - 1)
-        val x1 = min(MODEL_SIZE - 1, x0 + 1)
-        val y1 = min(MODEL_SIZE - 1, y0 + 1)
-        val fx = x - x0
-        val fy = y - y0
-        fun valueAt(px: Int, py: Int) = ((pixels[py * MODEL_SIZE + px] shr shift) and 0xFF).toFloat()
-        val top = valueAt(x0, y0) * (1f - fx) + valueAt(x1, y0) * fx
-        val bottom = valueAt(x0, y1) * (1f - fx) + valueAt(x1, y1) * fx
-        return top * (1f - fy) + bottom * fy
     }
 
     private fun blend(original: Int, generated: Float, alpha: Float): Int {
@@ -592,19 +637,24 @@ private class OrtInpaintSession(
     }
 }
 
+private fun directFloatBuffer(capacity: Int): FloatBuffer =
+    ByteBuffer.allocateDirect(capacity * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+
 private fun bitmapToChw(bitmap: Bitmap, scale: Float, offset: Float): FloatBuffer {
     val width = bitmap.width
     val height = bitmap.height
     val pixels = IntArray(width * height)
     bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
     val plane = width * height
-    val buffer = FloatBuffer.allocate(3 * plane)
+    val values = FloatArray(3 * plane)
     for (i in pixels.indices) {
         val pixel = pixels[i]
-        buffer.put(i, ((pixel shr 16) and 0xFF) * scale + offset)
-        buffer.put(plane + i, ((pixel shr 8) and 0xFF) * scale + offset)
-        buffer.put(2 * plane + i, (pixel and 0xFF) * scale + offset)
+        values[i] = ((pixel shr 16) and 0xFF) * scale + offset
+        values[plane + i] = ((pixel shr 8) and 0xFF) * scale + offset
+        values[2 * plane + i] = (pixel and 0xFF) * scale + offset
     }
+    val buffer = directFloatBuffer(values.size)
+    buffer.put(values)
     buffer.rewind()
     return buffer
 }
@@ -614,22 +664,27 @@ private fun maskToBuffer(mask: Bitmap, invert: Boolean): FloatBuffer {
     val height = mask.height
     val pixels = IntArray(width * height)
     mask.getPixels(pixels, 0, width, 0, 0, width, height)
-    val buffer = FloatBuffer.allocate(width * height)
+    val values = FloatArray(width * height)
     for (i in pixels.indices) {
         val hole = if (((pixels[i] ushr 24) and 0xFF) > 127) 1f else 0f
-        buffer.put(i, if (invert) 1f - hole else hole)
+        values[i] = if (invert) 1f - hole else hole
     }
+    val buffer = directFloatBuffer(values.size)
+    buffer.put(values)
     buffer.rewind()
     return buffer
 }
 
 private fun chwToBitmap(buffer: FloatBuffer, size: Int, scale: Float, offset: Float): Bitmap {
     val plane = size * size
+    val values = FloatArray(3 * plane)
+    buffer.rewind()
+    buffer.get(values)
     val pixels = IntArray(plane)
     for (i in 0 until plane) {
-        val red = (buffer.get(i) * scale + offset).roundToInt().coerceIn(0, 255)
-        val green = (buffer.get(plane + i) * scale + offset).roundToInt().coerceIn(0, 255)
-        val blue = (buffer.get(2 * plane + i) * scale + offset).roundToInt().coerceIn(0, 255)
+        val red = (values[i] * scale + offset).roundToInt().coerceIn(0, 255)
+        val green = (values[plane + i] * scale + offset).roundToInt().coerceIn(0, 255)
+        val blue = (values[2 * plane + i] * scale + offset).roundToInt().coerceIn(0, 255)
         pixels[i] = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
     }
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)

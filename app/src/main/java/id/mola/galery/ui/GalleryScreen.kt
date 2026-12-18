@@ -4172,7 +4172,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
                         pack = FeatureModel,
-                        name = "Mola Galery Feature",
+                        name = "Mola Enhance Feature",
                         onConfirm = { resetConfirm = it }
                     )
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
@@ -4184,7 +4184,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
                         pack = AiEraserModel,
-                        name = "AI Eraser",
+                        name = "Mola Eraser Feature",
                         onConfirm = { resetConfirm = it }
                     )
                 }

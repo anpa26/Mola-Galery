@@ -77,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.BlendMode
@@ -88,6 +89,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -103,6 +106,8 @@ import id.mola.galery.data.AiEnhance
 import id.mola.galery.data.EraserStroke
 import id.mola.galery.data.AiEraserModel
 import id.mola.galery.data.FeatureModel
+import id.mola.galery.data.ModelTier
+import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.StabilizerModel
 import id.mola.galery.data.MagicEraser
 import id.mola.galery.data.VideoStabilize
@@ -508,6 +513,10 @@ fun PhotoEditor(
     var stabilizeQuality by remember { mutableStateOf(50f) }
     var stabilizedFile by remember(item.uri) { mutableStateOf<java.io.File?>(null) }
     var aiMode by remember(item.uri) { mutableIntStateOf(0) }
+    var enhanceTier by remember(item.uri) { mutableStateOf(FeatureModel.effectiveTier(context)) }
+    var eraserTier by remember(item.uri) { mutableStateOf(AiEraserModel.effectiveTier(context)) }
+    var stabilizerTier by remember(item.uri) { mutableStateOf(StabilizerModel.effectiveTier(context)) }
+    var modelDropdown by remember { mutableStateOf<ModelDropdownRequest?>(null) }
     var brushSize by remember { mutableIntStateOf(35) }
     var eraserStrokes by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var eraserRedo by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
@@ -520,7 +529,7 @@ fun PhotoEditor(
     var future by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
 
     LaunchedEffect(enhanceMessage) {
-        if (enhanceMessage != null) {
+        if (enhanceMessage != null && enhanceMessage != "Cancelling...") {
             delay(3500)
             enhanceMessage = null
         }
@@ -1239,6 +1248,20 @@ fun PhotoEditor(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Stabilize", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(modifier = Modifier.weight(1f))
+                            stabilizerTier?.let { tier ->
+                                ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
+                                    modelDropdown = ModelDropdownRequest(
+                                        pack = StabilizerModel,
+                                        tiers = StabilizerModel.downloadedTiers(context),
+                                        selected = tier,
+                                        anchor = anchor
+                                    ) { chosen ->
+                                        StabilizerModel.setSelectedTier(context, chosen)
+                                        stabilizerTier = chosen
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             Box(
                                 modifier = Modifier.height(34.dp)
                                     .liquidGlass(
@@ -1252,6 +1275,7 @@ fun PhotoEditor(
                                     ) {
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
+                                            enhanceMessage = "Cancelling..."
                                         } else if (!StabilizerModel.isDownloaded(context)) {
                                             enhanceMessage =
                                                 "Mola Stabilizer Feature model not downloaded yet."
@@ -1345,7 +1369,7 @@ fun PhotoEditor(
                                                 indication = null,
                                                 enabled = enhanceProgress == null
                                             ) { aiMode = mode }
-                                            .padding(horizontal = 13.dp),
+                                            .padding(horizontal = 11.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
@@ -1357,6 +1381,37 @@ fun PhotoEditor(
                                 }
                             }
                             Spacer(modifier = Modifier.weight(1f))
+                            if (aiMode == 0) {
+                                enhanceTier?.let { tier ->
+                                    ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
+                                        modelDropdown = ModelDropdownRequest(
+                                            pack = FeatureModel,
+                                            tiers = FeatureModel.downloadedTiers(context),
+                                            selected = tier,
+                                            anchor = anchor
+                                        ) { chosen ->
+                                            FeatureModel.setSelectedTier(context, chosen)
+                                            enhanceTier = chosen
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                            } else {
+                                eraserTier?.let { tier ->
+                                    ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
+                                        modelDropdown = ModelDropdownRequest(
+                                            pack = AiEraserModel,
+                                            tiers = AiEraserModel.downloadedTiers(context),
+                                            selected = tier,
+                                            anchor = anchor
+                                        ) { chosen ->
+                                            AiEraserModel.setSelectedTier(context, chosen)
+                                            eraserTier = chosen
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                            }
                             val actionEnabled = enhanceProgress != null ||
                                 (aiMode == 0 && !item.video) ||
                                 (aiMode == 1)
@@ -1378,9 +1433,10 @@ fun PhotoEditor(
                                     ) {
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
+                                            enhanceMessage = "Cancelling..."
                                         } else if (aiMode == 1 && !AiEraserModel.isDownloaded(context)) {
                                             enhanceMessage =
-                                                "AI Eraser model not downloaded yet."
+                                                "Mola Eraser Feature model not downloaded yet."
                                         } else if (aiMode == 1 && eraserStrokes.isEmpty()) {
                                             enhanceMessage = "Paint over what you want to erase first."
                                         } else if (aiMode == 1) {
@@ -1428,7 +1484,7 @@ fun PhotoEditor(
                                             }
                                         } else if (!FeatureModel.isDownloaded(context)) {
                                             enhanceMessage =
-                                                "Mola Galery Feature model not downloaded yet."
+                                                "Mola Enhance Feature model not downloaded yet."
                                         } else {
                                             enhanceMessage = null
                                             enhanceProgress = 0f
@@ -1700,7 +1756,114 @@ fun PhotoEditor(
             }
         }
     }
+
+    modelDropdown?.let { request ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    modelDropdown = null
+                }
+        ) {
+            val density = LocalDensity.current
+            val popupWidth = 176.dp
+            val popupHeight = 44.dp * request.tiers.size + 12.dp
+            val anchorLeft = with(density) { request.anchor.left.toDp() }
+            val anchorRight = with(density) { request.anchor.right.toDp() }
+            val anchorTop = with(density) { request.anchor.top.toDp() }
+            val popupX = if (anchorRight > maxWidth / 2) {
+                (anchorRight - popupWidth).coerceAtLeast(16.dp)
+            } else {
+                anchorLeft.coerceAtMost(maxWidth - popupWidth - 16.dp)
+            }
+            val popupY = (anchorTop - popupHeight - 8.dp).coerceAtLeast(16.dp)
+            Column(
+                modifier = Modifier
+                    .offset(x = popupX, y = popupY)
+                    .width(popupWidth)
+                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
+                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .padding(vertical = 6.dp)
+            ) {
+                request.tiers.forEachIndexed { index, tier ->
+                    if (index > 0) EditorMenuDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                request.onSelect(tier)
+                                modelDropdown = null
+                            }
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.width(16.dp), contentAlignment = Alignment.Center) {
+                            if (tier == request.selected) CheckIcon(Color.White, Modifier.size(15.dp))
+                        }
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Text(
+                            text = tier.label,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
         }
+    }
+        }
+    }
+}
+
+private data class ModelDropdownRequest(
+    val pack: OptionalModelPack,
+    val tiers: List<ModelTier>,
+    val selected: ModelTier,
+    val anchor: Rect,
+    val onSelect: (ModelTier) -> Unit
+)
+
+@Composable
+private fun ModelTierPill(tier: ModelTier, enabled: Boolean, onClick: (Rect) -> Unit) {
+    var anchor by remember { mutableStateOf<Rect?>(null) }
+    Row(
+        modifier = Modifier
+            .height(34.dp)
+            .onGloballyPositioned { anchor = it.boundsInRoot() }
+            .liquidGlass(RoundedCornerShape(50), tintAlpha = if (enabled) 0.32f else 0.12f, blurDp = 2f)
+            .border(
+                0.5.dp,
+                Color.White.copy(alpha = if (enabled) 0.35f else 0.15f),
+                RoundedCornerShape(50)
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = enabled
+            ) { anchor?.let(onClick) }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = tier.label,
+            color = if (enabled) Color.White else Color(0xFF8E8E93),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        ChevronIcon(
+            if (enabled) Color.White else Color(0xFF8E8E93),
+            Modifier.size(14.dp),
+            down = true
+        )
     }
 }
 
@@ -2208,9 +2371,11 @@ private fun EditorVideoPreview(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val currentPlaying by rememberUpdatedState(playing)
     var videoRatio by remember(uri) {
         mutableStateOf(if (widthPx > 0 && heightPx > 0) widthPx.toFloat() / heightPx.toFloat() else 16f / 9f)
     }
+    var errorRetries by remember(uri) { mutableIntStateOf(0) }
     val player = remember(uri) {
         androidx.media3.exoplayer.ExoPlayer.Builder(context)
             .setLoadControl(
@@ -2221,14 +2386,31 @@ private fun EditorVideoPreview(
             )
             .setTrackSelector(
                 androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
-                    setParameters(buildUponParameters().setMaxVideoSize(1280, 720))
+                    setParameters(buildUponParameters().setMaxVideoSize(1920, 1920))
                 }
             )
             .build().apply {
             volume = 0f
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
+            playWhenReady = currentPlaying
+            setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
             setVideoScalingMode(androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             addListener(object : androidx.media3.common.Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == androidx.media3.common.Player.STATE_READY && currentPlaying) {
+                        play()
+                    }
+                }
+
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    if (errorRetries < 2) {
+                        errorRetries++
+                        seekTo(0)
+                        prepare()
+                        if (currentPlaying) play()
+                    }
+                }
+
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         val displayRatio = videoSize.width.toFloat() / videoSize.height.toFloat() *
@@ -2260,10 +2442,7 @@ private fun EditorVideoPreview(
         val viewWidth = if (ratio > boxRatio) maxWidth else maxHeight * ratio
         val viewHeight = if (ratio > boxRatio) maxWidth / ratio else maxHeight
         Box(
-            modifier = Modifier.size(viewWidth, viewHeight)
-                .pointerInput(uri) {
-                    detectTapGestures(onTap = { onTogglePlay() })
-                },
+            modifier = Modifier.size(viewWidth, viewHeight),
             contentAlignment = Alignment.Center
         ) {
             AndroidView(
@@ -2274,6 +2453,12 @@ private fun EditorVideoPreview(
                     }
                 },
                 modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .pointerInput(uri) {
+                        detectTapGestures(onTap = { onTogglePlay() })
+                    }
             )
             if (!playing && showPlayIcon) {
                 Box(

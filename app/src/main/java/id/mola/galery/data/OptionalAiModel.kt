@@ -120,6 +120,10 @@ abstract class OptionalModelPack(
             .filter { it in tiers }
             .firstOrNull { isTierDownloaded(context, it) }
 
+    fun downloadedTiers(context: Context): List<ModelTier> =
+        listOf(ModelTier.LIGHT, ModelTier.BALANCED, ModelTier.SMART, ModelTier.ULTRA)
+            .filter { it in tiers && isTierDownloaded(context, it) }
+
     fun isDownloaded(context: Context): Boolean = downloadedTier(context) != null
 
     fun selectedTier(context: Context): ModelTier {
@@ -565,7 +569,7 @@ object FeatureModel : OptionalModelPack(
     packKey = "feature",
     dirName = "feature",
     baseUrl = "",
-    displayName = "Mola Galery Feature",
+    displayName = "Mola Enhance Feature",
     notificationId = MolaNotifications.FEATURE_DOWNLOAD_ID,
     showCompute = false,
     tiers = mapOf(
@@ -699,7 +703,7 @@ object AiEraserModel : OptionalModelPack(
     packKey = "ai-eraser",
     dirName = "ai-eraser",
     baseUrl = "",
-    displayName = "AI Eraser",
+    displayName = "Mola Eraser Feature",
     notificationId = MolaNotifications.ERASER_DOWNLOAD_ID,
     showCompute = false,
     tiers = mapOf(

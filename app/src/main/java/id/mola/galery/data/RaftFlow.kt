@@ -14,16 +14,19 @@ class RaftFlow(private val context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private var session: OrtSession
     private var plainCpu = false
+    val tier: ModelTier? = StabilizerModel.effectiveTier(context)
     private val fileName: String
     private val pixels = IntArray(480 * 360)
-    private val buffer1: FloatBuffer = ByteBuffer.allocateDirect(3 * 480 * 360 * 4)
+    private val scratch = FloatArray(3 * 480 * 360)
+    private var buffer1: FloatBuffer = ByteBuffer.allocateDirect(3 * 480 * 360 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
-    private val buffer2: FloatBuffer = ByteBuffer.allocateDirect(3 * 480 * 360 * 4)
+    private var buffer2: FloatBuffer = ByteBuffer.allocateDirect(3 * 480 * 360 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private var cachedBitmap: Bitmap? = null
     private val dxs = FloatArray(60 * 45)
     private val dys = FloatArray(60 * 45)
     init {
-        fileName = when (StabilizerModel.effectiveTier(context)) {
+        fileName = when (tier) {
             ModelTier.LIGHT -> "fastflownet.onnx"
             ModelTier.BALANCED -> "neuflow.onnx"
             ModelTier.SMART -> "raft_large.onnx"
@@ -57,8 +60,14 @@ class RaftFlow(private val context: Context) {
         val width = first.width
         val height = first.height
         val shape = longArrayOf(1, 3, height.toLong(), width.toLong())
-        toBuffer(first, buffer1)
-        toBuffer(second, buffer2)
+        if (first === cachedBitmap) {
+            buffer1.rewind()
+            toBuffer(second, buffer2)
+        } else {
+            cachedBitmap = null
+            toBuffer(first, buffer1)
+            toBuffer(second, buffer2)
+        }
         val result = try {
             runOnce(shape)
         } catch (error: ai.onnxruntime.OrtException) {
@@ -76,30 +85,38 @@ class RaftFlow(private val context: Context) {
         }
         try {
             val flowTensor = result[0] as OnnxTensor
-                val flow = flowTensor.floatBuffer
-                val plane = width * height
-                val step = 8
-                var count = 0
-                var y = 0
-                while (y < height) {
-                    var x = 0
-                    while (x < width) {
-                        val offset = y * width + x
-                        val dx = flow.get(offset)
-                        val dy = flow.get(plane + offset)
-                        if (abs(dx) < 48f && abs(dy) < 48f) {
-                            dxs[count] = dx
-                            dys[count] = dy
-                            count++
-                        }
-                        x += step
+            val flow = flowTensor.floatBuffer
+            val plane = width * height
+            val step = 16
+            var count = 0
+            var y = 0
+            while (y < height) {
+                var x = 0
+                while (x < width) {
+                    val offset = y * width + x
+                    val dx = flow.get(offset)
+                    val dy = flow.get(plane + offset)
+                    if (abs(dx) < 48f && abs(dy) < 48f) {
+                        dxs[count] = dx
+                        dys[count] = dy
+                        count++
                     }
-                    y += step
+                    x += step
                 }
-                if (count == 0) return 0f to 0f
+                y += step
+            }
+            val motion = if (count == 0) {
+                0f to 0f
+            } else {
                 val scaleX = originalWidth.toFloat() / width
                 val scaleY = originalHeight.toFloat() / height
-                return median(dxs, count) * scaleX to median(dys, count) * scaleY
+                median(dxs, count) * scaleX to median(dys, count) * scaleY
+            }
+            val swap = buffer1
+            buffer1 = buffer2
+            buffer2 = swap
+            cachedBitmap = second
+            return motion
         } finally {
             result.close()
         }
@@ -124,10 +141,12 @@ class RaftFlow(private val context: Context) {
         val plane = width * height
         for (i in pixels.indices) {
             val pixel = pixels[i]
-            buffer.put(i, ((pixel shr 16) and 0xFF).toFloat())
-            buffer.put(plane + i, ((pixel shr 8) and 0xFF).toFloat())
-            buffer.put(2 * plane + i, (pixel and 0xFF).toFloat())
+            scratch[i] = ((pixel shr 16) and 0xFF).toFloat()
+            scratch[plane + i] = ((pixel shr 8) and 0xFF).toFloat()
+            scratch[2 * plane + i] = (pixel and 0xFF).toFloat()
         }
+        buffer.clear()
+        buffer.put(scratch, 0, 3 * plane)
         buffer.rewind()
         return buffer
     }

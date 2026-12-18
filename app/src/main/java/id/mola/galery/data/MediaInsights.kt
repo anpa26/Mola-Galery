@@ -1204,8 +1204,11 @@ private suspend fun detectVision(
                 (toyLabel >= 0.78f || statueLabel >= 0.78f || clipToyStatue))
         val livingFaces = if (nonLiving) emptyList() else faces
 
+        val verdict = embedder?.verdict(bitmap)
+        val verdictFiction = verdict != null && (verdict.anime || verdict.illustration ||
+            verdict.screenshot || verdict.toy || verdict.statue || verdict.document)
         val embeddings = mutableListOf<FloatArray>()
-        if (embedder != null && !nonLiving) {
+        if (embedder != null && !nonLiving && !verdictFiction) {
             for (face in livingFaces.filter { it.score >= 0.65f }.take(8)) {
                 if (face.box.width() < 36f || face.box.height() < 36f) continue
                 val embedding = runCatching {
@@ -1222,14 +1225,16 @@ private suspend fun detectVision(
             (clipPerson >= max(clipAnime, clipScreen) - 0.01f &&
                 clipPerson >= max(clipScore("toy"), clipScore("statue")) - 0.04f)
         val corroboratedFaces = livingFaces
-        val verdict = embedder?.verdict(bitmap)
-        val verdictFiction = verdict != null && (verdict.anime || verdict.illustration ||
-            verdict.screenshot || verdict.toy || verdict.statue || verdict.document)
-        val hasPerson = (verdict?.realPerson == true && !verdictFiction && !nonLiving) ||
-            (!nonLiving && !verdictFiction && clipPersonWins && (corroboratedFaces.isNotEmpty() ||
+        val verdictDeniesPerson = verdict != null && !verdict.realPerson
+        val fallbackPerson = corroboratedFaces.isNotEmpty() ||
             (personObject != null && (clipScores != null || personObject.score >= 0.62f ||
                 labelPerson)) ||
-            labelPerson))
+            labelPerson
+        val strongFallbackPerson = labelPerson ||
+            (corroboratedFaces.any { it.score >= 0.75f } && realPersonEvidence >= 0.60f)
+        val hasPerson = (verdict?.realPerson == true && !verdictFiction && !nonLiving) ||
+            (!nonLiving && !verdictFiction && clipPersonWins && fallbackPerson &&
+                (!verdictDeniesPerson || strongFallbackPerson))
 
         fun overlapRatio(a: RectF, b: RectF): Float {
             val overlap = RectF()
@@ -1315,8 +1320,9 @@ private suspend fun detectVision(
             }
         }
         if (!isPet && !nonLiving && !hasPerson) {
+            val animalLabelFloor = if (verdict != null && !verdict.realAnimal) 0.90f else 0.72f
             val strongAnimalLabel = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
-                (labels[name] ?: 0f) >= max(threshold + 0.12f, 0.72f)
+                (labels[name] ?: 0f) >= max(threshold + 0.12f, animalLabelFloor)
             }
             isPet = strongAnimalLabel && clipAnimalWins(clipScores) &&
                 (clipScores == null || clipAnimal >= clipPerson - 0.01f)
@@ -1875,7 +1881,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + locationGranted + "|vision11"
+        "|" + locationGranted + "|vision12"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -1928,14 +1934,15 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v11:" + key) in faceScanned
+        val faceCached = ("v12:" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v11:" + key &&
-                it != "analysis-v11:" + key &&
+            it.endsWith(":" + key) && it != "v12:" + key &&
+                it != "analysis-v12:" + key &&
                 (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
-                    it.startsWith("v10") || it.startsWith("analysis-v10"))
+                    it.startsWith("v10") || it.startsWith("v11") ||
+                    it.startsWith("analysis-v10") || it.startsWith("analysis-v11"))
         }
         if (staleFaceMarkers.isNotEmpty()) {
             faceScanned.removeAll(staleFaceMarkers.toSet()); dirty = true
@@ -1944,9 +1951,9 @@ private suspend fun scanMediaInsightsLocked(
         val analysisRetryAt = analysisFailed[key]?.second ?: 0L
         val cachedAnalysis = photoAnalysis[item.uriString]
         val analysisCached = (cachedAnalysis != null && cachedAnalysis.screenScore >= 0f &&
-            ("analysis-v11:" + key) in faceScanned) ||
+            ("analysis-v12:" + key) in faceScanned) ||
             analysisRetryAt > nowMs
-        val ocrCached = "ocr9:" + key in ocrScanned
+        val ocrCached = "ocr10:" + key in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
         val placeRetryAt = placeFailed[key]?.second ?: 0L
         val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned ||
@@ -2092,11 +2099,11 @@ private suspend fun scanMediaInsightsLocked(
                     embeddings.remove(uri)
                 }
             }
-            faceScanned.add("v11:" + work.key)
+            faceScanned.add("v12:" + work.key)
             if (vision.analysis != null) {
                 photoAnalysis[uri] = vision.analysis
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v11:" + work.key)
+                faceScanned.add("analysis-v12:" + work.key)
             } else if (work.analysis) {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =
@@ -2116,7 +2123,7 @@ private suspend fun scanMediaInsightsLocked(
                     textScore = max(analyzed.first!!.textScore, previous?.textScore ?: -1f)
                 )
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v11:" + work.key)
+                faceScanned.add("analysis-v12:" + work.key)
             } else {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =
@@ -2137,7 +2144,7 @@ private suspend fun scanMediaInsightsLocked(
             }
             val normalized = normalizeSearchText(rawText).take(3000)
             if (normalized.isNotBlank()) ocrTexts[uri] = normalized else ocrTexts.remove(uri)
-            ocrScanned.add("ocr9:" + work.key)
+            ocrScanned.add("ocr10:" + work.key)
         }
         val placePoint = locations[uri] ?: if (item.lat != 0.0 || item.lng != 0.0) {
             item.lat to item.lng

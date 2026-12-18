@@ -39,6 +39,29 @@ object VideoStabilize {
     private const val MAX_FRAMES = 3600
     private const val ZOOM = 1.09f
 
+    @Volatile
+    private var cachedFlow: RaftFlow? = null
+
+    private fun obtainFlow(context: Context): RaftFlow? {
+        val tier = StabilizerModel.effectiveTier(context)
+        synchronized(this) {
+            val cached = cachedFlow
+            if (cached != null && cached.tier == tier) return cached
+            cached?.close()
+            cachedFlow = null
+            val created = runCatching { RaftFlow(context) }.getOrNull()
+            cachedFlow = created
+            return created
+        }
+    }
+
+    private fun evictFlow(flow: RaftFlow) {
+        synchronized(this) {
+            if (cachedFlow === flow) cachedFlow = null
+        }
+        flow.close()
+    }
+
     suspend fun stabilize(
         context: Context,
         uri: Uri,
@@ -106,8 +129,8 @@ object VideoStabilize {
         onProgress: (Float) -> Unit
     ): List<Pair<Float, Float>> {
         val q = quality.coerceIn(10f, 100f) / 100f
-        val sampleFps = 2f + q * 6f
-        val maxSamples = (60f + q * 180f).roundToInt()
+        val sampleFps = 1.5f + q * 4.5f
+        val maxSamples = (45f + q * 135f).roundToInt()
         val analysisWidth = 480
         val analysisHeight = 360
         val step = max(
@@ -123,7 +146,7 @@ object VideoStabilize {
         if (sampleIndices.last() != frameCount - 1) sampleIndices.add(frameCount - 1)
         val sampleX = FloatArray(sampleIndices.size)
         val sampleY = FloatArray(sampleIndices.size)
-        var raft: RaftFlow? = runCatching { RaftFlow(context) }.getOrNull()
+        var raft: RaftFlow? = obtainFlow(context)
         var previousBitmap: Bitmap? = null
         var previousGray: IntArray? = null
         var sumX = 0f
@@ -143,6 +166,7 @@ object VideoStabilize {
                             .also { if (it != frame && !frame.isRecycled) frame.recycle() }
                     }
                 }.getOrNull() ?: continue
+                currentCoroutineContext().ensureActive()
                 val previous = previousBitmap
                 if (previous != null) {
                     var motion: Pair<Float, Float>? = null
@@ -150,7 +174,7 @@ object VideoStabilize {
                     if (engine != null) {
                         motion = runCatching { engine.medianMotion(previous, scaled) }
                             .getOrElse {
-                                engine.close()
+                                evictFlow(engine)
                                 raft = null
                                 null
                             }
@@ -173,7 +197,6 @@ object VideoStabilize {
                 onProgress((position + 1).toFloat() / sampleIndices.size)
             }
         } finally {
-            raft?.close()
             previousBitmap?.let { if (!it.isRecycled) it.recycle() }
         }
         val cumulativeX = FloatArray(frameCount)
@@ -202,9 +225,11 @@ object VideoStabilize {
         val scaleY = height.toFloat() / analysisHeight
         val maxShiftX = width * (ZOOM - 1f) / 2f * 0.92f
         val maxShiftY = height * (ZOOM - 1f) / 2f * 0.92f
+        val prefixX = prefixSums(cumulativeX)
+        val prefixY = prefixSums(cumulativeY)
         return List(frameCount) { i ->
-            val smoothX = movingAverage(cumulativeX, i, window, frameCount)
-            val smoothY = movingAverage(cumulativeY, i, window, frameCount)
+            val smoothX = movingAverage(prefixX, i, window, frameCount)
+            val smoothY = movingAverage(prefixY, i, window, frameCount)
             val correctionX = ((smoothX - cumulativeX[i]) * scaleX * amount)
                 .coerceIn(-maxShiftX, maxShiftX)
             val correctionY = ((smoothY - cumulativeY[i]) * scaleY * amount)
@@ -286,13 +311,17 @@ object VideoStabilize {
         return sorted[sorted.size / 2]
     }
 
-    private fun movingAverage(values: FloatArray, index: Int, window: Int, count: Int): Float {
+    private fun prefixSums(values: FloatArray): FloatArray {
+        val prefix = FloatArray(values.size + 1)
+        for (i in values.indices) prefix[i + 1] = prefix[i] + values[i]
+        return prefix
+    }
+
+    private fun movingAverage(prefix: FloatArray, index: Int, window: Int, count: Int): Float {
         val half = window / 2
         val start = max(0, index - half)
         val end = min(count - 1, index + half)
-        var sum = 0f
-        for (i in start..end) sum += values[i]
-        return sum / (end - start + 1)
+        return (prefix[end + 1] - prefix[start]) / (end - start + 1)
     }
 
     private suspend fun render(
@@ -343,8 +372,11 @@ object VideoStabilize {
                 }
             }
             val bufferInfo = MediaCodec.BufferInfo()
-            fun drain(endOfStream: Boolean) {
+            suspend fun drain(endOfStream: Boolean) {
+                val deadline = System.currentTimeMillis() + 5000
                 while (true) {
+                    currentCoroutineContext().ensureActive()
+                    if (endOfStream && System.currentTimeMillis() > deadline) return
                     val index = encoder.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000 else 0)
                     when {
                         index == MediaCodec.INFO_TRY_AGAIN_LATER -> {
@@ -380,20 +412,24 @@ object VideoStabilize {
                 var index = 0
                 while (index < frameCount) {
                     currentCoroutineContext().ensureActive()
-                    val batch = min(3, frameCount - index)
+                    val batch = min(2, frameCount - index)
                     val frames = runCatching { retriever.getFramesAtIndex(index, batch) }
                         .getOrNull() ?: emptyList()
                     if (frames.isEmpty()) break
-                    for (frame in frames) {
-                        if (index >= frameCount) break
-                        currentCoroutineContext().ensureActive()
-                        val correction = corrections[index]
-                        val ptsNs = (index * 1_000_000_000.0 / fps).toLong()
-                        renderer.draw(frame, correction.first, correction.second, ZOOM, ptsNs)
-                        if (!frame.isRecycled) frame.recycle()
-                        drain(false)
-                        index++
-                        onProgress(index.toFloat() / frameCount * 0.92f)
+                    try {
+                        for (frame in frames) {
+                            if (index >= frameCount) break
+                            currentCoroutineContext().ensureActive()
+                            val correction = corrections[index]
+                            val ptsNs = (index * 1_000_000_000.0 / fps).toLong()
+                            renderer.draw(frame, correction.first, correction.second, ZOOM, ptsNs)
+                            if (!frame.isRecycled) frame.recycle()
+                            drain(false)
+                            index++
+                            onProgress(index.toFloat() / frameCount * 0.92f)
+                        }
+                    } finally {
+                        frames.forEach { if (!it.isRecycled) it.recycle() }
                     }
                 }
             } finally {
@@ -420,10 +456,12 @@ object VideoStabilize {
         }
     }
 
-    private fun copyAudio(extractor: MediaExtractor, muxer: MediaMuxer, track: Int) {
+    private suspend fun copyAudio(extractor: MediaExtractor, muxer: MediaMuxer, track: Int) {
         val buffer = ByteBuffer.allocate(1024 * 1024)
         val info = MediaCodec.BufferInfo()
+        var samples = 0
         while (true) {
+            if (++samples % 64 == 0) currentCoroutineContext().ensureActive()
             val size = extractor.readSampleData(buffer, 0)
             if (size < 0) break
             info.offset = 0
@@ -475,6 +513,11 @@ private class SurfaceRenderer(surface: Surface, private val width: Int, private 
     private val textureId: Int
     private val positionBuffer: FloatBuffer
     private val texBuffer: FloatBuffer
+    private val positionHandle: Int
+    private val texHandle: Int
+    private val textureHandle: Int
+    private val zoomHandle: Int
+    private val offsetHandle: Int
     private var textureAllocated = false
 
     init {
@@ -514,6 +557,11 @@ private class SurfaceRenderer(surface: Surface, private val width: Int, private 
         GLES20.glAttachShader(program, vertexShader)
         GLES20.glAttachShader(program, fragmentShader)
         GLES20.glLinkProgram(program)
+        positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+        texHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
+        textureHandle = GLES20.glGetUniformLocation(program, "uTexture")
+        zoomHandle = GLES20.glGetUniformLocation(program, "uZoom")
+        offsetHandle = GLES20.glGetUniformLocation(program, "uOffset")
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
         textureId = textures[0]
@@ -555,16 +603,14 @@ private class SurfaceRenderer(surface: Surface, private val width: Int, private 
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
             textureAllocated = bitmap.width == width && bitmap.height == height
         }
-        val positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
-        val texHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
         GLES20.glEnableVertexAttribArray(positionHandle)
         GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 0, positionBuffer)
         GLES20.glEnableVertexAttribArray(texHandle)
         GLES20.glVertexAttribPointer(texHandle, 2, GLES20.GL_FLOAT, false, 0, texBuffer)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTexture"), 0)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uZoom"), zoom)
+        GLES20.glUniform1i(textureHandle, 0)
+        GLES20.glUniform1f(zoomHandle, zoom)
         GLES20.glUniform2f(
-            GLES20.glGetUniformLocation(program, "uOffset"),
+            offsetHandle,
             shiftX / width * 2f,
             -shiftY / height * 2f
         )

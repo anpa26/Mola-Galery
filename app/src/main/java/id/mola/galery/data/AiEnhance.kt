@@ -32,6 +32,29 @@ object AiEnhance {
     private const val OVERLAP = 16
     private const val SCALE = 4
 
+    private class CachedSession(
+        val fileName: String,
+        var session: OrtSession,
+        var plainCpu: Boolean = false
+    )
+
+    @Volatile
+    private var cachedSession: CachedSession? = null
+
+    private fun obtainSession(context: Context, fileName: String, modelPath: String): CachedSession {
+        synchronized(this) {
+            val cached = cachedSession
+            if (cached != null && cached.fileName == fileName) return cached
+            cached?.let { runCatching { it.session.close() } }
+            val created = CachedSession(
+                fileName,
+                createOrtSession(context, FeatureModel, modelPath, threads = 6)
+            )
+            cachedSession = created
+            return created
+        }
+    }
+
     suspend fun enhance(
         context: Context,
         uri: Uri,
@@ -41,7 +64,7 @@ object AiEnhance {
     ): Bitmap {
         if (!FeatureModel.isDownloaded(context)) {
             throw IllegalStateException(
-                "Mola Galery Feature model not downloaded yet."
+                "Mola Enhance Feature model not downloaded yet."
             )
         }
         val source = decodeCapped(context, uri, outScale)
@@ -137,11 +160,9 @@ object AiEnhance {
         }
         val modelPath = FeatureModel.file(context, fileName).absolutePath
         val environment = OrtEnvironment.getEnvironment()
-        var session = createOrtSession(
-            context, FeatureModel, modelPath,
-            threads = 6
-        )
-        var plainCpu = false
+        val cached = obtainSession(context, fileName, modelPath)
+        var session = cached.session
+        var plainCpu = cached.plainCpu
         try {
             val inputInfo = session.inputInfo.values.first().info as ai.onnxruntime.TensorInfo
             val fp16 = inputInfo.type == ai.onnxruntime.OnnxJavaType.FLOAT16
@@ -156,14 +177,17 @@ object AiEnhance {
             val outWidth = source.width * SCALE
             val outHeight = source.height * SCALE
             val outPixels = IntArray(outWidth * outHeight)
+            val plane = tileSize * tileSize
+            val values = FloatArray(3 * plane)
+            val tileOutput = FloatArray(3 * tileSize * SCALE * tileSize * SCALE)
+            val inputBuffer = ByteBuffer.allocateDirect(values.size * 4)
+                .order(ByteOrder.nativeOrder())
             var done = 0
             for (tileY in 0 until tilesY) {
                 for (tileX in 0 until tilesX) {
                     currentCoroutineContext().ensureActive()
                     val startX = tileX * step - OVERLAP
                     val startY = tileY * step - OVERLAP
-                    val plane = tileSize * tileSize
-                    val values = FloatArray(3 * plane)
                     for (y in 0 until tileSize) {
                         val sourceY = (startY + y).coerceIn(0, source.height - 1)
                         for (x in 0 until tileSize) {
@@ -178,19 +202,20 @@ object AiEnhance {
                     fun runTile(): FloatArray {
                         val shape = longArrayOf(1, 3, tileSize.toLong(), tileSize.toLong())
                         val tensor = if (fp16) {
-                            val buffer = ByteBuffer.allocateDirect(values.size * 2)
-                                .order(ByteOrder.nativeOrder())
-                            for (value in values) buffer.putShort(floatToHalf(value).toShort())
-                            buffer.rewind()
+                            inputBuffer.clear()
+                            for (value in values) inputBuffer.putShort(floatToHalf(value).toShort())
+                            inputBuffer.flip()
                             OnnxTensor.createTensor(
-                                environment, buffer, shape, ai.onnxruntime.OnnxJavaType.FLOAT16
+                                environment, inputBuffer, shape,
+                                ai.onnxruntime.OnnxJavaType.FLOAT16
                             )
                         } else {
-                            val buffer = ByteBuffer.allocateDirect(values.size * 4)
-                                .order(ByteOrder.nativeOrder())
-                            buffer.asFloatBuffer().put(values)
-                            buffer.rewind()
-                            OnnxTensor.createTensor(environment, buffer.asFloatBuffer(), shape)
+                            inputBuffer.clear()
+                            inputBuffer.asFloatBuffer().put(values)
+                            inputBuffer.rewind()
+                            OnnxTensor.createTensor(
+                                environment, inputBuffer.asFloatBuffer(), shape
+                            )
                         }
                         try {
                             val result = session.run(mapOf(session.inputNames.first() to tensor))
@@ -207,18 +232,17 @@ object AiEnhance {
                                             outShape.joinToString("x")
                                     )
                                 }
-                                val output = FloatArray(3 * outTile * outTile)
                                 if (fp16) {
                                     val buffer = outputTensor.byteBuffer
                                         .order(ByteOrder.nativeOrder())
-                                    for (i in output.indices) {
-                                        output[i] =
+                                    for (i in tileOutput.indices) {
+                                        tileOutput[i] =
                                             halfToFloat(buffer.getShort(i * 2).toInt() and 0xFFFF)
                                     }
                                 } else {
-                                    outputTensor.floatBuffer.get(output)
+                                    outputTensor.floatBuffer.get(tileOutput)
                                 }
-                                return output
+                                return tileOutput
                             } finally {
                                 result.close()
                             }
@@ -237,6 +261,8 @@ object AiEnhance {
                             threads = 6,
                             forcePlainCpu = true
                         )
+                        cached.session = session
+                        cached.plainCpu = true
                         runTile()
                     }
                     val outTile = tileSize * SCALE
@@ -266,8 +292,14 @@ object AiEnhance {
             val resultBitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
             resultBitmap.setPixels(outPixels, 0, outWidth, 0, 0, outWidth, outHeight)
             return resultBitmap
-        } finally {
-            session.close()
+        } catch (error: Throwable) {
+            if (error !is CancellationException) {
+                synchronized(this) {
+                    if (cachedSession === cached) cachedSession = null
+                }
+                runCatching { session.close() }
+            }
+            throw error
         }
     }
 
