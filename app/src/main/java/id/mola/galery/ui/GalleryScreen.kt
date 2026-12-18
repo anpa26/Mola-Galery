@@ -4370,7 +4370,7 @@ fun WallpaperEngineSettings() {
     val prefs = remember {
         context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
     }
-    var gyro by remember { mutableStateOf(prefs.getBoolean("wallpaper_gyro", true)) }
+    var gyro by remember { mutableStateOf(prefs.getBoolean("wallpaper_gyro", false)) }
     var panorama by remember { mutableStateOf(prefs.getBoolean("wallpaper_panorama", false)) }
     val values = remember {
         androidx.compose.runtime.mutableStateMapOf<String, Int>().apply {
@@ -4400,31 +4400,33 @@ fun WallpaperEngineSettings() {
             panorama = it
             prefs.edit().putBoolean("wallpaper_panorama", it).apply()
         }
-        WallpaperDivider()
-        WallpaperSectionLabel("Movement")
-        WallpaperValueStepper(values, prefs, "Parallax Intensity", "wallpaper_intensity", 0, 100)
-        WallpaperDivider()
-        WallpaperValueStepper(values, prefs, "Left Distance", "wallpaper_left_distance", 0, 200)
-        WallpaperDivider()
-        WallpaperValueStepper(values, prefs, "Right Distance", "wallpaper_right_distance", 0, 200)
-        WallpaperDivider()
-        WallpaperValueStepper(values, prefs, "Up Distance", "wallpaper_up_distance", 0, 200)
-        WallpaperDivider()
-        WallpaperValueStepper(values, prefs, "Down Distance", "wallpaper_down_distance", 0, 200)
-        WallpaperDivider()
-        WallpaperSectionLabel("Sensitivity")
-        WallpaperValueStepper(values, prefs, "Left Sensitivity", "wallpaper_left_sensitivity", 0, 200)
-        WallpaperDivider()
-        WallpaperValueStepper(values, prefs, "Right Sensitivity", "wallpaper_right_sensitivity", 0, 200)
-        WallpaperDivider()
-        WallpaperValueStepper(values, prefs, "Up Sensitivity", "wallpaper_up_sensitivity", 0, 200)
-        WallpaperDivider()
-        WallpaperValueStepper(values, prefs, "Down Sensitivity", "wallpaper_down_sensitivity", 0, 200)
-        WallpaperDivider()
-        WallpaperValueStepper(values, prefs, "Gyro Sensitivity", "wallpaper_gyro_sensitivity", 0, 200)
-        WallpaperDivider()
-        WallpaperSectionLabel("Image")
-        WallpaperValueStepper(values, prefs, "Zoom", "wallpaper_zoom", 50, 160, 5)
+        if (gyro || panorama) {
+            WallpaperDivider()
+            WallpaperSectionLabel("Movement")
+            WallpaperValueStepper(values, prefs, "Parallax Intensity", "wallpaper_intensity", 0, 100)
+            WallpaperDivider()
+            WallpaperValueStepper(values, prefs, "Left Distance", "wallpaper_left_distance", 0, 200)
+            WallpaperDivider()
+            WallpaperValueStepper(values, prefs, "Right Distance", "wallpaper_right_distance", 0, 200)
+            WallpaperDivider()
+            WallpaperValueStepper(values, prefs, "Up Distance", "wallpaper_up_distance", 0, 200)
+            WallpaperDivider()
+            WallpaperValueStepper(values, prefs, "Down Distance", "wallpaper_down_distance", 0, 200)
+            WallpaperDivider()
+            WallpaperSectionLabel("Sensitivity")
+            WallpaperValueStepper(values, prefs, "Left Sensitivity", "wallpaper_left_sensitivity", 0, 200)
+            WallpaperDivider()
+            WallpaperValueStepper(values, prefs, "Right Sensitivity", "wallpaper_right_sensitivity", 0, 200)
+            WallpaperDivider()
+            WallpaperValueStepper(values, prefs, "Up Sensitivity", "wallpaper_up_sensitivity", 0, 200)
+            WallpaperDivider()
+            WallpaperValueStepper(values, prefs, "Down Sensitivity", "wallpaper_down_sensitivity", 0, 200)
+            WallpaperDivider()
+            WallpaperValueStepper(values, prefs, "Gyro Sensitivity", "wallpaper_gyro_sensitivity", 0, 200)
+            WallpaperDivider()
+            WallpaperSectionLabel("Image")
+            WallpaperValueStepper(values, prefs, "Zoom", "wallpaper_zoom", 50, 160, 5)
+        }
     }
     Text(
         text = "Gyro Parallax moves the whole image as you tilt your phone. Panorama Parallax gives wider, room-like movement with gyro and home-screen swiping. Distance sets how far the image can move in each direction, Sensitivity sets how strongly tilting or swiping reacts, and Zoom sets the image size. Rendering and sensors only run while the wallpaper is visible.",

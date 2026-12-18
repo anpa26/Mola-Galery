@@ -295,7 +295,7 @@ class LiveWallpaperService : WallpaperService() {
             return WallpaperSettings(
                 mode = prefs.getString("wallpaper_mode", "video") ?: "video",
                 intensity = prefs.getInt("wallpaper_intensity", 70).coerceIn(0, 100) / 100f,
-                gyro = prefs.getBoolean("wallpaper_gyro", true),
+                gyro = prefs.getBoolean("wallpaper_gyro", false),
                 panorama = prefs.getBoolean("wallpaper_panorama", false),
                 generation = prefs.getLong("wallpaper_generation", 0L),
                 leftSensitivity = prefs.getInt("wallpaper_left_sensitivity", 100).coerceIn(0, 200) / 100f,
