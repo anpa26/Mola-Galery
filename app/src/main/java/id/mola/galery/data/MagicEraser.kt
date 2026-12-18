@@ -534,11 +534,16 @@ private interface EraserPipeline {
     ): Bitmap
 }
 
-private class OrtInpaintSession(context: Context, fileName: String) {
+private class OrtInpaintSession(
+    context: Context,
+    fileName: String,
+    forcePlainCpu: Boolean = false
+) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession = createOrtSession(
         context, AiEraserModel,
-        AiEraserModel.file(context, fileName).absolutePath, threads = 6
+        AiEraserModel.file(context, fileName).absolutePath, threads = 6,
+        forcePlainCpu = forcePlainCpu
     )
 
     fun run(inputs: Map<String, Pair<FloatBuffer, LongArray>>): List<FloatBuffer> {
@@ -679,9 +684,9 @@ private class MatPipeline(context: Context) : EraserPipeline {
 }
 
 private class ZitsPipeline(context: Context) : EraserPipeline {
-    private val edgeLine = OrtInpaintSession(context, "zits_edge_line.onnx")
-    private val ssu = OrtInpaintSession(context, "zits_ssu.onnx")
-    private val inpaintModel = OrtInpaintSession(context, "zits_inpaint.onnx")
+    private val edgeLine = OrtInpaintSession(context, "zits_edge_line.onnx", forcePlainCpu = true)
+    private val ssu = OrtInpaintSession(context, "zits_ssu.onnx", forcePlainCpu = true)
+    private val inpaintModel = OrtInpaintSession(context, "zits_inpaint.onnx", forcePlainCpu = true)
 
     override suspend fun inpaint(
         crop: Bitmap,
