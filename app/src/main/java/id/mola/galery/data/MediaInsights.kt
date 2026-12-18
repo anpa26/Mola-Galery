@@ -1030,8 +1030,8 @@ private suspend fun detectVision(
                 it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.008f
         }
         fun hasAnimalObject(): Boolean = objects.any {
-            it.classId in 15..24 &&
-                it.score >= (if (it.classId in 16..17) 0.38f else 0.45f) &&
+            it.classId in 14..23 &&
+                it.score >= (if (it.classId in 15..16) 0.38f else 0.45f) &&
                 it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f
         }
         val labelHint = (labels["person"] ?: 0f) >= 0.38f ||
@@ -1040,7 +1040,7 @@ private suspend fun detectVision(
             ANIMAL_LABEL_THRESHOLDS.keys.any { (labels[it] ?: 0f) >= 0.38f }
         val objectHint = objects.any {
             (it.classId == 0 && it.score >= 0.32f) ||
-                (it.classId in 15..24 && it.score >= 0.28f)
+                (it.classId in 14..23 && it.score >= 0.28f)
         }
         val subjectHint = labelHint || objectHint
         val personHint = (labels["person"] ?: 0f) >= 0.38f ||
@@ -1274,8 +1274,8 @@ private suspend fun detectVision(
         var isPet = false
         if (!nonLiving) {
             val strongAnimals = objects.filter {
-                it.classId in 15..24 &&
-                    it.score >= (if (it.classId in 16..17) 0.55f else 0.60f) &&
+                it.classId in 14..23 &&
+                    it.score >= (if (it.classId in 15..16) 0.55f else 0.60f) &&
                     it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f &&
                     distinctAnimal(it)
             }
@@ -1287,7 +1287,7 @@ private suspend fun detectVision(
         }
         if (!isPet && !nonLiving) {
             val lowAnimals = objects.filter {
-                it.classId in 15..24 && it.score >= 0.38f &&
+                it.classId in 14..23 && it.score >= 0.38f &&
                     it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f &&
                     distinctAnimal(it)
             }.sortedByDescending { it.score }.take(3)
@@ -1329,9 +1329,21 @@ private suspend fun detectVision(
             isPet = strongAnimalLabel && clipAnimalWins(clipScores) &&
                 (clipScores == null || clipAnimal >= clipPerson - 0.01f)
         }
+        if (!isPet && !nonLiving && !verdictFiction && verdict != null &&
+            verdict.animalScore >= 0.20f &&
+            ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
+                (labels[name] ?: 0f) >= threshold
+            }
+        ) {
+            isPet = true
+        }
         if (verdict?.realAnimal == true && !nonLiving && !verdictFiction) isPet = true
         if (verdictFiction) isPet = false
-        if (verdict != null && !verdict.realAnimal && verdict.realPerson) isPet = false
+        if (verdict != null && !verdict.realAnimal && verdict.realPerson &&
+            verdict.animalScore < 0.20f
+        ) {
+            isPet = false
+        }
 
         var analysis: PhotoAnalysis? = null
         var photoEmbedding: FloatArray? = null
@@ -1883,7 +1895,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + locationGranted + "|vision16"
+        "|" + locationGranted + "|vision17"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -1936,14 +1948,14 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v16:" + key) in faceScanned
+        val faceCached = ("v17:" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v16:" + key &&
+            it.endsWith(":" + key) && it != "v17:" + key &&
                 it != "analysis-v16:" + key &&
                 (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
-                    it.startsWith("v10") || it.startsWith("v11") || it.startsWith("v15") ||
+                    it.startsWith("v10") || it.startsWith("v11") || it.startsWith("v15") || it.startsWith("v16") ||
                     it.startsWith("analysis-v10") || it.startsWith("analysis-v11") ||
                     it.startsWith("analysis-v15"))
         }
@@ -2157,7 +2169,7 @@ private suspend fun scanMediaInsightsLocked(
                             embeddings.remove(uri)
                         }
                     }
-                    faceScanned.add("v16:" + work.key)
+                    faceScanned.add("v17:" + work.key)
                     if (vision.analysis != null) {
                         photoAnalysis[uri] = vision.analysis
                         analysisFailed.remove(work.key)

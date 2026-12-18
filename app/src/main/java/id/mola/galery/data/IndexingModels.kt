@@ -6,6 +6,9 @@ import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import java.io.File
 import java.io.FileInputStream
 import java.nio.channels.FileChannel
@@ -30,6 +33,8 @@ data class IndexingVerdict(
     val aesthetic: Float = 5f,
     val text: String = "",
     val keywords: String = "",
+    val animalScore: Float = 0f,
+    val personScore: Float = 0f,
     val scoresOverride: Map<String, Float>? = null
 ) {
     fun scores(): Map<String, Float> {
@@ -209,25 +214,59 @@ class IndexingEngine(private val context: Context) {
     }
 
     private fun detectScores(source: Bitmap): FloatArray {
-        val pixels = bitmapPixels(
-            source, 640, 480,
-            floatArrayOf(0f, 0f, 0f), floatArrayOf(1f, 1f, 1f)
-        )
-        val output = peopleAnimal.run {
-            mapOf("images" to floatTensor(pixels, longArrayOf(1, 3, 480, 640)))
-        }.use { result -> tensorFloats(result[0] as OnnxTensor) }
-        val anchors = output.size / 84
-        val scores = FloatArray(80)
-        for (classId in 0 until 80) {
-            val offset = (4 + classId) * anchors
-            var best = 0f
+        val letterboxed = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(letterboxed)
+            canvas.drawColor(android.graphics.Color.rgb(114, 114, 114))
+            val scale = min(640f / source.width, 480f / source.height)
+            val width = max(1, (source.width * scale).toInt())
+            val height = max(1, (source.height * scale).toInt())
+            val left = (640 - width) / 2
+            val top = (480 - height) / 2
+            canvas.drawBitmap(
+                source, null, Rect(left, top, left + width, top + height),
+                Paint(Paint.FILTER_BITMAP_FLAG)
+            )
+            val pixels = bitmapPixels(
+                letterboxed, 640, 480,
+                floatArrayOf(0f, 0f, 0f), floatArrayOf(1f, 1f, 1f)
+            )
+            val output = peopleAnimal.run {
+                mapOf("images" to floatTensor(pixels, longArrayOf(1, 3, 480, 640)))
+            }.use { result -> tensorFloats(result[0] as OnnxTensor) }
+            val anchors = output.size / 84
+            var maxBoxWidth = 0f
             for (anchor in 0 until anchors) {
-                val value = output[offset + anchor]
-                if (value > best) best = value
+                val widthValue = output[2 * anchors + anchor]
+                if (widthValue > maxBoxWidth) maxBoxWidth = widthValue
             }
-            scores[classId] = best
+            val boxScaleX = if (maxBoxWidth <= 2f) 640f else 1f
+            val boxScaleY = if (maxBoxWidth <= 2f) 480f else 1f
+            val scores = FloatArray(80)
+            val classes = listOf(0) + (14..23).toList() + (46..55).toList()
+            for (anchor in 0 until anchors) {
+                val centerX = output[anchor] * boxScaleX
+                val centerY = output[anchors + anchor] * boxScaleY
+                val boxWidth = output[2 * anchors + anchor] * boxScaleX
+                val boxHeight = output[3 * anchors + anchor] * boxScaleY
+                if (boxWidth < 10f || boxHeight < 10f || boxWidth > 660f ||
+                    boxHeight > 500f || centerX < -20f || centerX > 660f ||
+                    centerY < -20f || centerY > 500f
+                ) {
+                    continue
+                }
+                val aspect = boxWidth / boxHeight
+                if (aspect < 0.12f || aspect > 8f) continue
+                if (boxWidth * boxHeight > 640f * 480f * 0.98f) continue
+                for (classId in classes) {
+                    val value = output[(4 + classId) * anchors + anchor]
+                    if (value > scores[classId]) scores[classId] = value
+                }
+            }
+            return scores
+        } finally {
+            letterboxed.recycle()
         }
-        return scores
     }
 
     private fun screenshotScore(source: Bitmap): Pair<Float, String> {
@@ -276,13 +315,45 @@ class IndexingEngine(private val context: Context) {
     fun analyze(source: Bitmap): Pair<IndexingVerdict, FloatArray>? {
         return runCatching {
             val detected = detectScores(source)
+            fun catDogScore(values: FloatArray): Float = max(values[15], values[16])
+            fun animalScoreOf(values: FloatArray): Float {
+                var best = 0f
+                for (classId in 14..23) best = max(best, values[classId])
+                return best
+            }
+            fun isAnimal(values: FloatArray): Boolean {
+                var other = values[14] / 0.40f
+                for (classId in 17..23) other = max(other, values[classId] / 0.42f)
+                return catDogScore(values) >= 0.32f || other >= 1f
+            }
+            if (!isAnimal(detected) && animalScoreOf(detected) >= 0.15f) {
+                val side = min(source.width, source.height)
+                val offsets = if (source.height > source.width) {
+                    listOf(0 to 0, 0 to source.height - side)
+                } else if (source.width > source.height) {
+                    listOf(0 to 0, source.width - side to 0)
+                } else {
+                    emptyList()
+                }
+                for ((left, top) in offsets) {
+                    val crop = Bitmap.createBitmap(source, left, top, side, side)
+                    try {
+                        val cropScores = detectScores(crop)
+                        for (classId in detected.indices) {
+                            detected[classId] = max(detected[classId], cropScores[classId])
+                        }
+                    } finally {
+                        crop.recycle()
+                    }
+                    if (isAnimal(detected)) break
+                }
+            }
             val person = detected[0] >= 0.45f
             val (screenScore, screenLabel) = screenshotScore(source)
             val isScreenshot = screenScore >= 0.60f
             val isAnime = animeScore(source) >= 0.75f
-            var animalScore = 0f
-            for (classId in 15..24) animalScore = max(animalScore, detected[classId])
-            val animal = animalScore >= 0.45f
+            val animalScore = animalScoreOf(detected)
+            val animal = isAnimal(detected)
             var foodScore = 0f
             for (classId in 46..55) foodScore = max(foodScore, detected[classId])
             val fiction = isScreenshot || isAnime
@@ -303,7 +374,9 @@ class IndexingEngine(private val context: Context) {
                     (screenLabel == "excel" || screenLabel == "reading" ||
                         screenLabel == "notes" || screenLabel == "email"),
                 aesthetic = aestheticScore(source),
-                keywords = keywords.joinToString(" ")
+                keywords = keywords.joinToString(" "),
+                animalScore = animalScore,
+                personScore = detected[0]
             )
             verdict to embedImage(source)
         }.getOrNull()

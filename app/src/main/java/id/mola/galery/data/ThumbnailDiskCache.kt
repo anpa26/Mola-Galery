@@ -15,6 +15,34 @@ object ThumbnailDiskCache {
     private const val MAX_BYTES = 256L * 1024 * 1024
     private const val JPEG_QUALITY = 88
     private val writeCount = AtomicInteger(0)
+    private val loadCount = AtomicInteger(0)
+    private val locks = Array(64) { Any() }
+    @Volatile private var migrated = false
+
+    private fun lockFor(file: File): Any =
+        locks[(file.name.hashCode() and Int.MAX_VALUE) % locks.size]
+
+    private fun ensureMigrated(context: Context) {
+        if (migrated) return
+        synchronized(locks[0]) {
+            if (migrated) return
+            migrated = true
+            runCatching {
+                val target = File(context.filesDir, "thumbs")
+                val legacy = File(context.cacheDir, "thumbs")
+                if (!target.exists() && legacy.isDirectory) {
+                    if (!legacy.renameTo(target)) {
+                        target.mkdirs()
+                        legacy.listFiles()?.forEach { file ->
+                            if (file.isFile) {
+                                runCatching { file.copyTo(File(target, file.name), overwrite = false) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fun bucketSize(targetPx: Int): Int = when {
         targetPx <= 144 -> 144
@@ -26,7 +54,10 @@ object ThumbnailDiskCache {
         else -> 720
     }
 
-    fun dir(context: Context): File = File(context.cacheDir, "thumbs")
+    fun dir(context: Context): File {
+        ensureMigrated(context)
+        return File(context.filesDir, "thumbs")
+    }
 
     fun fileFor(context: Context, uri: Uri, size: Int, modifiedSeconds: Long, sizeBytes: Long): File {
         val collection = if (uri.path.orEmpty().contains("/video/")) "v" else "i"
@@ -39,7 +70,8 @@ object ThumbnailDiskCache {
 
     fun load(context: Context, uri: Uri, size: Int, modifiedSeconds: Long, sizeBytes: Long): Bitmap? {
         val file = fileFor(context, uri, size, modifiedSeconds, sizeBytes)
-        if (file.exists()) {
+        fun decodeCached(): Bitmap? {
+            if (!file.exists()) return null
             val cached = runCatching {
                 BitmapFactory.decodeFile(
                     file.absolutePath,
@@ -47,36 +79,46 @@ object ThumbnailDiskCache {
                 )
             }.getOrNull()
             if (cached != null) {
-                if (writeCount.get() % 16 == 0) runCatching { file.setLastModified(System.currentTimeMillis()) }
+                if (loadCount.incrementAndGet() % 64 == 0) {
+                    runCatching { file.setLastModified(System.currentTimeMillis()) }
+                }
                 return cached
             }
             runCatching { file.delete() }
+            return null
         }
-        val generated = generate(context, uri, size) ?: return null
-        val result = if (size <= 384 && generated.config != Bitmap.Config.RGB_565) {
-            runCatching { generated.copy(Bitmap.Config.RGB_565, false) }.getOrNull()
-                ?.also { generated.recycle() } ?: generated
-        } else {
-            generated
+        decodeCached()?.let { return it }
+        synchronized(lockFor(file)) {
+            decodeCached()?.let { return it }
+            val generated = generate(context, uri, size) ?: return null
+            val result = if (size <= 384 && generated.config != Bitmap.Config.RGB_565) {
+                runCatching { generated.copy(Bitmap.Config.RGB_565, false) }.getOrNull()
+                    ?.also { generated.recycle() } ?: generated
+            } else {
+                generated
+            }
+            store(context, file, result)
+            return result
         }
-        store(context, file, result)
-        return result
     }
 
     fun generateForItem(context: Context, item: MediaItem, size: Int): Boolean {
-        if (exists(context, item, size)) return true
-        val bitmap = generate(context, item.uri, size) ?: return false
         val file = fileFor(context, item.uri, size, item.modifiedSeconds, item.sizeBytes)
-        val stored = store(context, file, bitmap)
-        bitmap.recycle()
-        return stored
+        if (file.exists()) return true
+        synchronized(lockFor(file)) {
+            if (file.exists()) return true
+            val bitmap = generate(context, item.uri, size) ?: return false
+            val stored = store(context, file, bitmap)
+            bitmap.recycle()
+            return stored
+        }
     }
 
     private fun store(context: Context, file: File, bitmap: Bitmap): Boolean {
         val ok = runCatching {
             val directory = dir(context)
             if (!directory.exists()) directory.mkdirs()
-            val temp = File(directory, file.name + ".tmp")
+            val temp = File(directory, file.name + "." + Thread.currentThread().id + ".tmp")
             temp.outputStream().use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
             }
@@ -163,3 +205,6 @@ object ThumbnailDiskCache {
 
 fun thumbUri(item: MediaItem): Uri =
     item.uri.buildUpon().fragment(item.modifiedSeconds.toString() + "_" + item.sizeBytes).build()
+
+fun thumbMemoryKey(item: MediaItem, size: Int): String =
+    item.uriString + "_" + size + "_" + item.modifiedSeconds + "_" + item.sizeBytes

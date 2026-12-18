@@ -36,6 +36,7 @@ suspend fun prefetchThumbnails(
                             ImageRequest.Builder(context)
                                 .data(thumbUri(item))
                                 .size(thumbSize)
+                                .memoryCacheKey(thumbMemoryKey(item, thumbSize))
                                 .crossfade(false)
                                 .diskCachePolicy(CachePolicy.DISABLED)
                                 .build()

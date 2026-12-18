@@ -156,6 +156,7 @@ import id.mola.galery.data.deleteMediaDirectly
 import id.mola.galery.data.loadMedia
 import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.loadMediaFirst
+import id.mola.galery.data.thumbMemoryKey
 import id.mola.galery.data.thumbUri
 import id.mola.galery.data.ThumbnailWorker
 import id.mola.galery.data.prefetchThumbnails
@@ -874,11 +875,11 @@ fun MolaScreen() {
     }
     val featuredRanked = remember(baseItems, favorites, insights, collectionsDataNeeded) {
         if (!collectionsDataNeeded) emptyList()
-        else rankFeatured(baseItems, favorites, insights).take(120)
+        else rankFeatured(baseItems, favorites, insights)
     }
     val wallpaperRanked = remember(baseItems, insights, collectionsDataNeeded) {
         if (!collectionsDataNeeded) emptyList()
-        else rankWallpaper(baseItems, insights).take(120)
+        else rankWallpaper(baseItems, insights)
     }
     val duplicateRanked = remember(nonHiddenItems, hideDamagedFiles, damagedUris, insights, showDuplicates) {
         if (!showDuplicates) emptyList()
@@ -4777,7 +4778,7 @@ fun MediaCell(
         AsyncImage(
             model = remember(item.uriString, thumbSize, item.modifiedSeconds, item.sizeBytes, thumbRetry) {
                 ImageRequest.Builder(cellContext).data(thumbUri(item)).size(thumbSize).crossfade(false)
-                                .memoryCacheKey(item.uriString + "_" + thumbSize + "_" + thumbRetry)
+                                .memoryCacheKey(thumbMemoryKey(item, thumbSize))
                                 .diskCachePolicy(coil3.request.CachePolicy.DISABLED).build()
             },
             onError = { if (thumbRetry < 3) thumbRetry++ },
