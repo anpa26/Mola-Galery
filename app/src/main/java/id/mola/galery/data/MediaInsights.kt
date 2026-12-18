@@ -108,11 +108,14 @@ fun loadCachedInsights(context: Context, includeSearchIndex: Boolean = true): Me
     val analysis = loadPhotoAnalysis(context)
     val photoEmbeddings = loadPhotoEmbeddings(context)
     val searchIndex = if (includeSearchIndex) loadSearchIndex(context) else emptyMap<String, String>() to emptyMap()
+    val personGroups = personGroupsFor(context, loadFaceEmbeddings(context))
     return MediaInsights(
-        peopleUris = prefs.getStringSet("people", emptySet()).orEmpty().toSet(),
-        petUris = prefs.getStringSet("pets", emptySet()).orEmpty().toSet(),
+        peopleUris = (prefs.getStringSet("people", emptySet()).orEmpty().toSet() +
+            personGroups.flatMap { it.uris }) - excludedPeopleUris(context),
+        petUris = prefs.getStringSet("pets", emptySet()).orEmpty().toSet() -
+            excludedPetUris(context),
         locations = locations,
-        personGroups = personGroupsFor(context, loadFaceEmbeddings(context)),
+        personGroups = personGroups,
         analysis = analysis,
         photoEmbeddings = photoEmbeddings,
         duplicateGroups = loadDuplicateGroups(context),
@@ -306,8 +309,14 @@ private fun ensureProfileFaceEmbedding(context: Context) {
     }
 }
 
-fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? {
-    if (!IndexingModel.isDownloaded(context)) return null
+fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? =
+    extractLargestFaceEmbedding(context, bitmap).first
+
+private fun extractLargestFaceEmbedding(
+    context: Context,
+    bitmap: Bitmap
+): Pair<FloatArray?, String?> {
+    if (!IndexingModel.isDownloaded(context)) return null to "model"
     val detector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
@@ -317,7 +326,7 @@ fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? {
     val embedder = runCatching { PhotoEmbedder(context) }.getOrNull()
     if (embedder == null) {
         detector.close()
-        return null
+        return null to "model"
     }
     try {
         val faces = runCatching {
@@ -330,31 +339,308 @@ fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? {
             }
             .filter { it.box.width() >= 36f && it.box.height() >= 36f }
             .sortedByDescending { it.box.width() * it.box.height() }
-        val face = faces.firstOrNull() ?: return null
+        val face = faces.firstOrNull() ?: return null to "noface"
         val second = faces.getOrNull(1)
         if (second != null &&
             second.box.width() * second.box.height() >
             face.box.width() * face.box.height() * 0.72f
         ) {
-            return null
+            return null to "ambiguous"
         }
-        return embedder.faceEmbedding(bitmap, face)
+        val embedding = embedder.faceEmbedding(bitmap, face)
+        return if (embedding == null) null to "noface" else embedding to null
     } finally {
         detector.close()
         embedder.close()
     }
 }
 
+data class NamedPersonSeed(val uri: String, val embedding: FloatArray)
+
+data class NamedPerson(
+    val name: String,
+    val coverUri: String?,
+    val seeds: List<NamedPersonSeed>
+)
+
+private fun namedPeopleFile(context: Context): File = File(context.filesDir, "named_people.txt")
+
+fun loadNamedPeople(context: Context): List<NamedPerson> {
+    val file = namedPeopleFile(context)
+    if (!file.exists()) return emptyList()
+    val byName = linkedMapOf<String, NamedPerson>()
+    runCatching {
+        file.forEachLine { line ->
+            val parts = line.split("|")
+            if (parts.size != 4) return@forEachLine
+            val name = runCatching {
+                String(Base64.decode(parts[0], Base64.NO_WRAP), Charsets.UTF_8)
+            }.getOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return@forEachLine
+            val bytes = runCatching { Base64.decode(parts[3], Base64.NO_WRAP) }.getOrNull()
+                ?: return@forEachLine
+            if (bytes.size != 128 * 4) return@forEachLine
+            val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val embedding = FloatArray(128) { buffer.getFloat(it * 4) }
+            val key = name.lowercase()
+            val existing = byName[key]
+            val seed = NamedPersonSeed(parts[2], embedding)
+            byName[key] = if (existing == null) {
+                NamedPerson(name, parts[1].takeIf { it.isNotBlank() }, listOf(seed))
+            } else {
+                existing.copy(
+                    coverUri = parts[1].takeIf { it.isNotBlank() } ?: existing.coverUri,
+                    seeds = existing.seeds.filter { it.uri != seed.uri } + seed
+                )
+            }
+        }
+    }
+    return byName.values.toList()
+}
+
+private fun saveNamedPeople(context: Context, people: List<NamedPerson>) {
+    runCatching {
+        namedPeopleFile(context).bufferedWriter().use { writer ->
+            for (person in people) {
+                val encodedName = Base64.encodeToString(
+                    person.name.toByteArray(Charsets.UTF_8), Base64.NO_WRAP
+                )
+                for (seed in person.seeds) {
+                    val buffer = ByteBuffer.allocate(128 * 4).order(ByteOrder.LITTLE_ENDIAN)
+                    for (value in seed.embedding) buffer.putFloat(value)
+                    writer.write(
+                        encodedName + "|" + person.coverUri.orEmpty() + "|" + seed.uri + "|" +
+                            Base64.encodeToString(buffer.array(), Base64.NO_WRAP)
+                    )
+                    writer.newLine()
+                }
+            }
+        }
+    }
+}
+
+data class SetPersonNameResult(val success: Boolean, val message: String)
+
+fun setPersonName(context: Context, item: MediaItem, rawName: String): SetPersonNameResult {
+    val name = rawName.trim().take(40)
+    if (name.isBlank() || name.equals("Mola Galery", true)) {
+        return SetPersonNameResult(false, "Enter a name for this person first.")
+    }
+    if (!IndexingModel.isDownloaded(context)) {
+        return SetPersonNameResult(
+            false,
+            "Mola Indexing Feature model not downloaded yet."
+        )
+    }
+    val bitmap = decodeSmallBitmap(context, item)
+        ?: return SetPersonNameResult(false, "No clear face was detected in this photo.")
+    val (embedding, error) = try {
+        extractLargestFaceEmbedding(context, bitmap)
+    } finally {
+        bitmap.recycle()
+    }
+    if (embedding == null) {
+        return SetPersonNameResult(
+            false,
+            when (error) {
+                "model" -> "Mola Indexing Feature model not downloaded yet."
+                "ambiguous" ->
+                    "More than one clear face is in this photo. " +
+                        "Use a photo where this person has the largest face."
+                else -> "No clear face was detected in this photo."
+            }
+        )
+    }
+    val people = loadNamedPeople(context).toMutableList()
+    val index = people.indexOfFirst { it.name.equals(name, true) }
+    val seed = NamedPersonSeed(item.uriString, embedding)
+    if (index >= 0) {
+        val existing = people[index]
+        people[index] = existing.copy(
+            coverUri = item.uriString,
+            seeds = (existing.seeds.filter { it.uri != seed.uri } + seed).takeLast(8)
+        )
+    } else {
+        people += NamedPerson(name, item.uriString, listOf(seed))
+    }
+    saveNamedPeople(context, people)
+    val savedName = people.first { it.name.equals(name, true) }.name
+    return SetPersonNameResult(
+        true,
+        "Saved as $savedName. Indexing will match this face in People & Pets."
+    )
+}
+
+fun personNameForUri(context: Context, uri: String): String? =
+    personGroupsFor(context, loadFaceEmbeddings(context))
+        .firstOrNull { !it.name.isNullOrBlank() && uri in it.uris }
+        ?.name
+
+private fun excludedPeopleUris(context: Context): Set<String> =
+    context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+        .getStringSet("people_excluded", emptySet()).orEmpty().toSet()
+
+private fun excludedPetUris(context: Context): Set<String> =
+    context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+        .getStringSet("pets_excluded", emptySet()).orEmpty().toSet()
+
+private fun excludedPersonNameUris(context: Context): Map<String, Set<String>> {
+    val entries = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+        .getStringSet("person_name_excluded", emptySet()).orEmpty()
+    val result = mutableMapOf<String, MutableSet<String>>()
+    for (entry in entries) {
+        val parts = entry.split("\t", limit = 2)
+        if (parts.size != 2) continue
+        val name = runCatching {
+            String(Base64.decode(parts[0], Base64.NO_WRAP), Charsets.UTF_8)
+        }.getOrNull() ?: continue
+        result.getOrPut(name) { mutableSetOf() } += parts[1]
+    }
+    return result
+}
+
+private fun personExclusionsFile(context: Context): File =
+    File(context.filesDir, "person_exclusions.txt")
+
+private fun loadPersonExclusions(context: Context): Map<String, List<FloatArray>> {
+    val file = personExclusionsFile(context)
+    if (!file.exists()) return emptyMap()
+    val result = mutableMapOf<String, MutableList<FloatArray>>()
+    runCatching {
+        file.forEachLine { line ->
+            val parts = line.split("|", limit = 2)
+            if (parts.size != 2) return@forEachLine
+            val bytes = runCatching { Base64.decode(parts[1], Base64.NO_WRAP) }.getOrNull()
+                ?: return@forEachLine
+            if (bytes.size != 128 * 4) return@forEachLine
+            val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            result.getOrPut(parts[0]) { mutableListOf() } +=
+                FloatArray(128) { buffer.getFloat(it * 4) }
+        }
+    }
+    return result
+}
+
+fun excludeFromPeople(context: Context, uris: Set<String>) {
+    if (uris.isEmpty()) return
+    val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+    prefs.edit()
+        .putStringSet("people_excluded", excludedPeopleUris(context) + uris)
+        .commit()
+}
+
+fun excludeFromPets(context: Context, uris: Set<String>) {
+    if (uris.isEmpty()) return
+    val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+    prefs.edit()
+        .putStringSet("pets_excluded", excludedPetUris(context) + uris)
+        .commit()
+}
+
+fun excludeFromPersonGroup(context: Context, group: PersonGroup, uris: Set<String>) {
+    if (uris.isEmpty()) return
+    val groupName = group.name?.takeIf { it.isNotBlank() }
+    if (groupName != null) {
+        val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+        val encodedName = Base64.encodeToString(
+            groupName.lowercase().toByteArray(Charsets.UTF_8), Base64.NO_WRAP
+        )
+        val existing = prefs.getStringSet("person_name_excluded", emptySet()).orEmpty()
+        prefs.edit()
+            .putStringSet(
+                "person_name_excluded",
+                existing + uris.map { encodedName + "\t" + it }
+            )
+            .commit()
+        return
+    }
+    val embeddings = loadFaceEmbeddings(context)
+    val exclusions = loadPersonExclusions(context)
+        .mapValues { it.value.toMutableList() }.toMutableMap()
+    for (uri in uris) {
+        val faceEmbeddings = embeddings[uri].orEmpty()
+        if (faceEmbeddings.isNotEmpty()) {
+            exclusions[uri] = faceEmbeddings.toMutableList()
+        }
+    }
+    runCatching {
+        personExclusionsFile(context).bufferedWriter().use { writer ->
+            for ((uri, list) in exclusions) {
+                for (embedding in list) {
+                    val buffer = ByteBuffer.allocate(128 * 4).order(ByteOrder.LITTLE_ENDIAN)
+                    for (value in embedding) buffer.putFloat(value)
+                    writer.write(
+                        uri + "|" + Base64.encodeToString(buffer.array(), Base64.NO_WRAP)
+                    )
+                    writer.newLine()
+                }
+            }
+        }
+    }
+}
+
+data class PersonIdentity(
+    val id: Int,
+    val name: String,
+    val profile: Boolean,
+    val embeddings: List<FloatArray>,
+    val seedUris: Set<String>,
+    val coverUri: String?
+)
+
 fun personGroupsFor(
     context: Context,
     embeddings: Map<String, List<FloatArray>>
 ): List<PersonGroup> {
     ensureProfileFaceEmbedding(context)
-    val groups = clusterPeople(
-        embeddings,
-        loadProfileFaceEmbedding(context),
-        customProfileName(context)
-    )
+    val profileName = customProfileName(context)
+    val namedPeople = loadNamedPeople(context)
+    val identities = mutableListOf<PersonIdentity>()
+    if (profileName != null) {
+        val namedAsProfile = namedPeople.filter { it.name.equals(profileName, true) }
+        val profileEmbeddings = listOfNotNull(loadProfileFaceEmbedding(context)) +
+            namedAsProfile.flatMap { person -> person.seeds.map { it.embedding } }
+        if (profileEmbeddings.isNotEmpty()) {
+            identities += PersonIdentity(
+                id = 0,
+                name = profileName,
+                profile = true,
+                embeddings = profileEmbeddings,
+                seedUris = namedAsProfile.flatMap { person ->
+                    person.seeds.map { it.uri }
+                }.toSet(),
+                coverUri = namedAsProfile.firstNotNullOfOrNull { it.coverUri }
+            )
+        }
+    }
+    namedPeople
+        .filter { profileName == null || !it.name.equals(profileName, true) }
+        .forEachIndexed { index, person ->
+            identities += PersonIdentity(
+                id = -(index + 1),
+                name = person.name,
+                profile = false,
+                embeddings = person.seeds.map { it.embedding },
+                seedUris = person.seeds.map { it.uri }.toSet(),
+                coverUri = person.coverUri
+            )
+        }
+    val peopleExcluded = excludedPeopleUris(context)
+    val nameExcluded = excludedPersonNameUris(context)
+    val groups = clusterPeople(embeddings, identities, loadPersonExclusions(context))
+        .mapNotNull { group ->
+            val removed = peopleExcluded +
+                (group.name?.lowercase()?.let { nameExcluded[it] } ?: emptySet())
+            val keptUris = group.uris - removed
+            when {
+                keptUris.isEmpty() -> null
+                group.name == null && keptUris.size < 2 -> null
+                else -> group.copy(
+                    uris = keptUris,
+                    coverUri = group.coverUri?.takeIf { it in keptUris }
+                        ?: keptUris.firstOrNull()
+                )
+            }
+        }
     val profileFile = profileImageFile(context).takeIf { it.isFile }
     if (profileFile == null) return groups
     return groups.map { group ->
@@ -472,8 +758,8 @@ private fun saveDuplicateGroups(context: Context, groups: List<DuplicateGroup>) 
 
 fun clusterPeople(
     embeddings: Map<String, List<FloatArray>>,
-    profileEmbedding: FloatArray? = null,
-    profileName: String? = null
+    identities: List<PersonIdentity> = emptyList(),
+    unnamedExclusions: Map<String, List<FloatArray>> = emptyMap()
 ): List<PersonGroup> {
     data class Cluster(
         var centroid: FloatArray,
@@ -510,20 +796,34 @@ fun clusterPeople(
             if (!duplicate) unique += uri to normalizedEmbedding
         }
     }
-    val normalizedProfile = profileEmbedding
-        ?.takeIf { it.size == 128 && !profileName.isNullOrBlank() }
-        ?.let { normalized(it.copyOf()) }
-    val profileUris = if (normalizedProfile == null) {
-        emptySet()
-    } else {
-        unique.filter { dot(it.second, normalizedProfile) >= 0.44f }
-            .map { it.first }
-            .toSet()
+    val normalizedIdentities = identities.mapNotNull { identity ->
+        val seeds = identity.embeddings
+            .filter { it.size == 128 }
+            .map { normalized(it.copyOf()) }
+        if (seeds.isEmpty() || identity.name.isBlank()) null else identity to seeds
     }
-    val remaining = if (normalizedProfile == null) {
-        unique
-    } else {
-        unique.filter { dot(it.second, normalizedProfile) < 0.44f }
+    val identityUris = normalizedIdentities.map { (identity, _) ->
+        identity.seedUris.toMutableSet()
+    }
+    val identityBestScore = normalizedIdentities.map { mutableMapOf<String, Float>() }
+    val remaining = mutableListOf<Pair<String, FloatArray>>()
+    for ((uri, embedding) in unique) {
+        var bestIndex = -1
+        var bestScore = 0.44f
+        for ((index, entry) in normalizedIdentities.withIndex()) {
+            val score = entry.second.maxOf { seed -> dot(embedding, seed) }
+            if (score >= bestScore) {
+                bestScore = score
+                bestIndex = index
+            }
+        }
+        if (bestIndex >= 0) {
+            identityUris[bestIndex] += uri
+            val scores = identityBestScore[bestIndex]
+            scores[uri] = max(scores[uri] ?: 0f, bestScore)
+        } else {
+            remaining += uri to embedding
+        }
     }
     val clusters = mutableListOf<Cluster>()
     for ((uri, embedding) in remaining) {
@@ -594,30 +894,44 @@ fun clusterPeople(
         }
         clusters.removeAll { it.uris.isEmpty() }
     }
+    for ((uri, excludedEmbeddings) in unnamedExclusions) {
+        val candidates = clusters.filter { uri in it.uris }
+        if (candidates.isEmpty()) continue
+        val target = candidates.maxByOrNull { cluster ->
+            excludedEmbeddings
+                .filter { it.size == 128 }
+                .maxOfOrNull { dot(normalized(it.copyOf()), cluster.centroid) } ?: -1f
+        }
+        target?.uris?.remove(uri)
+    }
+    clusters.removeAll { it.uris.isEmpty() }
+    val hasProfile = normalizedIdentities.any { it.first.profile }
     val groups = clusters
         .filter { it.uris.size >= 2 }
         .sortedByDescending { it.uris.size }
         .mapIndexed { index, cluster ->
             PersonGroup(
-                index + if (normalizedProfile == null) 0 else 1,
+                index + if (hasProfile) 1 else 0,
                 cluster.uris.toSet(),
                 cluster.members.maxByOrNull { dot(it.second, cluster.centroid) }?.first
             )
         }
-    return if (normalizedProfile == null) {
-        groups
-    } else {
-        listOf(
-            PersonGroup(
-                id = 0,
-                uris = profileUris,
-                coverUri = unique.filter { it.first in profileUris }
-                    .maxByOrNull { dot(it.second, normalizedProfile) }?.first,
-                name = profileName,
-                profile = true
-            )
-        ) + groups
+    val identityGroups = normalizedIdentities.mapIndexed { index, entry ->
+        val identity = entry.first
+        PersonGroup(
+            id = identity.id,
+            uris = identityUris[index].toSet(),
+            coverUri = identity.coverUri
+                ?: identityBestScore[index].maxByOrNull { it.value }?.key
+                ?: identity.seedUris.firstOrNull(),
+            name = identity.name,
+            profile = identity.profile
+        )
     }
+    val profileGroups = identityGroups.filter { it.profile }
+    val namedGroups = identityGroups.filter { !it.profile }
+        .sortedByDescending { it.uris.size }
+    return profileGroups + namedGroups + groups
 }
 
 fun resetPeoplePetsData(context: Context) {
@@ -2009,9 +2323,11 @@ private suspend fun scanMediaInsightsLocked(
             context, people, pets, locations, faceScanned, locationScanned,
             ocrScanned, placeScanned, damaged, damagedScanned, analysisFailed, placeFailed
         )
+        val cachedGroups = personGroupsFor(context, loadFaceEmbeddings(context))
         val cachedResult = MediaInsights(
-            people.toSet(), pets.toSet(), locations.toMap(), scanning = false,
-            personGroups = personGroupsFor(context, loadFaceEmbeddings(context)),
+            (people.toSet() + cachedGroups.flatMap { it.uris }) - excludedPeopleUris(context),
+            pets.toSet() - excludedPetUris(context), locations.toMap(), scanning = false,
+            personGroups = cachedGroups,
             analysis = photoAnalysis.toMap(),
             photoEmbeddings = photoEmbeddings.toMap(),
             duplicateGroups = duplicateGroups,
@@ -2031,13 +2347,15 @@ private suspend fun scanMediaInsightsLocked(
         .mapValues { it.value.toMutableList() }.toMutableMap()
     var lastPercent = -1
     fun publish(scanning: Boolean, progress: Float = 0f) {
+        val groups = personGroupsFor(context, embeddings)
         val value = MediaInsights(
-            peopleUris = people.toSet(),
-            petUris = pets.toSet(),
+            peopleUris = (people.toSet() + groups.flatMap { it.uris }) -
+                excludedPeopleUris(context),
+            petUris = pets.toSet() - excludedPetUris(context),
             locations = locations.toMap(),
             scanning = scanning,
             progress = progress,
-            personGroups = personGroupsFor(context, embeddings),
+            personGroups = groups,
             analysis = photoAnalysis.toMap(),
             photoEmbeddings = photoEmbeddings.toMap(),
             duplicateGroups = duplicateGroups,
@@ -2307,9 +2625,12 @@ private suspend fun scanMediaInsightsLocked(
         saveDuplicateGroups(context, duplicateGroups)
     }
     storeCompletedGate()
+    val finalGroups = personGroupsFor(context, embeddings)
     val result = MediaInsights(
-        people.toSet(), pets.toSet(), locations.toMap(),
-        scanning = false, progress = 1f, personGroups = personGroupsFor(context, embeddings),
+        (people.toSet() + finalGroups.flatMap { it.uris }) - excludedPeopleUris(context),
+        pets.toSet() - excludedPetUris(context),
+        locations.toMap(),
+        scanning = false, progress = 1f, personGroups = finalGroups,
         analysis = photoAnalysis.toMap(),
         photoEmbeddings = photoEmbeddings.toMap(),
         duplicateGroups = duplicateGroups,

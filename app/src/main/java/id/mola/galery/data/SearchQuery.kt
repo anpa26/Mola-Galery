@@ -181,15 +181,22 @@ class SearchIndexEntry(
     val name: String,
     val album: String,
     val place: String,
-    val ocr: String
+    val ocr: String,
+    val person: String = ""
 )
 
-fun buildSearchIndexEntry(item: MediaItem, placeName: String?, ocrText: String?): SearchIndexEntry {
+fun buildSearchIndexEntry(
+    item: MediaItem,
+    placeName: String?,
+    ocrText: String?,
+    personNames: String? = null
+): SearchIndexEntry {
     return SearchIndexEntry(
         name = normalizeSearchText(item.name),
         album = normalizeSearchText(item.album),
         place = placeName?.let { normalizeSearchText(it) }.orEmpty(),
-        ocr = ocrText.orEmpty()
+        ocr = ocrText.orEmpty(),
+        person = personNames?.let { normalizeSearchText(it) }.orEmpty()
     )
 }
 
@@ -228,8 +235,10 @@ fun searchScore(
     val album = entry?.album.orEmpty()
     val place = entry?.place.orEmpty()
     val ocr = entry?.ocr.orEmpty()
+    val person = entry?.person.orEmpty()
     for (token in parsed.tokens) {
         var tokenScore = 0
+        if (person.contains(token)) tokenScore = maxOf(tokenScore, 60)
         if (name.contains(token)) tokenScore = maxOf(tokenScore, 50)
         if (place.contains(token)) tokenScore = maxOf(tokenScore, 45)
         if (album.contains(token)) tokenScore = maxOf(tokenScore, 30)
@@ -241,6 +250,7 @@ fun searchScore(
         score += tokenScore
     }
     if (parsed.phrase.length > 2) {
+        if (person.contains(parsed.phrase)) score += 35
         if (name.contains(parsed.phrase)) score += 30
         if (place.contains(parsed.phrase)) score += 25
         if (ocr.contains(parsed.phrase)) score += 20

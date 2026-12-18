@@ -77,6 +77,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
@@ -141,8 +142,12 @@ import id.mola.galery.data.moveToMolaTrash
 import id.mola.galery.data.restoreFromMolaTrash
 import id.mola.galery.data.specificMediaStoreUris
 import id.mola.galery.data.displayMolaName
+import id.mola.galery.data.loadCachedInsights
 import id.mola.galery.data.loadCachedLocation
+import id.mola.galery.data.MediaInsightsState
+import id.mola.galery.data.personNameForUri
 import id.mola.galery.data.readMediaLocation
+import id.mola.galery.data.setPersonName
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
@@ -234,6 +239,12 @@ fun MediaViewer(
     var extractingText by remember { mutableStateOf(false) }
     var extractedText by remember { mutableStateOf<String?>(null) }
     var extractedCopied by remember { mutableStateOf(false) }
+    var personNameOpen by remember { mutableStateOf(false) }
+    var personNameItem by remember { mutableStateOf<MediaItem?>(null) }
+    var personNameDraft by remember { mutableStateOf("") }
+    var personNameError by remember { mutableStateOf<String?>(null) }
+    var personNameSaving by remember { mutableStateOf(false) }
+    var personNameNotice by remember { mutableStateOf<String?>(null) }
     fun maybeOfferManageMedia(systemAction: () -> Unit) {
         if (Build.VERSION.SDK_INT >= 31 && !canManageMedia(context)) {
             pendingConfirm = GlassConfirm(
@@ -280,9 +291,10 @@ fun MediaViewer(
         (configuration.screenWidthDp - 112f) / configuration.screenWidthDp,
         (configuration.screenHeightDp - 526f) / (configuration.screenHeightDp - 196f)
     ).coerceIn(0.3f, 1f)
-    BackHandler(enabled = pendingConfirm != null || extractedText != null || extractingText || ellipsisMenuOpen || adjustOpen || infoOpen || slideshowPlaying || editorOpen) {
+    BackHandler(enabled = pendingConfirm != null || personNameOpen || extractedText != null || extractingText || ellipsisMenuOpen || adjustOpen || infoOpen || slideshowPlaying || editorOpen) {
         when {
             pendingConfirm != null -> pendingConfirm = null
+            personNameOpen -> if (!personNameSaving) personNameOpen = false
             extractedText != null || extractingText -> { extractedText = null; extractingText = false }
             editorOpen -> { editorOpen = false; backdropGeneration++ }
             ellipsisMenuOpen -> ellipsisMenuOpen = false
@@ -306,6 +318,12 @@ fun MediaViewer(
             delay(2500)
             val next = (currentPage + 1) % viewerItems.size
             pagerState.animateScrollToPage(next)
+        }
+    }
+    LaunchedEffect(personNameNotice) {
+        if (personNameNotice != null) {
+            delay(3500)
+            personNameNotice = null
         }
     }
     var details by remember(currentItem.uri) {
@@ -1287,6 +1305,32 @@ fun MediaViewer(
                                 }
                             }
                         }
+                        if (!inTrash) {
+                            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                            MenuRow("Set Person Name", false, icon = {
+                                PersonIcon(Color.White, Modifier.size(19.dp))
+                            }) {
+                                ellipsisMenuOpen = false
+                                val targetItem = currentItem
+                                personNameItem = targetItem
+                                personNameDraft = ""
+                                personNameError = null
+                                personNameSaving = false
+                                personNameOpen = true
+                                scope.launch {
+                                    val existingName = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            personNameForUri(context, targetItem.uriString)
+                                        }.getOrNull()
+                                    }
+                                    if (personNameOpen && personNameItem?.uri == targetItem.uri &&
+                                        personNameDraft.isEmpty()
+                                    ) {
+                                        personNameDraft = existingName.orEmpty()
+                                    }
+                                }
+                            }
+                        }
                     }
                     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                     MenuRow("Add To", false, panah = true, icon = {
@@ -1355,6 +1399,157 @@ fun MediaViewer(
                 },
                 onDismiss = { extractedText = null; extractingText = false }
             )
+            if (personNameOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { if (!personNameSaving) personNameOpen = false }
+                        .padding(horizontal = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 360.dp)
+                            .fillMaxWidth()
+                            .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                            .border(
+                                0.5.dp,
+                                Color.White.copy(alpha = 0.22f),
+                                RoundedCornerShape(28.dp)
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {}
+                            .padding(22.dp)
+                    ) {
+                        Text(
+                            text = "Set Person Name",
+                            color = Color.White,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Indexing will match this face as this person " +
+                                "in People & Pets.",
+                            color = Color(0xFFC7C7CC),
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (personNameDraft.isEmpty()) {
+                                Text(
+                                    text = "Person name",
+                                    color = Color(0xFFC7C7CC),
+                                    fontSize = 16.sp
+                                )
+                            }
+                            BasicTextField(
+                                value = personNameDraft,
+                                onValueChange = {
+                                    personNameDraft = it.take(40)
+                                    personNameError = null
+                                },
+                                singleLine = true,
+                                enabled = !personNameSaving,
+                                textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (personNameError != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = personNameError.orEmpty(),
+                                color = Color(0xFFFF453A),
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            GlassPopupButton("Cancel", null, Modifier.weight(1f)) {
+                                if (!personNameSaving) personNameOpen = false
+                            }
+                            GlassPopupButton(
+                                if (personNameSaving) "Saving..." else "Save",
+                                Color(0xFF0055D4),
+                                Modifier.weight(1f)
+                            ) {
+                                val targetItem = personNameItem
+                                if (!personNameSaving && targetItem != null) {
+                                    personNameSaving = true
+                                    personNameError = null
+                                    val draft = personNameDraft
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                setPersonName(context, targetItem, draft)
+                                            }.getOrNull()
+                                        }
+                                        personNameSaving = false
+                                        if (result?.success == true) {
+                                            personNameOpen = false
+                                            personNameNotice = result.message
+                                            withContext(Dispatchers.IO) {
+                                                MediaInsightsState.publish(
+                                                    loadCachedInsights(context)
+                                                )
+                                            }
+                                        } else {
+                                            personNameError = result?.message
+                                                ?: "That name could not be saved."
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val activePersonNameNotice = personNameNotice
+            if (activePersonNameNotice != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 64.dp, start = 28.dp, end = 28.dp)
+                        .widthIn(max = 360.dp)
+                        .liquidGlass(RoundedCornerShape(50), useLens = false)
+                        .border(
+                            0.5.dp,
+                            Color.White.copy(alpha = 0.22f),
+                            RoundedCornerShape(50)
+                        )
+                        .padding(horizontal = 18.dp, vertical = 11.dp)
+                ) {
+                    Text(
+                        text = activePersonNameNotice,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
         val pinnedEditorItem = editorItem
         if (editorOpen && pinnedEditorItem != null) {

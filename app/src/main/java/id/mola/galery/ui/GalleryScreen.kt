@@ -183,6 +183,9 @@ import id.mola.galery.data.AppUpdateChecker
 import id.mola.galery.data.IndexingWorker
 import id.mola.galery.data.MediaInsightsState
 import id.mola.galery.data.resetPeoplePetsData
+import id.mola.galery.data.excludeFromPeople
+import id.mola.galery.data.excludeFromPets
+import id.mola.galery.data.excludeFromPersonGroup
 import id.mola.galery.data.PersonGroup
 import id.mola.galery.data.profileImageFile
 import id.mola.galery.data.extractProfileFaceEmbedding
@@ -483,6 +486,49 @@ fun MolaScreen() {
         refreshJob = refreshScope.launch {
             delay(500)
             reloadToken++
+        }
+    }
+    fun peoplePetsRemoveLabel(): String? = when {
+        specialFilter == "people" -> "Remove from People"
+        specialFilter == "pets" -> "Remove from Pets"
+        specialFilter?.startsWith("person:") == true -> {
+            val groupId = specialFilter?.removePrefix("person:")?.toIntOrNull()
+            val group = insights.personGroups.firstOrNull { it.id == groupId }
+            "Remove from " + (group?.name ?: ("Person " + ((groupId ?: 0) + 1)))
+        }
+        else -> null
+    }
+    fun confirmRemoveFromPeoplePets(uris: Set<Uri>) {
+        val label = peoplePetsRemoveLabel() ?: return
+        if (uris.isEmpty()) return
+        val filter = specialFilter
+        val groupId = filter?.removePrefix("person:")?.toIntOrNull()
+        val group = insights.personGroups.firstOrNull { it.id == groupId }
+        val uriStrings = uris.map { it.toString() }.toSet()
+        pendingConfirm = GlassConfirm(
+            title = label + "?",
+            message = if (uriStrings.size == 1) {
+                "This item will be removed from this collection. " +
+                    "The file stays in your library, and indexing will not add it back."
+            } else {
+                uriStrings.size.toString() + " items will be removed from this collection. " +
+                    "The files stay in your library, and indexing will not add them back."
+            },
+            confirmLabel = "Remove",
+            destructive = false
+        ) {
+            refreshScope.launch {
+                withContext(Dispatchers.IO) {
+                    when {
+                        filter == "people" -> excludeFromPeople(context, uriStrings)
+                        filter == "pets" -> excludeFromPets(context, uriStrings)
+                        group != null -> excludeFromPersonGroup(context, group, uriStrings)
+                    }
+                    MediaInsightsState.publish(loadCachedInsights(context))
+                }
+                selectMode = false
+                selectedUris = emptySet()
+            }
         }
     }
     fun saveHiddenPrefs() {
@@ -959,15 +1005,23 @@ fun MolaScreen() {
     }
     val albumsByName = remember(baseItems) { baseItems.groupBy { it.album } }
     var searchIndex by remember { mutableStateOf<Map<String, SearchIndexEntry>>(emptyMap()) }
-    LaunchedEffect(allItems, trashItems, insights.ocrTexts, insights.placeNames, cachedOcrTexts, cachedPlaceNames) {
+    LaunchedEffect(allItems, trashItems, insights.ocrTexts, insights.placeNames, insights.personGroups, cachedOcrTexts, cachedPlaceNames) {
         if (insights.scanning && searchIndex.isNotEmpty()) delay(1200)
         val ocrTexts = if (insights.ocrTexts.isNotEmpty()) insights.ocrTexts else cachedOcrTexts
         val placeNames = if (insights.placeNames.isNotEmpty()) insights.placeNames else cachedPlaceNames
+        val personNamesByUri = mutableMapOf<String, MutableList<String>>()
+        for (group in insights.personGroups) {
+            val groupName = group.name?.takeIf { it.isNotBlank() } ?: continue
+            for (uri in group.uris) {
+                personNamesByUri.getOrPut(uri) { mutableListOf() } += groupName
+            }
+        }
         val itemsToIndex = allItems + trashItems
         searchIndex = withContext(Dispatchers.Default) {
             itemsToIndex.associate { item ->
                 item.uriString to buildSearchIndexEntry(
-                    item, placeNames[item.uriString], ocrTexts[item.uriString]
+                    item, placeNames[item.uriString], ocrTexts[item.uriString],
+                    personNamesByUri[item.uriString]?.joinToString(" ")
                 )
             }
         }
@@ -1792,6 +1846,15 @@ fun MolaScreen() {
                             }
                         }
                     }
+                    val removeLabel = peoplePetsRemoveLabel()
+                    if (removeLabel != null && selectedUris.isNotEmpty()) {
+                        MenuRow(removeLabel, false, icon = {
+                            EyeOffIcon(AppTheme.text, Modifier.size(17.dp))
+                        }) {
+                            selectMenuOpen = false
+                            confirmRemoveFromPeoplePets(selectedUris)
+                        }
+                    }
                     MenuRow("Deselect All", false, icon = {
                         CloseIcon(AppTheme.text, Modifier.size(15.dp))
                     }) {
@@ -2413,6 +2476,18 @@ fun MolaScreen() {
                                             }
                                         }
                                     }
+                                }
+                            }
+                            val contextRemoveLabel = peoplePetsRemoveLabel()
+                            if (contextRemoveLabel != null) {
+                                ContextMenuDivider()
+                                ContextMenuRow(
+                                    contextRemoveLabel,
+                                    false,
+                                    { EyeOffIcon(AppTheme.text, Modifier.size(20.dp)) }
+                                ) {
+                                    contextItem = null
+                                    confirmRemoveFromPeoplePets(setOf(menuItem.uri))
                                 }
                             }
                             ContextMenuDivider()
