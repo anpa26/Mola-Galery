@@ -103,6 +103,7 @@ import id.mola.galery.data.AiEnhance
 import id.mola.galery.data.EraserStroke
 import id.mola.galery.data.AiEraserModel
 import id.mola.galery.data.FeatureModel
+import id.mola.galery.data.StabilizerModel
 import id.mola.galery.data.MagicEraser
 import id.mola.galery.data.VideoStabilize
 import id.mola.galery.model.MediaItem
@@ -1251,9 +1252,9 @@ fun PhotoEditor(
                                     ) {
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
-                                        } else if (!FeatureModel.isDownloaded(context)) {
+                                        } else if (!StabilizerModel.isDownloaded(context)) {
                                             enhanceMessage =
-                                                "Mola Galery Feature model not downloaded yet."
+                                                "Mola Stabilizer Feature model not downloaded yet."
                                         } else {
                                             enhanceMessage = null
                                             enhanceProgress = 0f

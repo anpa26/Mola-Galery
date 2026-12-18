@@ -12,16 +12,16 @@ class RaftFlow(context: Context) {
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
     init {
-        val fileName = when (FeatureModel.effectiveTier(context)) {
+        val fileName = when (StabilizerModel.effectiveTier(context)) {
             ModelTier.LIGHT -> "sea_raft.onnx"
             ModelTier.BALANCED -> "memflow.onnx"
             ModelTier.SMART -> "waft.onnx"
             ModelTier.ULTRA -> "memfof.onnx"
-            else -> throw IllegalStateException("Feature model not downloaded")
+            else -> throw IllegalStateException("Stabilizer model not downloaded")
         }
         session = createOrtSession(
-            context, FeatureModel,
-            FeatureModel.file(context, fileName).absolutePath, threads = 6
+            context, StabilizerModel,
+            StabilizerModel.file(context, fileName).absolutePath, threads = 6
         )
     }
 

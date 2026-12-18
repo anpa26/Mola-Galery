@@ -575,10 +575,24 @@ object FeatureModel : OptionalModelPack(
     notificationId = MolaNotifications.FEATURE_DOWNLOAD_ID,
     showCompute = false,
     tiers = mapOf(
-        ModelTier.LIGHT to listOf(swinIrFile, seaRaftFile),
-        ModelTier.BALANCED to listOf(datFile, memFlowFile),
-        ModelTier.SMART to listOf(drctFile, waftFile),
-        ModelTier.ULTRA to listOf(drctFile, memfofFile)
+        ModelTier.LIGHT to listOf(swinIrFile),
+        ModelTier.BALANCED to listOf(datFile),
+        ModelTier.SMART to listOf(drctFile)
+    )
+)
+
+object StabilizerModel : OptionalModelPack(
+    packKey = "stabilizer",
+    dirName = "stabilizer",
+    baseUrl = "",
+    displayName = "Mola Stabilizer Feature",
+    notificationId = MolaNotifications.STABILIZER_DOWNLOAD_ID,
+    showCompute = false,
+    tiers = mapOf(
+        ModelTier.LIGHT to listOf(seaRaftFile),
+        ModelTier.BALANCED to listOf(memFlowFile),
+        ModelTier.SMART to listOf(waftFile),
+        ModelTier.ULTRA to listOf(memfofFile)
     )
 )
 
@@ -592,8 +606,39 @@ fun ensureIndexingSplitMigration(context: Context) {
         indexingSplitMigrated = true
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences("mola", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("indexing_split_migrated", false)) return
         val editor = prefs.edit()
+        if (!prefs.getBoolean("stabilizer_split_migrated", false)) {
+            if (!prefs.contains("model_tier_stabilizer")) {
+                prefs.getString("model_tier_feature", null)?.let {
+                    editor.putString("model_tier_stabilizer", it)
+                }
+            }
+            val legacyFeatureDir = File(appContext.filesDir, "models/feature")
+            val stabilizerDir = File(appContext.filesDir, "models/stabilizer")
+            val stabilizerFiles = StabilizerModel.tiers.values.flatten().distinctBy { it.path }
+            for (modelFile in stabilizerFiles) {
+                val source = File(legacyFeatureDir, modelFile.path)
+                val target = File(stabilizerDir, modelFile.path)
+                if (!source.isFile || source.length() != modelFile.size) continue
+                if (target.isFile && target.length() == modelFile.size) {
+                    source.delete()
+                    continue
+                }
+                target.parentFile?.mkdirs()
+                if (target.exists()) target.delete()
+                if (!source.renameTo(target)) {
+                    runCatching {
+                        source.copyTo(target, overwrite = true)
+                        if (target.length() == modelFile.size) source.delete()
+                    }
+                }
+            }
+            editor.putBoolean("stabilizer_split_migrated", true)
+        }
+        if (prefs.getBoolean("indexing_split_migrated", false)) {
+            editor.apply()
+            return
+        }
         if (!prefs.contains("model_tier_indexing")) {
             prefs.getString("model_tier_feature", null)?.let {
                 editor.putString("model_tier_indexing", it)
@@ -680,6 +725,7 @@ class ModelDownloadWorker(
         get() = when (inputData.getString(KEY_PACK)) {
             IndexingModel.packKey -> IndexingModel
             FeatureModel.packKey -> FeatureModel
+            StabilizerModel.packKey -> StabilizerModel
             AiEraserModel.packKey -> AiEraserModel
             else -> null
         }

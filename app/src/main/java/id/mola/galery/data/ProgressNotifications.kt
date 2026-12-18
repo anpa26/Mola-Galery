@@ -19,6 +19,7 @@ object MolaNotifications {
     const val FEATURE_DOWNLOAD_ID = 4102
     const val ERASER_DOWNLOAD_ID = 4103
     const val INDEXING_DOWNLOAD_ID = 4104
+    const val STABILIZER_DOWNLOAD_ID = 4105
     const val COMPLETION_OFFSET = 100
     private const val CHANNEL_ID = "mola_progress"
 
