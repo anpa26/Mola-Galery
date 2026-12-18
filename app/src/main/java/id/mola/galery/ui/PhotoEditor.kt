@@ -110,9 +110,12 @@ import id.mola.galery.data.ModelTier
 import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.StabilizerModel
 import id.mola.galery.data.MagicEraser
+import id.mola.galery.data.CutOut
+import id.mola.galery.data.CutOutModel
 import id.mola.galery.data.VideoStabilize
 import id.mola.galery.model.MediaItem
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -486,6 +489,51 @@ fun saveEditedCopy(context: Context, uri: Uri, state: EditState) {
     }
 }
 
+private fun startCutOut(
+    context: Context,
+    scope: CoroutineScope,
+    uri: Uri,
+    baseBitmap: android.graphics.Bitmap?,
+    pointX: Float,
+    pointY: Float,
+    draft: EditState,
+    frameAspect: Float,
+    onMessage: (String?) -> Unit,
+    onProgress: (Float?) -> Unit,
+    onJob: (Job?) -> Unit,
+    onResult: (android.graphics.Bitmap, android.graphics.Bitmap?) -> Unit
+) {
+    if (!CutOutModel.isDownloaded(context)) {
+        onMessage("Mola CutOut Feature model not downloaded yet.")
+        return
+    }
+    onMessage(null)
+    onProgress(0f)
+    val progressFlow = MutableStateFlow(0f)
+    val job = scope.launch {
+        val watcher = launch { progressFlow.collect { onProgress(it) } }
+        try {
+            val result = withContext(Dispatchers.Default) {
+                CutOut.cutout(
+                    context, uri, baseBitmap, pointX, pointY,
+                    frameAspect, draft.flip, draft.rotation
+                ) { value -> progressFlow.value = value }
+            }
+            onResult(result, baseBitmap)
+            onMessage("Tap Done to save. Hold compare for before.")
+        } catch (error: CancellationException) {
+            onMessage("CutOut cancelled.")
+        } catch (error: Throwable) {
+            onMessage("CutOut failed: ${error.message ?: "unknown error"}")
+        } finally {
+            watcher.cancel()
+            onProgress(null)
+            onJob(null)
+        }
+    }
+    onJob(job)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PhotoEditor(
@@ -515,6 +563,9 @@ fun PhotoEditor(
     var aiMode by remember(item.uri) { mutableIntStateOf(0) }
     var enhanceTier by remember(item.uri) { mutableStateOf(FeatureModel.effectiveTier(context)) }
     var eraserTier by remember(item.uri) { mutableStateOf(AiEraserModel.effectiveTier(context)) }
+    var cutoutTier by remember(item.uri) { mutableStateOf(CutOutModel.effectiveTier(context)) }
+    var cutoutBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var cutoutBeforeBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var stabilizerTier by remember(item.uri) { mutableStateOf(StabilizerModel.effectiveTier(context)) }
     var modelDropdown by remember { mutableStateOf<ModelDropdownRequest?>(null) }
     var brushSize by remember { mutableIntStateOf(35) }
@@ -611,19 +662,22 @@ fun PhotoEditor(
             }
             EditorPill(
                 if (saving) "Saving..." else "Done",
-                dim = (!draft.hasEdits && enhancedBitmap == null && erasedBitmap == null && stabilizedFile == null) || saving || enhanceProgress != null
+                dim = (!draft.hasEdits && enhancedBitmap == null && erasedBitmap == null && cutoutBitmap == null && stabilizedFile == null) || saving || enhanceProgress != null
             ) {
                 if (!saving && enhanceProgress == null) {
                     saving = true
                     val stateToSave = draft
                     val bitmapToSave = enhancedBitmap
                     val erasedToSave = erasedBitmap
+                    val cutoutToSave = cutoutBitmap
                     val videoToSave = stabilizedFile
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
                             runCatching {
                                 if (videoToSave != null) {
                                     VideoStabilize.saveToGallery(context, videoToSave)
+                                } else if (cutoutToSave != null) {
+                                    CutOut.saveBitmap(context, cutoutToSave)
                                 } else if (erasedToSave != null) {
                                     MagicEraser.saveBitmap(context, erasedToSave)
                                 } else if (bitmapToSave != null) {
@@ -634,12 +688,13 @@ fun PhotoEditor(
                             }.isSuccess
                         }
                         saving = false
-                        if (ok || (bitmapToSave == null && erasedToSave == null && videoToSave == null)) {
+                        if (ok || (bitmapToSave == null && erasedToSave == null && cutoutToSave == null && videoToSave == null)) {
                             onDone(stateToSave)
                         } else {
                             tab = 4
                             enhanceMessage = when {
                                 videoToSave != null -> "Could not save stabilized video."
+                                cutoutToSave != null -> "Could not save cutout photo."
                                 erasedToSave != null -> "Could not save erased photo."
                                 else -> "Could not save enhanced photo."
                             }
@@ -807,7 +862,49 @@ fun PhotoEditor(
                             val enhanced = enhancedBitmap
                             val erased = erasedBitmap
                             val erasedBefore = erasedBeforeBitmap
-                            if (erased != null && !showBefore) {
+                            val cutout = cutoutBitmap
+                            val cutoutBefore = cutoutBeforeBitmap
+                            if (cutout != null && !showBefore) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val cell = 14.dp.toPx()
+                                    var row = 0
+                                    var y = 0f
+                                    while (y < size.height) {
+                                        var col = 0
+                                        var x = 0f
+                                        while (x < size.width) {
+                                            drawRect(
+                                                color = if ((row + col) % 2 == 0) {
+                                                    Color(0xFF3A3A3C)
+                                                } else {
+                                                    Color(0xFF2C2C2E)
+                                                },
+                                                topLeft = Offset(x, y),
+                                                size = androidx.compose.ui.geometry.Size(cell, cell)
+                                            )
+                                            x += cell
+                                            col++
+                                        }
+                                        y += cell
+                                        row++
+                                    }
+                                }
+                                Image(
+                                    bitmap = cutout.asImageBitmap(),
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (cutout != null && showBefore && cutoutBefore != null) {
+                                Image(
+                                    bitmap = cutoutBefore.asImageBitmap(),
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = previewFilter,
+                                    modifier = Modifier.fillMaxSize()
+                                        .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
+                                )
+                            } else if (erased != null && !showBefore) {
                                 Image(
                                     bitmap = erased.asImageBitmap(),
                                     contentDescription = item.name,
@@ -973,13 +1070,67 @@ fun PhotoEditor(
                             }
                         }
                     }
+                    if (tab == 4 && aiMode == 2 && enhanceProgress == null) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().pointerInput(item.uri) {
+                                detectTapGestures(
+                                    onTap = { offset ->
+                                        startCutOut(
+                                            context, scope, item.uri,
+                                            erasedBitmap ?: enhancedBitmap,
+                                            offset.x / size.width, offset.y / size.height,
+                                            draft,
+                                            draft.cropAspect ?: if (item.widthPx > 0 && item.heightPx > 0) {
+                                                val baseAspect = item.widthPx.toFloat() / item.heightPx.toFloat()
+                                                if (draft.rotation % 180f != 0f) 1f / baseAspect else baseAspect
+                                            } else {
+                                                0.75f
+                                            },
+                                            { enhanceMessage = it },
+                                            { enhanceProgress = it },
+                                            { enhanceJob = it }
+                                        ) { result, before ->
+                                            cutoutBeforeBitmap = before
+                                            cutoutBitmap = result
+                                            showBefore = false
+                                        }
+                                    },
+                                    onLongPress = { offset ->
+                                        startCutOut(
+                                            context, scope, item.uri,
+                                            erasedBitmap ?: enhancedBitmap,
+                                            offset.x / size.width, offset.y / size.height,
+                                            draft,
+                                            draft.cropAspect ?: if (item.widthPx > 0 && item.heightPx > 0) {
+                                                val baseAspect = item.widthPx.toFloat() / item.heightPx.toFloat()
+                                                if (draft.rotation % 180f != 0f) 1f / baseAspect else baseAspect
+                                            } else {
+                                                0.75f
+                                            },
+                                            { enhanceMessage = it },
+                                            { enhanceProgress = it },
+                                            { enhanceJob = it }
+                                        ) { result, before ->
+                                            cutoutBeforeBitmap = before
+                                            cutoutBitmap = result
+                                            showBefore = false
+                                        }
+                                    }
+                                )
+                            }
+                        )
+                    }
                     enhanceProgress?.let { progress ->
                         LiquidFillLoading(
                             progress, Modifier.fillMaxSize(),
-                            if (aiMode == 1) "Erasing" else "Enhancing"
+                            when (aiMode) {
+                                1 -> "Erasing"
+                                2 -> "Cutting out"
+                                else -> "Enhancing"
+                            }
                         )
                     }
-                    if ((enhancedBitmap != null || erasedBitmap != null) && enhanceProgress == null) {
+                    if ((enhancedBitmap != null || erasedBitmap != null || cutoutBitmap != null) && enhanceProgress == null) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -1013,7 +1164,7 @@ fun PhotoEditor(
                             )
                         }
                     }
-                    if (!(tab == 4 && aiMode == 1)) {
+                    if (!(tab == 4 && (aiMode == 1 || aiMode == 2))) {
                     CropHandle(Alignment.TopStart, -2, -2, true, true, frameWidthPx, frameHeightPx, draft, draft.lockRatio, ::pushHistory) {
                         draft = it
                     }
@@ -1356,7 +1507,7 @@ fun PhotoEditor(
                                     .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                                     .padding(3.dp)
                             ) {
-                                listOf("Enhance", "Eraser").forEachIndexed { mode, label ->
+                                listOf("Enhance", "Eraser", "CutOut").forEachIndexed { mode, label ->
                                     val selected = aiMode == mode
                                     Box(
                                         modifier = Modifier.height(28.dp)
@@ -1396,7 +1547,7 @@ fun PhotoEditor(
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
-                            } else {
+                            } else if (aiMode == 1) {
                                 eraserTier?.let { tier ->
                                     ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
                                         modelDropdown = ModelDropdownRequest(
@@ -1411,10 +1562,26 @@ fun PhotoEditor(
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
+                            } else {
+                                cutoutTier?.let { tier ->
+                                    ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
+                                        modelDropdown = ModelDropdownRequest(
+                                            pack = CutOutModel,
+                                            tiers = CutOutModel.downloadedTiers(context),
+                                            selected = tier,
+                                            anchor = anchor
+                                        ) { chosen ->
+                                            CutOutModel.setSelectedTier(context, chosen)
+                                            cutoutTier = chosen
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
                             }
                             val actionEnabled = enhanceProgress != null ||
                                 (aiMode == 0 && !item.video) ||
-                                (aiMode == 1)
+                                (aiMode == 1) ||
+                                (aiMode == 2)
                             Box(
                                 modifier = Modifier.height(34.dp)
                                     .liquidGlass(
@@ -1434,6 +1601,11 @@ fun PhotoEditor(
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
                                             enhanceMessage = "Cancelling..."
+                                        } else if (aiMode == 2 && !CutOutModel.isDownloaded(context)) {
+                                            enhanceMessage =
+                                                "Mola CutOut Feature model not downloaded yet."
+                                        } else if (aiMode == 2) {
+                                            enhanceMessage = "Tap or hold an object to cut it out."
                                         } else if (aiMode == 1 && !AiEraserModel.isDownloaded(context)) {
                                             enhanceMessage =
                                                 "Mola Eraser Feature model not downloaded yet."
@@ -1522,6 +1694,7 @@ fun PhotoEditor(
                                 Text(
                                     when {
                                         enhanceProgress != null -> "Cancel"
+                                        aiMode == 2 -> "CutOut"
                                         aiMode == 1 -> "Erase"
                                         enhancedBitmap == null -> "Enhance"
                                         else -> "Again"
@@ -1569,7 +1742,7 @@ fun PhotoEditor(
                             Ruler(enhanceDenoise, {}, suffix = "", heightDp = 40) {
                                 if (enhanceProgress == null) enhanceDenoise = it.coerceIn(0f, 100f)
                             }
-                        } else {
+                        } else if (aiMode == 1) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1630,6 +1803,44 @@ fun PhotoEditor(
                                     brushSize = it.roundToInt().coerceIn(1, 100)
                                 }
                             }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    if (cutoutBitmap == null) {
+                                        "Tap or hold an object"
+                                    } else {
+                                        "Tap another object to redo"
+                                    },
+                                    color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                val clearEnabled = enhanceProgress == null && cutoutBitmap != null
+                                Box(
+                                    modifier = Modifier.height(30.dp)
+                                        .liquidGlass(RoundedCornerShape(50), tintAlpha = if (clearEnabled) 0.32f else 0.12f, blurDp = 2f)
+                                        .border(0.5.dp, Color.White.copy(alpha = if (clearEnabled) 0.35f else 0.15f), RoundedCornerShape(50))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = clearEnabled
+                                        ) {
+                                            cutoutBitmap = null
+                                            cutoutBeforeBitmap = null
+                                        }
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "Clear",
+                                        color = if (clearEnabled) Color.White else Color(0xFF8E8E93),
+                                        fontSize = 12.5.sp, fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(40.dp))
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                     }

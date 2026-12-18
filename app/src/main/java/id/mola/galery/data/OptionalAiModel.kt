@@ -741,6 +741,58 @@ object AiEraserModel : OptionalModelPack(
     )
 )
 
+object CutOutModel : OptionalModelPack(
+    packKey = "cutout",
+    dirName = "cutout",
+    baseUrl = "",
+    displayName = "Mola CutOut Feature",
+    notificationId = MolaNotifications.CUTOUT_DOWNLOAD_ID,
+    showCompute = false,
+    tiers = mapOf(
+        ModelTier.LIGHT to listOf(
+            ModelFile(
+                "fastsam_fp16.onnx", 23829399L,
+                ModelCdn.EXPORTED_BASE_URL + "cutout_fastsam_fp16.onnx"
+            )
+        ),
+        ModelTier.BALANCED to listOf(
+            ModelFile(
+                "efficientsam_ti_encoder_fp16.onnx", 12548117L,
+                ModelCdn.EXPORTED_BASE_URL + "cutout_efficientsam_ti_encoder_fp16.onnx"
+            ),
+            ModelFile(
+                "efficientsam_ti_decoder.onnx", 16565728L,
+                "https://huggingface.co/yunyangx/EfficientSAM/resolve/main/" +
+                    "efficientsam_ti_decoder.onnx"
+            )
+        ),
+        ModelTier.SMART to listOf(
+            ModelFile(
+                "edge_sam_3x_encoder.onnx", 22098300L,
+                "https://huggingface.co/spaces/chongzhou/EdgeSAM/resolve/main/" +
+                    "weights/edge_sam_3x_encoder.onnx"
+            ),
+            ModelFile(
+                "edge_sam_3x_decoder.onnx", 15937006L,
+                "https://huggingface.co/spaces/chongzhou/EdgeSAM/resolve/main/" +
+                    "weights/edge_sam_3x_decoder.onnx"
+            )
+        ),
+        ModelTier.ULTRA to listOf(
+            ModelFile(
+                "mobile_sam_image_encoder.onnx", 28157093L,
+                "https://huggingface.co/Acly/MobileSAM/resolve/main/" +
+                    "mobile_sam_image_encoder.onnx"
+            ),
+            ModelFile(
+                "sam_mask_decoder_single.onnx", 16501323L,
+                "https://huggingface.co/Acly/MobileSAM/resolve/main/" +
+                    "sam_mask_decoder_single.onnx"
+            )
+        )
+    )
+)
+
 class ModelDownloadWorker(
     context: Context,
     params: WorkerParameters
@@ -751,6 +803,7 @@ class ModelDownloadWorker(
             FeatureModel.packKey -> FeatureModel
             StabilizerModel.packKey -> StabilizerModel
             AiEraserModel.packKey -> AiEraserModel
+            CutOutModel.packKey -> CutOutModel
             else -> null
         }
 

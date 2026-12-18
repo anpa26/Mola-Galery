@@ -146,6 +146,7 @@ import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import java.io.File
 import id.mola.galery.data.AiEraserModel
+import id.mola.galery.data.CutOutModel
 import id.mola.galery.data.FeatureModel
 import id.mola.galery.data.StabilizerModel
 import id.mola.galery.data.IndexingModel
@@ -4187,7 +4188,19 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                         name = "Mola Eraser Feature",
                         onConfirm = { resetConfirm = it }
                     )
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    OptionalModelRow(
+                        pack = CutOutModel,
+                        name = "Mola CutOut Feature",
+                        onConfirm = { resetConfirm = it }
+                    )
                 }
+                Text(
+                    text = "Optional models run on this device. Download only the features you use; larger tiers are smarter but heavier.",
+                    color = GrayColor,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                )
                 Spacer(modifier = Modifier.height(14.dp))
                 WallpaperEngineSettings()
             }
