@@ -933,6 +933,21 @@ fun MolaScreen() {
                 (!hideDuplicateFiles || item.uriString !in duplicateExtras)
         }
     }
+    val visiblePersonGroups = remember(baseItems, insights.personGroups) {
+        val visibleUris = baseItems.map { it.uriString }.toSet()
+        insights.personGroups.mapNotNull { group ->
+            val keptUris = group.uris.intersect(visibleUris)
+            when {
+                keptUris.isEmpty() -> null
+                group.name == null && keptUris.size < 2 -> null
+                else -> group.copy(
+                    uris = keptUris,
+                    coverUri = group.coverUri?.takeIf { it in keptUris }
+                        ?: keptUris.firstOrNull()
+                )
+            }
+        }
+    }
     val collectionsDataNeeded = collectionsOpened || specialFilter != null
     var collectionsData by remember {
         mutableStateOf(
@@ -1539,7 +1554,7 @@ fun MolaScreen() {
                                         memoryLabel = memorySelection.first,
                                         peopleItems = peopleItems,
                                         petItems = petItems,
-                                        personGroups = insights.personGroups,
+                                        personGroups = visiblePersonGroups,
                                         tripItems = tripItems,
                                         featuredItems = featuredRanked.take(60),
                                         wallpaperItems = wallpaperRanked.take(60),
