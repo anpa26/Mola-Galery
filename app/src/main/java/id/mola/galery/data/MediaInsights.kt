@@ -270,7 +270,7 @@ fun loadProfileFaceEmbedding(context: Context): FloatArray? {
 }
 
 private fun profileFaceModelKey(context: Context): String =
-    "indexing-v14-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
+    "indexing-v15-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
 
 fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
     val file = profileFaceFile(context)
@@ -1881,7 +1881,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + locationGranted + "|vision14"
+        "|" + locationGranted + "|vision15"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -1934,12 +1934,12 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v14:" + key) in faceScanned
+        val faceCached = ("v15:" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v14:" + key &&
-                it != "analysis-v14:" + key &&
+            it.endsWith(":" + key) && it != "v15:" + key &&
+                it != "analysis-v15:" + key &&
                 (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
                     it.startsWith("v10") || it.startsWith("v11") ||
                     it.startsWith("analysis-v10") || it.startsWith("analysis-v11"))
@@ -1951,7 +1951,7 @@ private suspend fun scanMediaInsightsLocked(
         val analysisRetryAt = analysisFailed[key]?.second ?: 0L
         val cachedAnalysis = photoAnalysis[item.uriString]
         val analysisCached = (cachedAnalysis != null && cachedAnalysis.screenScore >= 0f &&
-            ("analysis-v14:" + key) in faceScanned) ||
+            ("analysis-v15:" + key) in faceScanned) ||
             analysisRetryAt > nowMs
         val ocrCached = "ocr10:" + key in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
@@ -2099,11 +2099,11 @@ private suspend fun scanMediaInsightsLocked(
                     embeddings.remove(uri)
                 }
             }
-            faceScanned.add("v14:" + work.key)
+            faceScanned.add("v15:" + work.key)
             if (vision.analysis != null) {
                 photoAnalysis[uri] = vision.analysis
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v14:" + work.key)
+                faceScanned.add("analysis-v15:" + work.key)
             } else if (work.analysis) {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =
@@ -2123,7 +2123,7 @@ private suspend fun scanMediaInsightsLocked(
                     textScore = max(analyzed.first!!.textScore, previous?.textScore ?: -1f)
                 )
                 analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v14:" + work.key)
+                faceScanned.add("analysis-v15:" + work.key)
             } else {
                 val count = (analysisFailed[work.key]?.first ?: 0) + 1
                 analysisFailed[work.key] =

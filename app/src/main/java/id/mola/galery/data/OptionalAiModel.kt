@@ -133,7 +133,7 @@ abstract class OptionalModelPack(
             val parsed = ModelTier.fromKey(stored)
             if (parsed in tiers) return parsed
         }
-        return downloadedTier(context) ?: ModelTier.BALANCED
+        return downloadedTier(context) ?: tiers.keys.first()
     }
 
     fun effectiveTier(context: Context): ModelTier? {
@@ -465,67 +465,25 @@ abstract class OptionalModelPack(
     }
 }
 
-private fun indexingFiles(dir: String, base: String, files: List<Pair<String, Long>>) =
-    files.map { (name, size) -> ModelFile("$dir/$name", size, base + name) }
-
-private val indexingSmolSmallFiles = indexingFiles(
-    "light",
-    "https://huggingface.co/HuggingFaceTB/SmolVLM2-256M-Video-Instruct/resolve/main/onnx/",
-    listOf(
-        "vision_encoder_q4f16.onnx" to 55037541L,
-        "embed_tokens_q4f16.onnx" to 56770965L,
-        "decoder_model_merged_q4.onnx" to 86894835L
+private val indexingSpecialistFiles = listOf(
+    ModelFile(
+        "people_animal.onnx", 10699288L,
+        "https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/yolo11n.onnx"
+    ),
+    ModelFile(
+        "face.onnx", 13616099L,
+        "https://huggingface.co/WePrompt/buffalo_sc/resolve/main/w600k_mbf.onnx"
+    ),
+    ModelFile(
+        "screenshot.onnx", 17432378L,
+        "https://huggingface.co/yapwithai/phone-screen-classifier/resolve/main/" +
+            "onnx/model.fp16.onnx"
+    ),
+    ModelFile(
+        "anime_tagger.onnx", 16821153L,
+        "https://huggingface.co/deepghs/anime_real_cls/resolve/main/" +
+            "mobilenetv3_v1.4_dist/model.onnx"
     )
-) + ModelFile(
-    "light/tokenizer.json", 3548256L,
-    "https://huggingface.co/HuggingFaceTB/SmolVLM2-256M-Video-Instruct/" +
-        "resolve/main/tokenizer.json"
-)
-
-private val indexingFlorenceFiles = indexingFiles(
-    "balanced",
-    "https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/main/onnx/",
-    listOf(
-        "vision_encoder_q4f16.onnx" to 62416644L,
-        "encoder_model_q4f16.onnx" to 25705965L,
-        "decoder_model_q4f16.onnx" to 56188858L,
-        "decoder_with_past_model_q4f16.onnx" to 52125446L,
-        "embed_tokens_int8.onnx" to 39390433L
-    )
-) + ModelFile(
-    "balanced/tokenizer.json", 2297961L,
-    "https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/main/tokenizer.json"
-)
-
-private val indexingSmolFiles = indexingFiles(
-    "smart",
-    "https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct/resolve/main/onnx/",
-    listOf(
-        "vision_encoder_q4f16.onnx" to 57691749L,
-        "embed_tokens_q4f16.onnx" to 94618005L,
-        "decoder_model_merged_q4.onnx" to 229119396L
-    )
-) + ModelFile(
-    "smart/tokenizer.json", 3548256L,
-    "https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct/" +
-        "resolve/main/tokenizer.json"
-)
-
-private val indexingQwenFiles = indexingFiles(
-    "ultra",
-    "https://huggingface.co/onnx-community/Qwen3-VL-2B-Instruct-ONNX/resolve/main/onnx/",
-    listOf(
-        "vision_encoder_q4f16.onnx" to 393718L,
-        "vision_encoder_q4f16.onnx_data" to 196945920L,
-        "embed_tokens_q4f16.onnx" to 1064L,
-        "embed_tokens_q4f16.onnx_data" to 179892224L,
-        "decoder_model_merged_q4f16.onnx" to 756907L,
-        "decoder_model_merged_q4f16.onnx_data" to 995102720L
-    )
-) + ModelFile(
-    "ultra/tokenizer.json", 9117036L,
-    "https://huggingface.co/onnx-community/Qwen3-VL-2B-Instruct-ONNX/" +
-        "resolve/main/tokenizer.json"
 )
 
 object IndexingModel : OptionalModelPack(
@@ -536,10 +494,7 @@ object IndexingModel : OptionalModelPack(
     notificationId = MolaNotifications.INDEXING_DOWNLOAD_ID,
     showCompute = false,
     tiers = mapOf(
-        ModelTier.LIGHT to indexingSmolSmallFiles,
-        ModelTier.BALANCED to indexingFlorenceFiles,
-        ModelTier.SMART to indexingSmolFiles,
-        ModelTier.ULTRA to indexingQwenFiles
+        ModelTier.LIGHT to indexingSpecialistFiles
     )
 )
 
@@ -661,29 +616,6 @@ fun ensureIndexingSplitMigration(context: Context) {
         }
         if (!prefs.getBoolean("indexing_v14_migrated", false)) {
             val indexingRoot = File(appContext.filesDir, "models/indexing")
-            fun moveModel(fromDir: String, toDir: String, name: String, size: Long) {
-                val source = File(indexingRoot, "$fromDir/$name")
-                val target = File(indexingRoot, "$toDir/$name")
-                if (!source.isFile || source.length() != size) return
-                if (target.isFile && target.length() == size) {
-                    source.delete()
-                    return
-                }
-                target.parentFile?.mkdirs()
-                if (target.exists()) target.delete()
-                if (!source.renameTo(target)) {
-                    runCatching {
-                        source.copyTo(target, overwrite = true)
-                        if (target.length() == size) source.delete()
-                    }
-                }
-            }
-            for (modelFile in indexingFlorenceFiles) {
-                moveModel("smart", "balanced", modelFile.path.substringAfter('/'), modelFile.size)
-            }
-            for (modelFile in indexingSmolFiles) {
-                moveModel("ultra", "smart", modelFile.path.substringAfter('/'), modelFile.size)
-            }
             val keep = IndexingModel.tiers.values.flatten().map { it.path }.toSet()
             for (tierDir in listOf("light", "balanced", "smart", "ultra")) {
                 File(indexingRoot, tierDir).listFiles()?.forEach { file ->
@@ -693,6 +625,14 @@ fun ensureIndexingSplitMigration(context: Context) {
                 }
             }
             editor.putBoolean("indexing_v14_migrated", true)
+        }
+        if (!prefs.getBoolean("indexing_specialist_cleaned", false)) {
+            val indexingRoot = File(appContext.filesDir, "models/indexing")
+            for (tierDir in listOf("light", "balanced", "smart", "ultra")) {
+                File(indexingRoot, tierDir).deleteRecursively()
+            }
+            editor.putString("model_tier_indexing", ModelTier.LIGHT.key)
+            editor.putBoolean("indexing_specialist_cleaned", true)
         }
         if (!prefs.getBoolean("indexing_v13_cleaned", false)) {
             val keep = IndexingModel.tiers.values.flatten().map { it.path }.toSet()

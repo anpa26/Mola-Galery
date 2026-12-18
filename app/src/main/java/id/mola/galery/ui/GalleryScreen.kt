@@ -4476,7 +4476,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                         modelState.downloading && modelState.tier == tier ->
                             "$sizeLabel, ${(modelState.progress * 100).toInt()}% downloaded"
                         modelState.error != null && modelState.tier == tier -> "$sizeLabel, ${modelState.error}"
-                        modelState.downloadedTier != null ->
+                        modelState.downloadedTier != null && pack.tiers.size > 1 ->
                             "$sizeLabel, ${modelState.downloadedTier?.label} downloaded"
                         else -> sizeLabel
                     },
@@ -4491,7 +4491,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                             onConfirm(
                                 GlassConfirm(
                                     title = "Delete Model?",
-                                    message = "Deletes the partially downloaded $name ${tier.label} model from this device. You can download it again later.",
+                                    message = if (pack.tiers.size > 1) "Deletes the partially downloaded $name ${tier.label} model from this device. You can download it again later." else "Deletes the partially downloaded $name model from this device. You can download it again later.",
                                     confirmLabel = "Delete",
                                     destructive = true
                                 ) {
@@ -4553,6 +4553,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                 )
             }
         }
+        if (pack.tiers.size > 1) {
         Spacer(modifier = Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth()
@@ -4585,6 +4586,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                     )
                 }
             }
+        }
         }
         if (pack.showCompute) {
         Spacer(modifier = Modifier.height(8.dp))
