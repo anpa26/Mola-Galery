@@ -29,6 +29,7 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.video.VideoFrameDecoder
 import id.mola.galery.data.MediaThumbnailFetcher
+import id.mola.galery.data.ThumbMemoryCache
 import android.util.Log
 import coil3.memory.MemoryCache
 import coil3.disk.DiskCache
@@ -44,8 +45,20 @@ import id.mola.galery.util.installCrashHandler
 class MainActivity : ComponentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_LOW) {
-            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+        val fraction = when {
+            level >= TRIM_MEMORY_COMPLETE -> 0f
+            level >= TRIM_MEMORY_MODERATE -> 0.25f
+            level >= TRIM_MEMORY_BACKGROUND -> 0.5f
+            level >= TRIM_MEMORY_UI_HIDDEN -> 0.75f
+            level >= TRIM_MEMORY_RUNNING_CRITICAL -> 0.5f
+            level >= TRIM_MEMORY_RUNNING_LOW -> 0.75f
+            else -> return
+        }
+        ThumbMemoryCache.trimToFraction(fraction)
+        runCatching {
+            SingletonImageLoader.get(this).memoryCache?.let { cache ->
+                cache.trimToSize((cache.maxSize * fraction).toLong())
+            }
         }
     }
 

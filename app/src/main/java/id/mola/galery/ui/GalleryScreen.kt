@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.derivedStateOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Lifecycle
@@ -156,7 +157,6 @@ import id.mola.galery.data.deleteMediaDirectly
 import id.mola.galery.data.loadMedia
 import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.loadMediaFirst
-import id.mola.galery.data.thumbRequest
 import id.mola.galery.data.ThumbnailWorker
 import id.mola.galery.data.prefetchThumbnails
 import id.mola.galery.data.loadTrash
@@ -702,6 +702,11 @@ fun MolaScreen() {
                 isLoading = true
                 val first = withContext(Dispatchers.IO) { loadMediaFirst(context) }
                 if (!first.isNullOrEmpty() && allItems.isEmpty()) {
+                    withTimeoutOrNull(700) {
+                        prefetchThumbnails(context, first.take(36), gridThumbPx, mutableSetOf())
+                    }
+                }
+                if (!first.isNullOrEmpty() && allItems.isEmpty()) {
                     allItems = first
                     isLoading = false
                     Log.d("MolaStartup", "first screen count=" + first.size)
@@ -891,8 +896,15 @@ fun MolaScreen() {
             )
         )
     }
-    LaunchedEffect(baseItems, favorites, insights, collectionsDataNeeded) {
+    var collectionsComputedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(
+        baseItems, favorites, collectionsDataNeeded,
+        insights.peopleUris, insights.petUris, insights.locations, insights.analysis,
+        insights.photoEmbeddings, insights.duplicateGroups, insights.damagedUris,
+        insights.personGroups
+    ) {
         if (!collectionsDataNeeded) return@LaunchedEffect
+        if (insights.scanning && collectionsComputedOnce) delay(1200)
         val items = baseItems
         val favoriteSet = favorites
         val currentInsights = insights
@@ -923,6 +935,7 @@ fun MolaScreen() {
                 )
             )
         }
+        collectionsComputedOnce = true
     }
     val peopleItems = collectionsData.peopleItems
     val petItems = collectionsData.petItems
@@ -947,6 +960,7 @@ fun MolaScreen() {
     val albumsByName = remember(baseItems) { baseItems.groupBy { it.album } }
     var searchIndex by remember { mutableStateOf<Map<String, SearchIndexEntry>>(emptyMap()) }
     LaunchedEffect(allItems, trashItems, insights.ocrTexts, insights.placeNames, cachedOcrTexts, cachedPlaceNames) {
+        if (insights.scanning && searchIndex.isNotEmpty()) delay(1200)
         val ocrTexts = if (insights.ocrTexts.isNotEmpty()) insights.ocrTexts else cachedOcrTexts
         val placeNames = if (insights.placeNames.isNotEmpty()) insights.placeNames else cachedPlaceNames
         val itemsToIndex = allItems + trashItems
@@ -958,14 +972,30 @@ fun MolaScreen() {
             }
         }
     }
+    LaunchedEffect(collectionsData, collectionsCardSize, collectionsOpened) {
+        if (!collectionsOpened) return@LaunchedEffect
+        val cardBucket = listOf(384, 512, 720)[collectionsCardSize.coerceIn(0, 2)]
+        val covers = (
+            memoryItems.take(12) + featuredRanked.take(12) + wallpaperRanked.take(12) +
+                peopleItems.take(1) + petItems.take(1) + tripItems.take(12) +
+                baseItems.take(12) +
+                albumsByName.values.mapNotNull { it.firstOrNull() }
+            ).distinctBy { it.uriString }
+        prefetchThumbnails(context, covers, cardBucket, mutableSetOf())
+    }
     var visibleItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     LaunchedEffect(
         allItems, selectedAlbum, debouncedSearchQuery, mediaTypeFilter, searchMode,
         favorites, filter, sortByAdded, hiddenUris, showHidden, showDuplicates,
         showTrash, trashItems, specialFilter, dateFilter, nonHiddenItems, hiddenKeys,
-        insights, memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems,
+        if (specialFilter == "people") insights.peopleUris else null,
+        if (specialFilter == "pets") insights.petUris else null,
+        if (specialFilter == "map") insights.locations else null,
+        if (specialFilter?.startsWith("person:") == true) insights.personGroups else null,
+        memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems,
         cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras, searchIndex, vaultHiddenItems
     ) {
+        if (insights.scanning && specialFilter != null) delay(600)
         visibleItems = withContext(Dispatchers.Default) {
         val duplicateUris = duplicateRanked.map { it.uriString }.toSet()
         val featuredUris = featuredRanked.map { it.uriString }.toSet()
@@ -1321,7 +1351,6 @@ fun MolaScreen() {
                                         items(matchingAlbums, key = { it.key }, contentType = { "album" }) { albumEntry ->
                                             val albumName = albumEntry.key
                                             val albumItems = albumEntry.value
-                                            val albumContext = LocalContext.current
                                             Box(
                                                 modifier = Modifier
                                                     .padding(1.dp)
@@ -1336,10 +1365,9 @@ fun MolaScreen() {
                                                         searchQuery = ""
                                                     }
                                             ) {
-                                                AsyncImage(
-                                                    model = remember(albumItems.first().uri) {
-                                                        thumbRequest(albumContext, albumItems.first(), 384)
-                                                    },
+                                                ThumbImage(
+                                                    item = albumItems.first(),
+                                                    sizePx = 384,
                                                     contentDescription = albumName,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -1370,27 +1398,34 @@ fun MolaScreen() {
                                         }
                                     } else {
                                         itemsIndexed(visibleItems, key = { _, item -> item.uri.toString() }, contentType = { _, item -> if (item.video) "video" else "photo" }) { index, item ->
+                                            val cellLongClick = remember(item, index) {
+                                                {
+                                                    if (!selectMode) contextItem = item
+                                                }
+                                            }
+                                            val cellClick = remember(item, index) {
+                                                {
+                                                    if (selectMode) {
+                                                        selectedUris = if (item.uri in selectedUris) {
+                                                            selectedUris - item.uri
+                                                        } else {
+                                                            selectedUris + item.uri
+                                                        }
+                                                    } else {
+                                                        openedItems = visibleItems
+                                                        openedIndex = index
+                                                    }
+                                                }
+                                            }
                                             MediaCell(
                                                 item = item,
                                                 thumbSize = gridThumbPx,
                                                 favorite = item.uri in favorites,
                                                 selected = item.uri in selectedUris,
                                                 selectMode = selectMode,
-                                                onLongClick = {
-                                                    if (!selectMode) contextItem = item
-                                                }
-                                            ) {
-                                                if (selectMode) {
-                                                    selectedUris = if (item.uri in selectedUris) {
-                                                        selectedUris - item.uri
-                                                    } else {
-                                                        selectedUris + item.uri
-                                                    }
-                                                } else {
-                                                    openedItems = visibleItems
-                                                    openedIndex = index
-                                                }
-                                            }
+                                                onLongClick = cellLongClick,
+                                                onClick = cellClick
+                                            )
                                         }
                                     }
                                 }
@@ -2216,10 +2251,9 @@ fun MolaScreen() {
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(AppTheme.card2)
                         ) {
-                            AsyncImage(
-                                model = remember(menuItem.uri) {
-                                    thumbRequest(context, menuItem, 720)
-                                },
+                            ThumbImage(
+                                item = menuItem,
+                                sizePx = 720,
                                 contentDescription = menuItem.name,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -2794,7 +2828,6 @@ fun LargeCard(
 
 @Composable
 fun SpecialCard(title: String, item: List<MediaItem>, cardSize: Int = 1, onClick: () -> Unit) {
-    val cardContext = LocalContext.current
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(end = 4.dp)
@@ -2807,10 +2840,9 @@ fun SpecialCard(title: String, item: List<MediaItem>, cardSize: Int = 1, onClick
                     .background(CardColor)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
             ) {
-                AsyncImage(
-                    model = remember(media.uri, cardSize) {
-thumbRequest(cardContext, media, listOf(330, 450, 660)[cardSize])
-                    },
+                ThumbImage(
+                    item = media,
+                    sizePx = listOf(330, 450, 660)[cardSize],
                     contentDescription = media.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -3286,10 +3318,9 @@ fun CollectionsScreen(
                                                 .background(CardColor)
                                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onAlbumClick(albumName) }
                                         ) {
-                                            AsyncImage(
-                                                model = remember(albumItems.first().uri, collectionsCardSize) {
-thumbRequest(context, albumItems.first(), listOf(330, 450, 660)[collectionsCardSize])
-                                                },
+                                            ThumbImage(
+                                                item = albumItems.first(),
+                                                sizePx = listOf(330, 450, 660)[collectionsCardSize],
                                                 contentDescription = albumName,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -4304,15 +4335,24 @@ fun PinnedCard(name: String, heart: Boolean, coverUri: Uri?, map: Boolean, modif
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
     ) {
         if (coverUri != null || coverItem != null) {
-            AsyncImage(
-                model = remember(coverUri, coverItem?.uriString, coverItem?.modifiedSeconds, coverItem?.sizeBytes) {
-                    if (coverItem != null) thumbRequest(context, coverItem, 384)
-                    else ImageRequest.Builder(context).data(coverUri).size(384).crossfade(false).build()
-                },
-                contentDescription = name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (coverItem != null) {
+                ThumbImage(
+                    item = coverItem,
+                    sizePx = 384,
+                    contentDescription = name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AsyncImage(
+                    model = remember(coverUri) {
+                        ImageRequest.Builder(context).data(coverUri).size(384).crossfade(false).build()
+                    },
+                    contentDescription = name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -4839,13 +4879,9 @@ fun MediaCell(
             )
     ) {
         val badgeScale = (thumbSize / 384f).coerceIn(0.62f, 1.15f)
-        val cellContext = LocalContext.current
-        var thumbRetry by remember(item.uriString) { mutableIntStateOf(0) }
-        AsyncImage(
-            model = remember(item.uriString, thumbSize, item.modifiedSeconds, item.sizeBytes, thumbRetry) {
-thumbRequest(cellContext, item, thumbSize)
-            },
-            onError = { if (thumbRetry < 3) thumbRetry++ },
+        ThumbImage(
+            item = item,
+            sizePx = thumbSize,
             contentDescription = item.name,
             contentScale = ContentScale.Crop,
             modifier = Modifier

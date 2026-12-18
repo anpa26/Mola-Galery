@@ -130,7 +130,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import coil3.compose.AsyncImage
 import coil3.request.crossfade
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -144,7 +143,6 @@ import id.mola.galery.data.specificMediaStoreUris
 import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedLocation
 import id.mola.galery.data.readMediaLocation
-import id.mola.galery.data.thumbRequest
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
@@ -500,10 +498,9 @@ fun MediaViewer(
             key(item.uri) {
                 when {
                     item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress && kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f, { videoView = it }, { if (videoView == it) videoView = null }) { hdr -> if (item.uri == currentItem.uri) currentVideoHdr = hdr }
-                    item.video -> AsyncImage(
-                        model = remember(item.uri) {
-                            thumbRequest(context, item, 720)
-                        },
+                    item.video -> ThumbImage(
+                        item = item,
+                        sizePx = 720,
                         contentDescription = item.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
@@ -972,10 +969,9 @@ fun MediaViewer(
                 ) {
                     itemsIndexed(viewerItems, key = { _, item -> item.uri.toString() }, contentType = { _, item -> if (item.video) "video" else "photo" }) { index, item ->
                         val checked = index == pagerState.currentPage
-                        AsyncImage(
-                            model = remember(item.uri) {
-                                thumbRequest(context, item, 144)
-                            },
+                        ThumbImage(
+                            item = item,
+                            sizePx = 144,
                             contentDescription = item.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -1477,10 +1473,9 @@ fun ZoomableImage(
                 modifier = layerModifier
             )
         } else {
-            AsyncImage(
-                model = remember(item.uri) {
-                    thumbRequest(context, item, 720)
-                },
+            ThumbImage(
+                item = item,
+                sizePx = 720,
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
                 colorFilter = ColorFilter.colorMatrix(
@@ -1892,10 +1887,9 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
     }
     val readyProbe = probe
     if (readyProbe == null) {
-        AsyncImage(
-            model = remember(item.uri) {
-                thumbRequest(context, item, 720)
-            },
+        ThumbImage(
+            item = item,
+            sizePx = 720,
             contentDescription = item.name,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
@@ -1910,7 +1904,6 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
     val context = LocalContext.current
     val controller = remember(item.uri) { VideoController(context, item.uri, probe) }
     var rendering by remember(item.uri) { mutableStateOf(false) }
-    var posterRetry by remember(item.uri) { mutableIntStateOf(0) }
     var resumeAfterScroll by remember(item.uri) { mutableStateOf(false) }
     val autoplayState = androidx.compose.runtime.rememberUpdatedState(autoplayMotion)
     val scrollingState = androidx.compose.runtime.rememberUpdatedState(scrolling)
@@ -1955,17 +1948,13 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
         }
     }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        androidx.compose.runtime.key(posterRetry) {
-        AsyncImage(
-            model = remember(item.uri, posterRetry) {
-                thumbRequest(context, item, 720)
-            },
-            onError = { if (posterRetry < 3) posterRetry++ },
+        ThumbImage(
+            item = item,
+            sizePx = 720,
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
-        }
         BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val ratio = if (probe.width > 0 && probe.height > 0) {
                 probe.width.toFloat() / probe.height.toFloat()
@@ -1996,11 +1985,9 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
             }
         }
         if (!rendering) {
-            AsyncImage(
-                model = remember(item.uri, posterRetry) {
-                    thumbRequest(context, item, 720)
-                },
-                onError = { if (posterRetry < 3) posterRetry++ },
+            ThumbImage(
+                item = item,
+                sizePx = 720,
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
