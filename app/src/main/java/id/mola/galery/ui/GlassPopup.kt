@@ -641,6 +641,137 @@ private fun PrivacyPoint(
     }
 }
 
+private fun formatReleaseNotes(raw: String?): String? {
+    return raw
+        ?.replace("\r\n", "\n")
+        ?.lineSequence()
+        ?.map { line ->
+            line.trimEnd()
+                .trimStart()
+                .replace(Regex("^#{1,6}\\s+"), "")
+                .replace("**", "")
+                .replace("`", "")
+        }
+        ?.fold(mutableListOf<String>()) { lines, line ->
+            if (line.isNotBlank() || (lines.isNotEmpty() && lines.last().isNotBlank())) {
+                lines.add(line)
+            }
+            lines
+        }
+        ?.dropLastWhile { it.isBlank() }
+        ?.joinToString("\n")
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+}
+
+@Composable
+private fun ReleaseNotesBox(rawNotes: String?) {
+    val notes = formatReleaseNotes(rawNotes) ?: return
+    Spacer(modifier = Modifier.height(14.dp))
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 240.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(AppTheme.overlay.copy(alpha = 0.08f))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = notes,
+            color = AppTheme.text,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            modifier = Modifier.verticalScroll(rememberScrollState())
+        )
+    }
+}
+
+@Composable
+fun WhatsNewPopup(
+    info: AppUpdateChecker.WhatsNewInfo?,
+    onDismiss: () -> Unit
+) {
+    if (info != null) {
+        BackHandler { onDismiss() }
+    }
+    var lastInfo by remember { mutableStateOf<AppUpdateChecker.WhatsNewInfo?>(null) }
+    if (info != null) lastInfo = info
+    AnimatedVisibility(
+        visible = info != null,
+        enter = fadeIn(tween(160)),
+        exit = fadeOut(tween(140))
+    ) {
+        val current = lastInfo ?: return@AnimatedVisibility
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = info != null,
+                enter = scaleIn(
+                    animationSpec = tween(200),
+                    initialScale = 0.94f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeIn(tween(160)),
+                exit = scaleOut(
+                    animationSpec = tween(150),
+                    targetScale = 0.96f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                ) + fadeOut(tween(130))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 380.dp)
+                        .fillMaxWidth()
+                        .liquidGlass(
+                            RoundedCornerShape(28.dp),
+                            useLens = false,
+                            tintAlpha = 0.68f,
+                            blurDp = 28f,
+                            brightness = -0.14f
+                        )
+                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .padding(horizontal = 22.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "What's New",
+                        color = AppTheme.text,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Mola Galery " + current.version,
+                        color = AppTheme.secondary,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    ReleaseNotesBox(current.notes)
+                    Spacer(modifier = Modifier.height(18.dp))
+                    GlassPopupButton(
+                        label = "Done",
+                        tintColor = Color(0xFF0055D4),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { onDismiss() }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun UpdateAvailablePopup(
     info: AppUpdateChecker.UpdateInfo?,
@@ -724,38 +855,7 @@ fun UpdateAvailablePopup(
                         fontSize = 14.sp,
                         textAlign = TextAlign.Center
                     )
-                    val notes = current.notes
-                        ?.lineSequence()
-                        ?.map { line ->
-                            line.trim()
-                                .removePrefix("#")
-                                .removePrefix("##")
-                                .removePrefix("###")
-                                .trim()
-                                .replace("**", "")
-                                .replace("`", "")
-                        }
-                        ?.filter { it.isNotBlank() }
-                        ?.joinToString("\n")
-                        ?.trim()
-                    if (!notes.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 240.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(AppTheme.overlay.copy(alpha = 0.08f))
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                        ) {
-                            Text(
-                                text = notes,
-                                color = AppTheme.text,
-                                fontSize = 13.sp,
-                                modifier = Modifier.verticalScroll(rememberScrollState())
-                            )
-                        }
-                    }
+                    ReleaseNotesBox(current.notes)
                     when (val state = downloadState) {
                         is AppUpdateChecker.DownloadState.Downloading -> {
                             Spacer(modifier = Modifier.height(18.dp))

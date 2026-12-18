@@ -283,6 +283,7 @@ fun MolaScreen() {
             ) == PackageManager.PERMISSION_GRANTED
     }
     val updateInfo by AppUpdateChecker.available.collectAsState()
+    val whatsNewInfo by AppUpdateChecker.whatsNew.collectAsState()
     val updateDownloadState by AppUpdateChecker.download.collectAsState()
     var updateDismissed by remember { mutableStateOf(false) }
     LaunchedEffect(hasPermission) {
@@ -2444,9 +2445,16 @@ fun MolaScreen() {
                     onCancel = { codePrompt = null }
                 )
             }
+            WhatsNewPopup(
+                info = whatsNewInfo?.takeIf {
+                    hasPermission && !viewerOpen &&
+                        pendingConfirm == null && !showAbout && codePrompt == null
+                },
+                onDismiss = { AppUpdateChecker.dismissWhatsNew(context) }
+            )
             UpdateAvailablePopup(
                 info = updateInfo?.takeIf {
-                    hasPermission && !updateDismissed && !viewerOpen &&
+                    hasPermission && whatsNewInfo == null && !updateDismissed && !viewerOpen &&
                         pendingConfirm == null && !showAbout && codePrompt == null
                 },
                 downloadState = updateDownloadState,

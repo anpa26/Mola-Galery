@@ -27,6 +27,11 @@ object AppUpdateChecker {
         val notes: String?
     )
 
+    data class WhatsNewInfo(
+        val version: String,
+        val notes: String?
+    )
+
     sealed interface DownloadState {
         data object Idle : DownloadState
         data class Downloading(val fraction: Float) : DownloadState
@@ -37,12 +42,16 @@ object AppUpdateChecker {
     private const val RELEASES_URL =
         "https://api.github.com/repos/anpa26/Mola-Galery/releases?per_page=30"
     private const val CACHE_SUBDIR = "updates"
+    private const val LAST_SEEN_VERSION_KEY = "last_seen_version"
 
     private val _available = MutableStateFlow<UpdateInfo?>(null)
     val available = _available.asStateFlow()
 
     private val _download = MutableStateFlow<DownloadState>(DownloadState.Idle)
     val download = _download.asStateFlow()
+
+    private val _whatsNew = MutableStateFlow<WhatsNewInfo?>(null)
+    val whatsNew = _whatsNew.asStateFlow()
 
     @Volatile
     private var checked = false
@@ -58,18 +67,49 @@ object AppUpdateChecker {
         checked = true
         runCatching {
             File(context.cacheDir, CACHE_SUBDIR).listFiles()?.forEach { it.delete() }
-            val currentVersion = runCatching {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.3"
-            val body = requestText(RELEASES_URL) ?: return@runCatching
+            val packageInfo = runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }.getOrNull()
+            val currentVersion = packageInfo?.versionName
+                ?.takeIf { it.isNotBlank() } ?: "1.3"
+            val preferences = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+            val lastSeenVersion = preferences.getString(LAST_SEEN_VERSION_KEY, null)
+            val updatedInstall = packageInfo != null &&
+                packageInfo.lastUpdateTime > packageInfo.firstInstallTime + 60_000L
+            val showWhatsNew = when {
+                lastSeenVersion == null -> updatedInstall
+                isNewer(currentVersion, lastSeenVersion) -> true
+                else -> {
+                    if (lastSeenVersion != currentVersion) {
+                        preferences.edit()
+                            .putString(LAST_SEEN_VERSION_KEY, currentVersion)
+                            .apply()
+                    }
+                    false
+                }
+            }
+            val body = requestText(RELEASES_URL)
+            if (body == null) {
+                if (lastSeenVersion == null && !updatedInstall) {
+                    preferences.edit()
+                        .putString(LAST_SEEN_VERSION_KEY, currentVersion)
+                        .apply()
+                }
+                return@runCatching
+            }
             val releases = JSONArray(body)
             var newest: UpdateInfo? = null
+            var currentNotes: String? = null
             for (index in 0 until releases.length()) {
                 val release = releases.optJSONObject(index) ?: continue
                 if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
                 val tag = release.optString("tag_name").trim()
                 val version = tag.removePrefix("v").removePrefix("V")
                 if (!isVersionTag(version)) continue
+                if (version == currentVersion) {
+                    currentNotes = release.optString("body").trim()
+                        .takeIf { it.isNotBlank() }
+                }
                 if (!isNewer(version, currentVersion)) continue
                 val existing = newest
                 if (existing != null && !isNewer(version, existing.version)) continue
@@ -86,7 +126,22 @@ object AppUpdateChecker {
                 )
             }
             _available.value = newest
+            if (showWhatsNew) {
+                _whatsNew.value = WhatsNewInfo(currentVersion, currentNotes)
+            } else if (lastSeenVersion == null) {
+                preferences.edit()
+                    .putString(LAST_SEEN_VERSION_KEY, currentVersion)
+                    .apply()
+            }
         }
+    }
+
+    fun dismissWhatsNew(context: Context) {
+        val info = _whatsNew.value ?: return
+        context.getSharedPreferences("mola", Context.MODE_PRIVATE).edit()
+            .putString(LAST_SEEN_VERSION_KEY, info.version)
+            .apply()
+        _whatsNew.value = null
     }
 
     suspend fun downloadApk(context: Context): Unit = withContext(Dispatchers.IO) {
