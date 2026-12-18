@@ -146,7 +146,6 @@ import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import java.io.File
 import id.mola.galery.data.AiEraserModel
-import id.mola.galery.data.CutOutModel
 import id.mola.galery.data.FeatureModel
 import id.mola.galery.data.StabilizerModel
 import id.mola.galery.data.IndexingModel
@@ -4186,12 +4185,6 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     OptionalModelRow(
                         pack = AiEraserModel,
                         name = "Mola Eraser Feature",
-                        onConfirm = { resetConfirm = it }
-                    )
-                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
-                    OptionalModelRow(
-                        pack = CutOutModel,
-                        name = "Mola CutOut Feature",
                         onConfirm = { resetConfirm = it }
                     )
                 }
