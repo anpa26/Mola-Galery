@@ -676,6 +676,13 @@ fun ensureIndexingSplitMigration(context: Context) {
 
 private val eraserLightFiles = listOf(
     ModelFile(
+        "lama.onnx", 208044816L,
+        "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx"
+    )
+)
+
+private val eraserBalancedFiles = listOf(
+    ModelFile(
         "zits_inpaint.onnx", 199443001L,
         ModelCdn.EXPORTED_BASE_URL + "zits_inpaint.onnx"
     ),
@@ -686,13 +693,6 @@ private val eraserLightFiles = listOf(
     ModelFile(
         "zits_ssu.onnx", 313945L,
         ModelCdn.EXPORTED_BASE_URL + "zits_ssu.onnx"
-    )
-)
-
-private val eraserBalancedFiles = listOf(
-    ModelFile(
-        "lama.onnx", 208044816L,
-        "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx"
     )
 )
 

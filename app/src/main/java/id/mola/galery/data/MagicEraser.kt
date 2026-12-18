@@ -77,8 +77,8 @@ object MagicEraser {
         try {
             val pipeline: EraserPipeline = when (AiEraserModel.effectiveTier(context)) {
                 ModelTier.SMART -> MatPipeline(context)
-                ModelTier.BALANCED -> LamaPipeline(context)
-                else -> ZitsPipeline(context)
+                ModelTier.BALANCED -> ZitsPipeline(context)
+                else -> LamaPipeline(context)
             }
             try {
             clusters.forEachIndexed { index, cluster ->
