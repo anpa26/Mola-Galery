@@ -7,6 +7,8 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import java.io.File
+import java.io.FileInputStream
+import java.nio.channels.FileChannel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.exp
@@ -164,6 +166,47 @@ class IndexingEngine(private val context: Context) {
         context, IndexingModel.file(context, "anime_tagger.onnx").absolutePath
     )
     private var face: SafeSession? = null
+    private var nima: TfliteModel? = null
+    private var nimaFailed = false
+
+    private fun aestheticScore(source: Bitmap): Float {
+        if (nimaFailed) return 5f
+        return runCatching {
+            val model = nima ?: run {
+                val file = IndexingModel.file(context, "nima_aesthetic.tflite")
+                val buffer = FileInputStream(file).use { stream ->
+                    stream.channel.map(
+                        FileChannel.MapMode.READ_ONLY, 0, file.length()
+                    )
+                }
+                createTfliteModel(context, IndexingModel, buffer, 4)
+                    .also { nima = it }
+            }
+            val scaled = Bitmap.createScaledBitmap(source, 224, 224, true)
+            try {
+                val pixels = IntArray(224 * 224)
+                scaled.getPixels(pixels, 0, 224, 0, 0, 224, 224)
+                val input = ByteBuffer.allocateDirect(224 * 224 * 3 * 4)
+                    .order(ByteOrder.nativeOrder())
+                for (pixel in pixels) {
+                    input.putFloat(((pixel shr 16) and 0xFF) / 127.5f - 1f)
+                    input.putFloat(((pixel shr 8) and 0xFF) / 127.5f - 1f)
+                    input.putFloat((pixel and 0xFF) / 127.5f - 1f)
+                }
+                input.rewind()
+                val output = Array(1) { FloatArray(10) }
+                synchronized(model) { model.interpreter.run(input, output) }
+                var score = 0f
+                for (i in 0 until 10) score += (i + 1) * output[0][i]
+                score.coerceIn(1f, 10f)
+            } finally {
+                if (scaled !== source) scaled.recycle()
+            }
+        }.getOrElse {
+            nimaFailed = true
+            5f
+        }
+    }
 
     private fun detectScores(source: Bitmap): FloatArray {
         val pixels = bitmapPixels(
@@ -259,6 +302,7 @@ class IndexingEngine(private val context: Context) {
                 document = isScreenshot &&
                     (screenLabel == "excel" || screenLabel == "reading" ||
                         screenLabel == "notes" || screenLabel == "email"),
+                aesthetic = aestheticScore(source),
                 keywords = keywords.joinToString(" ")
             )
             verdict to embedImage(source)
@@ -310,5 +354,7 @@ class IndexingEngine(private val context: Context) {
         anime.close()
         runCatching { face?.close() }
         face = null
+        runCatching { nima?.close() }
+        nima = null
     }
 }

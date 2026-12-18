@@ -483,6 +483,11 @@ private val indexingSpecialistFiles = listOf(
         "anime_tagger.onnx", 16821153L,
         "https://huggingface.co/deepghs/anime_real_cls/resolve/main/" +
             "mobilenetv3_v1.4_dist/model.onnx"
+    ),
+    ModelFile(
+        "nima_aesthetic.tflite", 6448632L,
+        "https://huggingface.co/litert-community/NIMA-LiteRT/resolve/main/" +
+            "nima_aesthetic_fp16.tflite"
     )
 )
 

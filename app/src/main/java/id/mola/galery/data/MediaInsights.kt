@@ -42,6 +42,8 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import id.mola.galery.model.MediaItem
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -270,7 +272,7 @@ fun loadProfileFaceEmbedding(context: Context): FloatArray? {
 }
 
 private fun profileFaceModelKey(context: Context): String =
-    "indexing-v15-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
+    "indexing-v16-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
 
 fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
     val file = profileFaceFile(context)
@@ -1881,7 +1883,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + locationGranted + "|vision15"
+        "|" + locationGranted + "|vision16"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -1934,15 +1936,16 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v15:" + key) in faceScanned
+        val faceCached = ("v16:" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v15:" + key &&
-                it != "analysis-v15:" + key &&
+            it.endsWith(":" + key) && it != "v16:" + key &&
+                it != "analysis-v16:" + key &&
                 (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
-                    it.startsWith("v10") || it.startsWith("v11") ||
-                    it.startsWith("analysis-v10") || it.startsWith("analysis-v11"))
+                    it.startsWith("v10") || it.startsWith("v11") || it.startsWith("v15") ||
+                    it.startsWith("analysis-v10") || it.startsWith("analysis-v11") ||
+                    it.startsWith("analysis-v15"))
         }
         if (staleFaceMarkers.isNotEmpty()) {
             faceScanned.removeAll(staleFaceMarkers.toSet()); dirty = true
@@ -1951,7 +1954,7 @@ private suspend fun scanMediaInsightsLocked(
         val analysisRetryAt = analysisFailed[key]?.second ?: 0L
         val cachedAnalysis = photoAnalysis[item.uriString]
         val analysisCached = (cachedAnalysis != null && cachedAnalysis.screenScore >= 0f &&
-            ("analysis-v15:" + key) in faceScanned) ||
+            ("analysis-v16:" + key) in faceScanned) ||
             analysisRetryAt > nowMs
         val ocrCached = "ocr10:" + key in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
@@ -2038,28 +2041,40 @@ private suspend fun scanMediaInsightsLocked(
 
     publish(true, 0f)
     val needsVision = pending.any { it.face }
-    val faceDetector = if (needsVision) FaceDetection.getClient(
-        FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-            .setMinFaceSize(0.04f)
-            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-            .build()
-    ) else null
     val needsAnalysis = pending.any { it.analysis }
-    val needsOcrEarly = pending.any { it.ocr }
-    val photoEmbedder = if (needsAnalysis || needsVision || needsOcrEarly) {
-        runCatching { PhotoEmbedder(context) }.getOrNull()
-    } else {
-        null
-    }
-    val nima = photoEmbedder?.let { NimaAesthetic(it) }
-    val labeler = if (needsVision) ImageLabeling.getClient(
-        ImageLabelerOptions.Builder().setConfidenceThreshold(0.35f).build()
-    ) else null
     val needsOcr = pending.any { it.ocr }
-    val textRecognizer = if (needsOcr) runCatching {
-        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-    }.getOrNull() else null
+    class IndexWorker {
+        val faceDetector = if (needsVision) FaceDetection.getClient(
+            FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                .setMinFaceSize(0.04f)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+                .build()
+        ) else null
+        val photoEmbedder = if (needsAnalysis || needsVision || needsOcr) {
+            runCatching { PhotoEmbedder(context) }.getOrNull()
+        } else {
+            null
+        }
+        val nima = photoEmbedder?.let { NimaAesthetic(it) }
+        val labeler = if (needsVision) ImageLabeling.getClient(
+            ImageLabelerOptions.Builder().setConfidenceThreshold(0.35f).build()
+        ) else null
+        val textRecognizer = if (needsOcr) runCatching {
+            TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        }.getOrNull() else null
+
+        fun close() {
+            faceDetector?.close()
+            labeler?.close()
+            photoEmbedder?.close()
+            textRecognizer?.close()
+        }
+    }
+    val workerCount = min(
+        4, max(1, min(pending.size, Runtime.getRuntime().availableProcessors() / 2))
+    )
+    val workers = List(workerCount) { IndexWorker() }
     val geocodeCache = mutableMapOf<String, String>()
     for ((uri, name) in placeNames) {
         val point = locations[uri] ?: continue
@@ -2068,164 +2083,205 @@ private suspend fun scanMediaInsightsLocked(
     }
     var geocodeFailures = 0
     var changedSincePublish = 0
-    try {
-    for ((index, work) in pending.withIndex()) {
-        currentCoroutineContext().ensureActive()
-        while (shouldPause()) {
-            kotlinx.coroutines.delay(150)
-            currentCoroutineContext().ensureActive()
-        }
+    data class ItemResult(
+        val vision: VisionResult?,
+        val analyzed: Pair<PhotoAnalysis?, FloatArray?>?,
+        val location: Pair<Double, Double>?,
+        val ocrRaw: String?,
+        val damaged: Boolean?
+    )
+    suspend fun computeItem(worker: IndexWorker, work: Pending): ItemResult {
         val item = work.item
         val uri = item.uriString
-        var visionOcr: String? = null
-        var visionDecodeFailed: Boolean? = null
-        if (work.face && faceDetector != null && labeler != null) {
-            val vision = detectVision(
-                context, item, faceDetector, labeler,
-                photoEmbedder, nima, wantAnalysis = work.analysis,
-                textRecognizer = textRecognizer, wantOcr = work.ocr,
+        var vision: VisionResult? = null
+        if (work.face && worker.faceDetector != null && worker.labeler != null) {
+            vision = detectVision(
+                context, item, worker.faceDetector, worker.labeler,
+                worker.photoEmbedder, worker.nima, wantAnalysis = work.analysis,
+                textRecognizer = worker.textRecognizer, wantOcr = work.ocr,
                 cachedOcrText = ocrTexts[uri].orEmpty()
             )
-            visionOcr = vision.ocrText
-            visionDecodeFailed = vision.decodeFailed
-            if (vision.decodeFailed) {
-                if (vision.isPet) pets.add(uri)
-            } else {
-                if (vision.hasFace) people.add(uri) else people.remove(uri)
-                if (vision.isPet) pets.add(uri) else pets.remove(uri)
-                if (vision.embeddings.isNotEmpty()) {
-                    embeddings[uri] = vision.embeddings.toMutableList()
-                } else {
-                    embeddings.remove(uri)
-                }
-            }
-            faceScanned.add("v15:" + work.key)
-            if (vision.analysis != null) {
-                photoAnalysis[uri] = vision.analysis
-                analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v15:" + work.key)
-            } else if (work.analysis) {
-                val count = (analysisFailed[work.key]?.first ?: 0) + 1
-                analysisFailed[work.key] =
-                    count to (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
-            }
-            if (vision.photoEmbedding != null) photoEmbeddings[uri] = vision.photoEmbedding
         }
-        if (work.analysis && !work.face) {
-            val analyzed = analyzeOnly(context, item, photoEmbedder, nima)
-            if (analyzed.first != null) {
-                val previous = photoAnalysis[uri]
-                photoAnalysis[uri] = analyzed.first!!.copy(
-                    faceCenterY = previous?.faceCenterY ?: -1f,
-                    screenScore = max(
-                        analyzed.first!!.screenScore, previous?.screenScore ?: -1f
-                    ),
-                    textScore = max(analyzed.first!!.textScore, previous?.textScore ?: -1f)
-                )
-                analysisFailed.remove(work.key)
-                faceScanned.add("analysis-v15:" + work.key)
-            } else {
-                val count = (analysisFailed[work.key]?.first ?: 0) + 1
-                analysisFailed[work.key] =
-                    count to (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
-            }
-            if (analyzed.second != null) photoEmbeddings[uri] = analyzed.second!!
-        }
-        if (work.location) {
-            val point = readMediaLocation(context, item)
-            if (point != null) locations[uri] = point else locations.remove(uri)
-            locationScanned.add(work.key)
-        }
-        if (work.ocr) {
-            val rawText = visionOcr ?: if (textRecognizer != null || photoEmbedder != null) {
-                ocrOnly(context, item, textRecognizer, photoEmbedder)
-            } else {
-                ""
-            }
-            val normalized = normalizeSearchText(rawText).take(3000)
-            if (normalized.isNotBlank()) ocrTexts[uri] = normalized else ocrTexts.remove(uri)
-            ocrScanned.add("ocr10:" + work.key)
-        }
-        val placePoint = locations[uri] ?: if (item.lat != 0.0 || item.lng != 0.0) {
-            item.lat to item.lng
+        val analyzed = if (work.analysis && !work.face) {
+            analyzeOnly(context, item, worker.photoEmbedder, worker.nima)
         } else {
             null
         }
-        val placeRetryAt = placeFailed[work.key]?.second ?: 0L
-        if (placePoint != null && uri !in placeNames && work.key !in placeScanned &&
-            placeRetryAt <= System.currentTimeMillis()
-        ) {
-            val coordKey = String.format(
-                Locale.US, "%.3f,%.3f", placePoint.first, placePoint.second
-            )
-            val cachedName = geocodeCache[coordKey]
-            if (cachedName != null) {
-                placeFailed.remove(work.key)
-                if (cachedName.isNotBlank()) placeNames[uri] = cachedName
-                else placeScanned.add(work.key)
-            } else if (geocodeFailures < 3) {
-                val name = reverseGeocodePlace(context, placePoint.first, placePoint.second)
-                if (name == null) {
-                    geocodeFailures++
-                    val count = (placeFailed[work.key]?.first ?: 0) + 1
-                    val backoffDays = when (count) {
-                        1 -> 1L
-                        2 -> 3L
-                        else -> 7L
-                    }
-                    placeFailed[work.key] = count to
-                        (System.currentTimeMillis() + backoffDays * 24 * 60 * 60 * 1000)
-                } else {
-                    placeFailed.remove(work.key)
-                    geocodeCache[coordKey] = name
-                    if (name.isNotBlank()) placeNames[uri] = name
-                    else placeScanned.add(work.key)
-                }
+        val location = if (work.location) readMediaLocation(context, item) else null
+        val ocrRaw = if (work.ocr) {
+            vision?.ocrText ?: if (worker.textRecognizer != null ||
+                worker.photoEmbedder != null
+            ) {
+                ocrOnly(context, item, worker.textRecognizer, worker.photoEmbedder)
             } else {
-                val count = placeFailed[work.key]?.first ?: 0
-                placeFailed[work.key] =
-                    count to (System.currentTimeMillis() + 12L * 60 * 60 * 1000)
+                ""
             }
+        } else {
+            null
         }
-        if (work.damaged) {
-            val isDamaged = if (item.sizeBytes <= 0L) {
-                true
-            } else {
-                isDamagedMedia(context, item)
-            }
-            if (isDamaged) damaged.add(uri) else damaged.remove(uri)
-            damagedScanned.add("v3:" + work.key)
+        val damagedFlag = if (work.damaged) {
+            if (item.sizeBytes <= 0L) true else isDamagedMedia(context, item)
+        } else {
+            null
         }
-        dirty = true
-        changedSincePublish++
-        if (index % 10 == 9) kotlinx.coroutines.delay(2)
-        val percent = (index + 1) * 100 / pending.size
-        if (percent != lastPercent) {
-            lastPercent = percent
-            publish(true, percent / 100f)
-        }
-        if (changedSincePublish >= 50) {
-            saveInsights(
-                context, people, pets, locations, faceScanned, locationScanned,
-                ocrScanned, placeScanned, damaged, damagedScanned, analysisFailed, placeFailed
-            )
-            saveFaceEmbeddings(context, embeddings)
-            savePhotoAnalysis(context, photoAnalysis)
-            savePhotoEmbeddings(context, photoEmbeddings)
-            saveSearchIndex(context, ocrTexts, placeNames)
-            changedSincePublish = 0
-        }
+        return ItemResult(vision, analyzed, location, ocrRaw, damagedFlag)
     }
+    try {
+        var index = 0
+        for (batch in pending.chunked(workers.size)) {
+            currentCoroutineContext().ensureActive()
+            while (shouldPause()) {
+                kotlinx.coroutines.delay(150)
+                currentCoroutineContext().ensureActive()
+            }
+            val results = kotlinx.coroutines.coroutineScope {
+                batch.mapIndexed { slot, work ->
+                    async(kotlinx.coroutines.Dispatchers.Default) {
+                        computeItem(workers[slot], work)
+                    }
+                }.awaitAll()
+            }
+            for ((work, result) in batch.zip(results)) {
+                val item = work.item
+                val uri = item.uriString
+                val vision = result.vision
+                if (vision != null) {
+                    if (vision.decodeFailed) {
+                        if (vision.isPet) pets.add(uri)
+                    } else {
+                        if (vision.hasFace) people.add(uri) else people.remove(uri)
+                        if (vision.isPet) pets.add(uri) else pets.remove(uri)
+                        if (vision.embeddings.isNotEmpty()) {
+                            embeddings[uri] = vision.embeddings.toMutableList()
+                        } else {
+                            embeddings.remove(uri)
+                        }
+                    }
+                    faceScanned.add("v16:" + work.key)
+                    if (vision.analysis != null) {
+                        photoAnalysis[uri] = vision.analysis
+                        analysisFailed.remove(work.key)
+                        faceScanned.add("analysis-v16:" + work.key)
+                    } else if (work.analysis) {
+                        val count = (analysisFailed[work.key]?.first ?: 0) + 1
+                        analysisFailed[work.key] =
+                            count to (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
+                    }
+                    if (vision.photoEmbedding != null) {
+                        photoEmbeddings[uri] = vision.photoEmbedding
+                    }
+                }
+                val analyzed = result.analyzed
+                if (analyzed != null) {
+                    if (analyzed.first != null) {
+                        val previous = photoAnalysis[uri]
+                        photoAnalysis[uri] = analyzed.first!!.copy(
+                            faceCenterY = previous?.faceCenterY ?: -1f,
+                            screenScore = max(
+                                analyzed.first!!.screenScore, previous?.screenScore ?: -1f
+                            ),
+                            textScore = max(
+                                analyzed.first!!.textScore, previous?.textScore ?: -1f
+                            )
+                        )
+                        analysisFailed.remove(work.key)
+                        faceScanned.add("analysis-v16:" + work.key)
+                    } else {
+                        val count = (analysisFailed[work.key]?.first ?: 0) + 1
+                        analysisFailed[work.key] =
+                            count to (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
+                    }
+                    if (analyzed.second != null) photoEmbeddings[uri] = analyzed.second!!
+                }
+                if (work.location) {
+                    val point = result.location
+                    if (point != null) locations[uri] = point else locations.remove(uri)
+                    locationScanned.add(work.key)
+                }
+                if (work.ocr) {
+                    val normalized = normalizeSearchText(result.ocrRaw.orEmpty()).take(3000)
+                    if (normalized.isNotBlank()) ocrTexts[uri] = normalized
+                    else ocrTexts.remove(uri)
+                    ocrScanned.add("ocr10:" + work.key)
+                }
+                val placePoint = locations[uri] ?: if (item.lat != 0.0 || item.lng != 0.0) {
+                    item.lat to item.lng
+                } else {
+                    null
+                }
+                val placeRetryAt = placeFailed[work.key]?.second ?: 0L
+                if (placePoint != null && uri !in placeNames && work.key !in placeScanned &&
+                    placeRetryAt <= System.currentTimeMillis()
+                ) {
+                    val coordKey = String.format(
+                        Locale.US, "%.3f,%.3f", placePoint.first, placePoint.second
+                    )
+                    val cachedName = geocodeCache[coordKey]
+                    if (cachedName != null) {
+                        placeFailed.remove(work.key)
+                        if (cachedName.isNotBlank()) placeNames[uri] = cachedName
+                        else placeScanned.add(work.key)
+                    } else if (geocodeFailures < 3) {
+                        val name = reverseGeocodePlace(
+                            context, placePoint.first, placePoint.second
+                        )
+                        if (name == null) {
+                            geocodeFailures++
+                            val count = (placeFailed[work.key]?.first ?: 0) + 1
+                            val backoffDays = when (count) {
+                                1 -> 1L
+                                2 -> 3L
+                                else -> 7L
+                            }
+                            placeFailed[work.key] = count to
+                                (System.currentTimeMillis() +
+                                    backoffDays * 24 * 60 * 60 * 1000)
+                        } else {
+                            placeFailed.remove(work.key)
+                            geocodeCache[coordKey] = name
+                            if (name.isNotBlank()) placeNames[uri] = name
+                            else placeScanned.add(work.key)
+                        }
+                    } else {
+                        val count = placeFailed[work.key]?.first ?: 0
+                        placeFailed[work.key] =
+                            count to (System.currentTimeMillis() + 12L * 60 * 60 * 1000)
+                    }
+                }
+                if (work.damaged) {
+                    if (result.damaged == true) damaged.add(uri) else damaged.remove(uri)
+                    damagedScanned.add("v3:" + work.key)
+                }
+                dirty = true
+                changedSincePublish++
+                index++
+                val percent = index * 100 / pending.size
+                if (percent != lastPercent) {
+                    lastPercent = percent
+                    publish(true, percent / 100f)
+                }
+                if (changedSincePublish >= 50) {
+                    saveInsights(
+                        context, people, pets, locations, faceScanned, locationScanned,
+                        ocrScanned, placeScanned, damaged, damagedScanned,
+                        analysisFailed, placeFailed
+                    )
+                    saveFaceEmbeddings(context, embeddings)
+                    savePhotoAnalysis(context, photoAnalysis)
+                    savePhotoEmbeddings(context, photoEmbeddings)
+                    saveSearchIndex(context, ocrTexts, placeNames)
+                    changedSincePublish = 0
+                }
+            }
+        }
     } finally {
-        faceDetector?.close()
-        labeler?.close()
-        photoEmbedder?.close()
-        textRecognizer?.close()
+        workers.forEach { it.close() }
         if (dirty) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 saveInsights(
                     context, people, pets, locations, faceScanned, locationScanned,
-                    ocrScanned, placeScanned, damaged, damagedScanned, analysisFailed, placeFailed
+                    ocrScanned, placeScanned, damaged, damagedScanned,
+                    analysisFailed, placeFailed
                 )
                 saveFaceEmbeddings(context, embeddings)
                 savePhotoAnalysis(context, photoAnalysis)
