@@ -59,12 +59,16 @@ private fun npuDelegate(): NnApiDelegate = NnApiDelegate(
         .setAllowFp16(true)
 )
 
+fun maxAiThreads(requested: Int): Int =
+    maxOf(requested, Runtime.getRuntime().availableProcessors()).coerceIn(4, 8)
+
 fun createTfliteModel(
     context: Context,
     pack: OptionalModelPack,
     model: ByteBuffer,
     threads: Int
 ): TfliteModel {
+    val threads = maxAiThreads(threads)
     val attempts: List<() -> List<Delegate>> = when (pack.selectedCompute(context)) {
         ComputeBackend.CPU -> listOf({ emptyList() })
         ComputeBackend.GPU -> listOf(
@@ -127,6 +131,11 @@ private fun ortOptions(
         options.setCPUArenaAllocator(false)
     } else {
         options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        options.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.PARALLEL)
+        options.setInterOpNumThreads(threads)
+        options.setMemoryPatternOptimization(true)
+        options.setCPUArenaAllocator(true)
+        runCatching { options.addConfigEntry("session.set_denormal_as_zero", "1") }
     }
     fun xnnpack() {
         options.setIntraOpNumThreads(1)
@@ -182,6 +191,7 @@ fun createOrtSession(
     forcePlainCpu: Boolean = false
 ): OrtSession {
     val backend = pack.selectedCompute(context)
+    val threads = maxAiThreads(threads)
     var lastError: Throwable? = null
     val attempts = if (forcePlainCpu) 1 else ortAttemptCount(backend)
     for (attempt in 0 until attempts) {
@@ -211,6 +221,7 @@ fun createOrtSession(
     forcePlainCpu: Boolean = false
 ): OrtSession {
     val backend = pack.selectedCompute(context)
+    val threads = maxAiThreads(threads)
     var lastError: Throwable? = null
     val attempts = if (forcePlainCpu) 1 else ortAttemptCount(backend)
     for (attempt in 0 until attempts) {

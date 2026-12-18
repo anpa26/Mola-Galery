@@ -13,7 +13,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
-import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -305,164 +304,11 @@ class BpeTokenizer(file: File) {
     }
 }
 
-private data class PromptEntry(val label: String, val prompt: String, val embedding: FloatArray)
-
-private fun loadPrompts(context: Context, asset: String): List<PromptEntry> {
-    val bytes = context.assets.open(asset).use { it.readBytes() }
-    val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    val magic = ByteArray(4)
-    buffer.get(magic)
-    require(String(magic, Charsets.US_ASCII) == "MIP1")
-    val count = buffer.int
-    val dim = buffer.int
-    val entries = mutableListOf<PromptEntry>()
-    repeat(count) {
-        val labelLength = buffer.get().toInt() and 0xFF
-        val labelBytes = ByteArray(labelLength)
-        buffer.get(labelBytes)
-        val promptLength = buffer.short.toInt() and 0xFFFF
-        val promptBytes = ByteArray(promptLength)
-        buffer.get(promptBytes)
-        val embedding = FloatArray(dim)
-        buffer.asFloatBuffer().get(embedding)
-        buffer.position(buffer.position() + dim * 4)
-        entries += PromptEntry(
-            String(labelBytes, Charsets.UTF_8),
-            String(promptBytes, Charsets.UTF_8),
-            embedding
-        )
-    }
-    return entries
-}
-
 private interface IndexingBackend {
     fun analyze(source: Bitmap): Pair<IndexingVerdict, FloatArray>?
     fun embedImage(source: Bitmap): FloatArray?
     fun extractText(source: Bitmap): String
     fun close()
-}
-
-private class ClipBackend(
-    private val context: Context,
-    tier: ModelTier
-) : IndexingBackend {
-    private val mobileClip = tier == ModelTier.ULTRA
-    private val dir = IndexingModel.file(
-        context, if (mobileClip) "light" else "balanced"
-    )
-    private val session = SafeSession(
-        context,
-        File(
-            dir,
-            if (mobileClip) "visual_wfp16.onnx" else "vision_model_q4f16.onnx"
-        ).absolutePath
-    )
-    private val prompts = loadPrompts(
-        context,
-        if (mobileClip) "indexing_prompts_light.bin"
-        else "indexing_prompts_balanced.bin"
-    )
-    private val size = if (mobileClip) 256 else 224
-    private val mean = if (mobileClip) {
-        floatArrayOf(0.48145466f, 0.4578275f, 0.40821073f)
-    } else {
-        floatArrayOf(0.5f, 0.5f, 0.5f)
-    }
-    private val std = if (mobileClip) {
-        floatArrayOf(0.26862954f, 0.26130258f, 0.27577711f)
-    } else {
-        floatArrayOf(0.5f, 0.5f, 0.5f)
-    }
-    private val scoreScale = if (mobileClip) 1f else 2.2f
-    private val floor = if (mobileClip) 0.15f else 0.11f
-
-    override fun embedImage(source: Bitmap): FloatArray? {
-        val pixels = bitmapPixels(
-            source, size, size, mean, std,
-            centerCropSquare = mobileClip
-        )
-        val result = session.run {
-            mapOf(
-                "pixel_values" to floatTensor(
-                    pixels, longArrayOf(1, 3, size.toLong(), size.toLong())
-                )
-            )
-        }
-        try {
-            val output = result[if (mobileClip) 0 else 1] as OnnxTensor
-            return normalize(tensorFloats(output))
-        } finally {
-            result.close()
-        }
-    }
-
-    override fun analyze(source: Bitmap): Pair<IndexingVerdict, FloatArray>? {
-        val embedding = embedImage(source) ?: return null
-        val byLabel = mutableMapOf<String, MutableList<Float>>()
-        val keywordScores = mutableListOf<Pair<String, Float>>()
-        for (entry in prompts) {
-            var dot = 0f
-            for (i in embedding.indices) dot += embedding[i] * entry.embedding[i]
-            if (entry.label == "keyword") {
-                keywordScores += entry.prompt to dot
-            } else {
-                byLabel.getOrPut(entry.label) { mutableListOf() } += dot
-            }
-        }
-        fun classScore(label: String): Float {
-            val scores = byLabel[label]?.sortedDescending() ?: return 0f
-            val top = scores.take(2)
-            return top.average().toFloat() * scoreScale
-        }
-        val scores = listOf(
-            "real_person", "real_animal", "anime", "screenshot", "illustration",
-            "toy", "statue", "food", "landscape", "document"
-        ).associateWith { classScore(it) }
-        val fiction = maxOf(
-            scores.getValue("anime"), scores.getValue("illustration"),
-            scores.getValue("screenshot"), scores.getValue("toy"),
-            scores.getValue("statue"), scores.getValue("document")
-        )
-        fun fictionFlag(label: String): Boolean {
-            val score = scores.getValue(label)
-            return score >= floor && score >= max(
-                scores.getValue("real_person"), scores.getValue("real_animal")
-            ) - 0.01f
-        }
-        val good = classScore("aesthetic_good")
-        val bad = classScore("aesthetic_bad")
-        val aesthetic = (5f + (good - bad) * 45f).coerceIn(1f, 10f)
-        val keywords = keywordScores.sortedByDescending { it.second }
-            .take(5)
-            .filter { it.second * scoreScale >= floor * 0.75f }
-            .joinToString(" ") { it.first }
-        val verdict = IndexingVerdict(
-            realPerson = scores.getValue("real_person") >= floor &&
-                scores.getValue("real_person") >= fiction - 0.015f,
-            realAnimal = scores.getValue("real_animal") >= floor &&
-                scores.getValue("real_animal") >= fiction - 0.015f,
-            anime = fictionFlag("anime"),
-            screenshot = fictionFlag("screenshot"),
-            illustration = fictionFlag("illustration"),
-            toy = fictionFlag("toy"),
-            statue = fictionFlag("statue"),
-            food = scores.getValue("food") >= floor &&
-                scores.getValue("food") >= fiction - 0.02f,
-            landscape = scores.getValue("landscape") >= floor &&
-                scores.getValue("landscape") >= fiction - 0.02f,
-            document = fictionFlag("document"),
-            aesthetic = aesthetic,
-            keywords = keywords,
-            scoresOverride = scores
-        )
-        return verdict to embedding
-    }
-
-    override fun extractText(source: Bitmap): String = ""
-
-    override fun close() {
-        session.close()
-    }
 }
 
 private val ANIMAL_WORDS = setOf(
@@ -488,7 +334,7 @@ private fun wordsOf(text: String): Set<String> =
     text.lowercase().split(Regex("[^a-z]+")).filter { it.isNotEmpty() }.toSet()
 
 private class FlorenceBackend(context: Context) : IndexingBackend {
-    private val dir = IndexingModel.file(context, "smart")
+    private val dir = IndexingModel.file(context, "balanced")
     private val tokenizer = BpeTokenizer(File(dir, "tokenizer.json"))
     private val vision = SafeSession(
         context, File(dir, "vision_encoder_q4f16.onnx").absolutePath
@@ -674,23 +520,8 @@ private class FlorenceBackend(context: Context) : IndexingBackend {
                 80
             )
         ).trim()
-        val odIds = generate(
-            features, "Locate the objects with category name in the image.", 120
-        )
-        val labels = mutableListOf<String>()
-        var current = mutableListOf<Int>()
-        for (id in odIds) {
-            if (id in 50269..51268) {
-                if (current.isNotEmpty()) {
-                    labels += tokenizer.decode(current).trim().lowercase()
-                    current = mutableListOf()
-                }
-            } else {
-                current += id
-            }
-        }
-        if (current.isNotEmpty()) labels += tokenizer.decode(current).trim().lowercase()
-        val text = (caption + " " + labels.joinToString(" ")).lowercase()
+        val labels = listOf(caption.lowercase())
+        val text = caption.lowercase()
         val words = wordsOf(text)
         val anime = words.any { it in setOf("anime", "cartoon", "manga", "animated") }
         val illustration = anime || words.any {
@@ -756,8 +587,14 @@ private class FlorenceBackend(context: Context) : IndexingBackend {
     }
 }
 
-private class SmolBackend(context: Context) : IndexingBackend {
-    private val dir = IndexingModel.file(context, "ultra")
+private class SmolBackend(
+    context: Context,
+    dirName: String,
+    private val hidden: Int,
+    private val layers: Int,
+    private val kvHeads: Int
+) : IndexingBackend {
+    private val dir = IndexingModel.file(context, dirName)
     private val tokenizer = BpeTokenizer(File(dir, "tokenizer.json"))
     private val vision = SafeSession(
         context, File(dir, "vision_encoder_q4f16.onnx").absolutePath
@@ -816,7 +653,7 @@ private class SmolBackend(context: Context) : IndexingBackend {
     }
 
     override fun embedImage(source: Bitmap): FloatArray? =
-        meanPool(visionFeatures(source), 64, 960)
+        meanPool(visionFeatures(source), 64, hidden)
 
     private fun embedIds(ids: List<Int>): FloatArray {
         val result = embed.run {
@@ -840,17 +677,17 @@ private class SmolBackend(context: Context) : IndexingBackend {
             tokenizer.encode("\nAssistant:")
         val ids = pre + listOf(49189, 49152) + List(64) { 49190 } + listOf(49189) + post
         val embeds = embedIds(ids)
-        val start = (pre.size + 2) * 960
-        System.arraycopy(features, 0, embeds, start, min(features.size, 64 * 960))
+        val start = (pre.size + 2) * hidden
+        System.arraycopy(features, 0, embeds, start, min(features.size, 64 * hidden))
         return embeds to ids.size
     }
 
     private fun emptyPast(): MutableMap<String, Pair<FloatArray, LongArray>> {
         val past = mutableMapOf<String, Pair<FloatArray, LongArray>>()
-        for (layer in 0 until 32) {
+        for (layer in 0 until layers) {
             for (kind in listOf("key", "value")) {
                 past["past_key_values.$layer.$kind"] =
-                    FloatArray(0) to longArrayOf(1, 5, 0, 64)
+                    FloatArray(0) to longArrayOf(1, kvHeads.toLong(), 0, 64)
             }
         }
         return past
@@ -866,7 +703,7 @@ private class SmolBackend(context: Context) : IndexingBackend {
         val result = decoder.run {
             val inputs = mutableMapOf<String, OnnxTensor>(
                 "inputs_embeds" to floatTensor(
-                    embeds, longArrayOf(1, sequence.toLong(), 960)
+                    embeds, longArrayOf(1, sequence.toLong(), hidden.toLong())
                 ),
                 "attention_mask" to longTensor(
                     LongArray(total) { 1L }, longArrayOf(1, total.toLong())
@@ -894,13 +731,6 @@ private class SmolBackend(context: Context) : IndexingBackend {
         } finally {
             result.close()
         }
-    }
-
-    private fun yesNoDiff(features: FloatArray, question: String): Float {
-        val (embeds, length) = promptEmbeds(features, question)
-        val (logits, _) = decoderStep(embeds, length, length, 0, emptyPast())
-        val offset = logits.size - 49280
-        return logits[offset + 9230] - logits[offset + 2838]
     }
 
     private fun generate(features: FloatArray, question: String, maxNew: Int): String {
@@ -940,73 +770,49 @@ private class SmolBackend(context: Context) : IndexingBackend {
 
     override fun analyze(source: Bitmap): Pair<IndexingVerdict, FloatArray>? {
         val features = visionFeatures(source)
-        val embedding = meanPool(features, 64, 960)
-        val questions = linkedMapOf(
-            "real_person" to "Is there a real living person photographed in this " +
-                "image? Anime, cartoon, illustration, plush toy, figurine and " +
-                "statue do not count. Answer only Yes or No.",
-            "real_animal" to "Is there a real living animal photographed in this " +
-                "image? Anime, cartoon, illustration, plush toy and statue do " +
-                "not count. Answer only Yes or No.",
-            "anime" to "Is this image anime, cartoon or manga artwork? " +
-                "Answer only Yes or No.",
-            "screenshot" to "Is this image a screenshot of a phone or computer " +
-                "screen? Answer only Yes or No.",
-            "illustration" to "Is this image a drawing, painting, illustration " +
-                "or digital artwork instead of a photograph? Answer only Yes or No.",
-            "toy" to "Is there a plush toy, stuffed animal, doll or figurine " +
-                "in this image? Answer only Yes or No.",
-            "statue" to "Is there a statue, sculpture or mannequin in this " +
-                "image? Answer only Yes or No.",
-            "food" to "Is there food or drink in this image? Answer only Yes or No.",
-            "landscape" to "Is this image mainly a landscape or nature scenery? " +
-                "Answer only Yes or No.",
-            "document" to "Is this image a document, receipt or page of printed " +
-                "text? Answer only Yes or No."
-        )
-        val diffs = questions.mapValues { yesNoDiff(features, it.value) }
-        val scores = diffs.mapValues { (_, diff) ->
-            (1f / (1f + exp(-diff / 2f))) * 0.35f
-        }
-        fun flag(label: String, threshold: Float = 0.5f): Boolean =
-            (diffs[label] ?: 0f) > threshold
-        val fiction = flag("anime", 1f) || flag("illustration", 1f) ||
-            flag("screenshot", 1f) || flag("toy", 1f) || flag("statue", 1f) ||
-            flag("document", 1f)
-        val caption = generate(
-            features, "Describe this image in one sentence.", 48
-        )
-        val ocr = if (flag("document", 1f) || flag("screenshot", 1f)) {
-            val raw = generate(
-                features,
-                "Transcribe all visible text in this image exactly. " +
-                    "Reply with only the text.",
-                160
-            )
-            if (raw.length >= 4) raw else ""
-        } else {
-            ""
-        }
-        val aestheticDiff = yesNoDiff(
+        val embedding = meanPool(features, 64, hidden)
+        val answer = generate(
             features,
-            "Is this a beautiful, high-quality, well-composed photograph? " +
-                "Answer only Yes or No."
+            "Look at this image carefully. Answer with only one JSON object, " +
+                "no markdown, no explanation. Judge what the image actually is, " +
+                "not what it depicts. real_person is true only for a real living " +
+                "human photographed in real life. real_animal is true only for a " +
+                "real living animal photographed in real life. Anime, cartoon, " +
+                "manga, illustration, painting, digital art, game graphics, CGI, " +
+                "sticker, poster, plush toy, figurine, statue, mannequin, " +
+                "screenshot, photo of a screen, and document are never real " +
+                "living beings: for those, real_person and real_animal must " +
+                "both be false. When unsure, answer false. Fields: " +
+                "{\"real_person\":true/false,\"real_animal\":true/false," +
+                "\"anime\":true/false,\"screenshot\":true/false," +
+                "\"illustration\":true/false,\"toy\":true/false," +
+                "\"statue\":true/false,\"food\":true/false," +
+                "\"landscape\":true/false,\"document\":true/false," +
+                "\"aesthetic\":1-10,\"text\":\"visible text, max 120 chars, " +
+                "empty if none\",\"keywords\":\"5 comma separated search " +
+                "keywords\"}",
+            192
         )
+        val json = runCatching {
+            JSONObject(answer.substring(answer.indexOf('{'), answer.lastIndexOf('}') + 1))
+        }.getOrNull() ?: return null
+        fun flag(name: String): Boolean = json.optBoolean(name, false)
+        val fiction = flag("anime") || flag("illustration") || flag("screenshot") ||
+            flag("toy") || flag("statue") || flag("document")
         val verdict = IndexingVerdict(
             realPerson = flag("real_person") && !fiction,
             realAnimal = flag("real_animal") && !fiction,
-            anime = flag("anime", 1f),
-            screenshot = flag("screenshot", 1f),
-            illustration = flag("illustration", 1f),
-            toy = flag("toy", 1f),
-            statue = flag("statue", 1f),
+            anime = flag("anime"),
+            screenshot = flag("screenshot"),
+            illustration = flag("illustration"),
+            toy = flag("toy"),
+            statue = flag("statue"),
             food = flag("food"),
             landscape = flag("landscape"),
-            document = flag("document", 1f),
-            aesthetic = (5f + aestheticDiff).coerceIn(1f, 10f),
-            text = ocr,
-            keywords = caption,
-            scoresOverride = scores
+            document = flag("document"),
+            aesthetic = json.optDouble("aesthetic", 5.0).toFloat().coerceIn(1f, 10f),
+            text = json.optString("text", "").trim(),
+            keywords = json.optString("keywords", "").trim()
         )
         return verdict to embedding
     }
@@ -1030,13 +836,45 @@ private class SmolBackend(context: Context) : IndexingBackend {
     }
 }
 
+private class QwenBackend(context: Context) : IndexingBackend {
+    private val qwen = QwenVl(context)
+
+    override fun analyze(source: Bitmap): Pair<IndexingVerdict, FloatArray>? {
+        val (verdict, embedding) = qwen.analyze(source) ?: return null
+        return IndexingVerdict(
+            realPerson = verdict.realPerson,
+            realAnimal = verdict.realAnimal,
+            anime = verdict.anime,
+            screenshot = verdict.screenshot,
+            illustration = verdict.illustration,
+            toy = verdict.toy,
+            statue = verdict.statue,
+            food = verdict.food,
+            landscape = verdict.landscape,
+            document = verdict.document,
+            aesthetic = verdict.aesthetic,
+            text = verdict.text,
+            keywords = verdict.keywords
+        ) to embedding
+    }
+
+    override fun embedImage(source: Bitmap): FloatArray? = qwen.embedImage(source)
+
+    override fun extractText(source: Bitmap): String = qwen.extractText(source)
+
+    override fun close() {
+        qwen.close()
+    }
+}
+
 class IndexingEngine(context: Context) {
     private val tier: ModelTier = IndexingModel.effectiveTier(context)
         ?: throw IllegalStateException("Indexing model not downloaded")
     private val backend: IndexingBackend = when (tier) {
-        ModelTier.LIGHT, ModelTier.ULTRA -> ClipBackend(context, tier)
+        ModelTier.LIGHT -> SmolBackend(context, "light", 576, 30, 3)
         ModelTier.BALANCED -> FlorenceBackend(context)
-        ModelTier.SMART -> SmolBackend(context)
+        ModelTier.SMART -> SmolBackend(context, "smart", 960, 32, 5)
+        ModelTier.ULTRA -> QwenBackend(context)
     }
 
     fun analyze(source: Bitmap): Pair<IndexingVerdict, FloatArray>? =
