@@ -154,6 +154,7 @@ import id.mola.galery.data.MediaInsightsState
 import id.mola.galery.data.personNameForUri
 import id.mola.galery.data.readMediaLocation
 import id.mola.galery.data.setPersonName
+import id.mola.galery.data.ThumbMemoryCache
 import id.mola.galery.data.ViewerImageCache
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
@@ -1751,8 +1752,8 @@ fun ZoomableImage(
         val visibleTop = centerY + (0f - centerY - offset.y) / scale
         val visibleRight = centerX + (boxSize.width - centerX - offset.x) / scale
         val visibleBottom = centerY + (boxSize.height - centerY - offset.y) / scale
-        val marginX = (visibleRight - visibleLeft) * 0.12f + 64f
-        val marginY = (visibleBottom - visibleTop) * 0.12f + 64f
+        val marginX = (visibleRight - visibleLeft) * 0.04f + 16f
+        val marginY = (visibleBottom - visibleTop) * 0.04f + 16f
         val rect = Rect(
             (((visibleLeft - marginX - imageLeft) / fitScale).toInt()).coerceIn(0, orientedWidth),
             (((visibleTop - marginY - imageTop) / fitScale).toInt()).coerceIn(0, orientedHeight),
@@ -1762,7 +1763,7 @@ fun ZoomableImage(
         if (rect.width() <= 0 || rect.height() <= 0) return@LaunchedEffect
         val effectivePxPerOriginal = fitScale * scale
         var sample = 1
-        while (sample < 8 && sample * 2 <= 1f / (effectivePxPerOriginal * 1.6f)) {
+        while (sample < 8 && sample * 2 <= 1f / effectivePxPerOriginal) {
             sample *= 2
         }
         val sharpenMaxZoom = maxZoom && scale == MAX_ZOOM_SCALE && !bitmap.hasAlpha() &&
@@ -1770,7 +1771,16 @@ fun ZoomableImage(
             !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
         currentCoroutineContext().ensureActive()
         val result = ViewerImageCache.loadTiles(
-            context, item, rect, sample, bitmap.colorSpace, sharpenMaxZoom
+            context, item, rect, sample, bitmap.colorSpace, sharpenMaxZoom,
+            onProgress = { progress ->
+                tiles = if (scale == MAX_ZOOM_SCALE) {
+                    progress.tiles
+                } else {
+                    progress.tiles.filterNot { it.sharpened }
+                }
+                tileOrientedWidth = progress.orientedWidth
+                tileOrientedHeight = progress.orientedHeight
+            }
         ) ?: return@LaunchedEffect
         currentCoroutineContext().ensureActive()
         tiles = if (scale == MAX_ZOOM_SCALE) {
@@ -1819,14 +1829,26 @@ fun ZoomableImage(
                 }
         ) {
             if (sharpAlpha < 0.99f) {
-                ThumbImage(
-                    item = item,
-                    sizePx = 720,
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Fit,
-                    colorFilter = colorFilter,
-                    modifier = Modifier.fillMaxSize()
-                )
+                val gridBitmap = remember(item.uri) { ThumbMemoryCache.getAny(item, 720) }
+                if (gridBitmap != null && !gridBitmap.isRecycled) {
+                    Image(
+                        bitmap = gridBitmap.asImageBitmap(),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.High,
+                        colorFilter = colorFilter,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    ThumbImage(
+                        item = item,
+                        sizePx = 720,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Fit,
+                        colorFilter = colorFilter,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
             if (bitmap != null && !bitmap.isRecycled) {
                 Image(
