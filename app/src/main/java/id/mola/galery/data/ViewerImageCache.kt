@@ -512,24 +512,36 @@ object ViewerImageCache {
                 val blurPixels = IntArray(count)
                 work.getPixels(pixels, 0, work.width, 0, 0, work.width, work.height)
                 blurred.getPixels(blurPixels, 0, work.width, 0, 0, work.width, work.height)
-                val amount = 0.45f
                 val threshold = 3
                 for (i in 0 until count) {
                     val pixel = pixels[i]
                     val blur = blurPixels[i]
-                    var result = pixel and -16777216
-                    for (shift in intArrayOf(16, 8, 0)) {
-                        val value = (pixel shr shift) and 0xFF
-                        val diff = value - ((blur shr shift) and 0xFF)
-                        val adjusted = when {
-                            diff > threshold -> diff - threshold
-                            diff < -threshold -> diff + threshold
-                            else -> 0
-                        }
-                        val sharpened = (value + amount * adjusted).toInt().coerceIn(0, 255)
-                        result = result or (sharpened shl shift)
+                    val red = (pixel shr 16) and 0xFF
+                    val redDiff = red - ((blur shr 16) and 0xFF)
+                    val redAdjusted = when {
+                        redDiff > threshold -> redDiff - threshold
+                        redDiff < -threshold -> redDiff + threshold
+                        else -> 0
                     }
-                    pixels[i] = result
+                    val green = (pixel shr 8) and 0xFF
+                    val greenDiff = green - ((blur shr 8) and 0xFF)
+                    val greenAdjusted = when {
+                        greenDiff > threshold -> greenDiff - threshold
+                        greenDiff < -threshold -> greenDiff + threshold
+                        else -> 0
+                    }
+                    val blue = pixel and 0xFF
+                    val blueDiff = blue - (blur and 0xFF)
+                    val blueAdjusted = when {
+                        blueDiff > threshold -> blueDiff - threshold
+                        blueDiff < -threshold -> blueDiff + threshold
+                        else -> 0
+                    }
+                    val sharpenedRed = (red + redAdjusted * 45 / 100).coerceIn(0, 255)
+                    val sharpenedGreen = (green + greenAdjusted * 45 / 100).coerceIn(0, 255)
+                    val sharpenedBlue = (blue + blueAdjusted * 45 / 100).coerceIn(0, 255)
+                    pixels[i] = (pixel and -16777216) or
+                        (sharpenedRed shl 16) or (sharpenedGreen shl 8) or sharpenedBlue
                 }
                 val output = Bitmap.createBitmap(work.width, work.height, Bitmap.Config.ARGB_8888)
                 output.setPixels(pixels, 0, work.width, 0, 0, work.width, work.height)
