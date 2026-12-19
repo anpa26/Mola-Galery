@@ -712,7 +712,9 @@ fun personGroupsFor(
         }
     val peopleExcluded = excludedPeopleUris(context)
     val nameExcluded = excludedPersonNameUris(context)
-    val groups = clusterPeople(embeddings, identities, loadPersonExclusions(context))
+    val groups = clusterPeople(
+        embeddings, identities, loadPersonExclusions(context), nameExcluded
+    )
         .mapNotNull { group ->
             val removed = peopleExcluded +
                 (group.name?.lowercase()?.let { nameExcluded[it] } ?: emptySet())
@@ -845,7 +847,8 @@ private fun saveDuplicateGroups(context: Context, groups: List<DuplicateGroup>) 
 fun clusterPeople(
     embeddings: Map<String, List<FloatArray>>,
     identities: List<PersonIdentity> = emptyList(),
-    unnamedExclusions: Map<String, List<FloatArray>> = emptyMap()
+    unnamedExclusions: Map<String, List<FloatArray>> = emptyMap(),
+    identityExclusions: Map<String, Set<String>> = emptyMap()
 ): List<PersonGroup> {
     data class Cluster(
         var centroid: FloatArray,
@@ -1021,25 +1024,101 @@ fun clusterPeople(
         target?.uris?.remove(uri)
     }
     clusters.removeAll { it.uris.isEmpty() }
+    data class GroupCandidate(
+        val identityIndex: Int?,
+        val clusterIndex: Int?,
+        val score: Float
+    )
+    val embeddingsByUri = unique.groupBy({ it.first }, { it.second })
+    val candidatesByUri = mutableMapOf<String, MutableList<GroupCandidate>>()
+    identityUris.forEachIndexed { index, uris ->
+        val excluded = identityExclusions[
+            normalizedIdentities[index].first.name.lowercase()
+        ].orEmpty()
+        for (uri in uris) {
+            if (uri in excluded) continue
+            val score = if (uri in normalizedIdentities[index].first.seedUris) {
+                1f
+            } else {
+                identityBestScore[index][uri] ?: 0f
+            }
+            candidatesByUri.getOrPut(uri) { mutableListOf() } +=
+                GroupCandidate(index, null, score)
+        }
+    }
+    clusters.forEachIndexed { index, cluster ->
+        for (uri in cluster.uris) {
+            val score = (embeddingsByUri[uri]?.maxOfOrNull {
+                dot(it, cluster.centroid)
+            } ?: 0f) + min(cluster.uris.size, 50) * 0.0006f
+            candidatesByUri.getOrPut(uri) { mutableListOf() } +=
+                GroupCandidate(null, index, score)
+        }
+    }
+    for (candidates in candidatesByUri.values) {
+        candidates.sortWith(
+            compareByDescending<GroupCandidate> { it.identityIndex != null }
+                .thenByDescending { it.score }
+        )
+    }
+    val chosenIndexByUri = candidatesByUri.keys.associateWith { 0 }.toMutableMap()
+    fun chosenCandidate(uri: String): GroupCandidate? {
+        val candidates = candidatesByUri[uri] ?: return null
+        return candidates.getOrNull(chosenIndexByUri[uri] ?: 0)
+    }
+    var guard = candidatesByUri.values.sumOf { it.size } + clusters.size + 1
+    while (guard-- > 0) {
+        val clusterCounts = mutableMapOf<Int, Int>()
+        for (uri in candidatesByUri.keys) {
+            val clusterIndex = chosenCandidate(uri)?.clusterIndex ?: continue
+            clusterCounts[clusterIndex] = (clusterCounts[clusterIndex] ?: 0) + 1
+        }
+        val singletonUri = candidatesByUri.keys.firstOrNull { uri ->
+            val candidate = chosenCandidate(uri)
+            candidate?.clusterIndex != null &&
+                clusterCounts[candidate.clusterIndex] == 1 &&
+                (chosenIndexByUri[uri] ?: 0) + 1 < (candidatesByUri[uri]?.size ?: 0)
+        } ?: break
+        chosenIndexByUri[singletonUri] = (chosenIndexByUri[singletonUri] ?: 0) + 1
+    }
+    val finalIdentityUris = normalizedIdentities.map { mutableSetOf<String>() }
+    val finalClusterUris = clusters.map { mutableSetOf<String>() }
+    for (uri in candidatesByUri.keys) {
+        val candidate = chosenCandidate(uri) ?: continue
+        if (candidate.identityIndex != null) {
+            finalIdentityUris[candidate.identityIndex] += uri
+        } else if (candidate.clusterIndex != null) {
+            finalClusterUris[candidate.clusterIndex] += uri
+        }
+    }
     val hasProfile = normalizedIdentities.any { it.first.profile }
-    val groups = clusters
-        .filter { it.uris.size >= 2 }
-        .sortedByDescending { it.uris.size }
-        .mapIndexed { index, cluster ->
+    val groups = clusters.indices
+        .filter { finalClusterUris[it].size >= 2 }
+        .sortedByDescending { finalClusterUris[it].size }
+        .mapIndexed { index, clusterIndex ->
+            val cluster = clusters[clusterIndex]
+            val uris = finalClusterUris[clusterIndex]
             PersonGroup(
                 index + if (hasProfile) 1 else 0,
-                cluster.uris.toSet(),
-                cluster.members.maxByOrNull { dot(it.second, cluster.centroid) }?.first
+                uris.toSet(),
+                cluster.members
+                    .filter { it.first in uris }
+                    .maxByOrNull { dot(it.second, cluster.centroid) }?.first
+                    ?: uris.firstOrNull()
             )
         }
     val identityGroups = normalizedIdentities.mapIndexed { index, entry ->
         val identity = entry.first
+        val uris = finalIdentityUris[index]
         PersonGroup(
             id = identity.id,
-            uris = identityUris[index].toSet(),
-            coverUri = identity.coverUri
-                ?: identityBestScore[index].maxByOrNull { it.value }?.key
-                ?: identity.seedUris.firstOrNull(),
+            uris = uris.toSet(),
+            coverUri = identity.coverUri?.takeIf { it in uris }
+                ?: identityBestScore[index]
+                    .filterKeys { it in uris }
+                    .maxByOrNull { it.value }?.key
+                ?: identity.seedUris.firstOrNull { it in uris }
+                ?: uris.firstOrNull(),
             name = identity.name,
             profile = identity.profile
         )
