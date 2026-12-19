@@ -137,7 +137,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil3.request.crossfade
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import id.mola.galery.data.deleteMediaDirectly
@@ -1595,6 +1597,8 @@ fun dateTitle(timestampSeconds: Long): String {
     return SimpleDateFormat("d MMMM yyyy", Locale.US).format(Date(timestampSeconds * 1000))
 }
 
+private const val MAX_ZOOM_SCALE = 5f
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ZoomableImage(
@@ -1659,7 +1663,7 @@ fun ZoomableImage(
         )
     }
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        scale = (scale * zoomChange).coerceIn(1f, 5f)
+        scale = (scale * zoomChange).coerceIn(1f, MAX_ZOOM_SCALE)
         offset = clampOffset(offset + panChange, scale)
     }
     LaunchedEffect(scale, boxSize, decoded, editState.rotation) {
@@ -1705,10 +1709,14 @@ fun ZoomableImage(
     val offsetBucketX = (offset.x / 32f).toInt()
     val offsetBucketY = (offset.y / 32f).toInt()
     val decodedReady = decoded != null
-    LaunchedEffect(item.uri, scaleBucket, offsetBucketX, offsetBucketY, boxSize, decodedReady) {
+    val atMaximumZoom = scale == MAX_ZOOM_SCALE
+    LaunchedEffect(
+        item.uri, scaleBucket, offsetBucketX, offsetBucketY, boxSize, decodedReady,
+        atMaximumZoom
+    ) {
         val bitmap = decoded ?: return@LaunchedEffect
         if (scale < 1.05f || boxSize.width <= 0 || boxSize.height <= 0) return@LaunchedEffect
-        val maxZoom = scale >= 4.95f
+        val maxZoom = atMaximumZoom
         val originalLong = maxOf(item.widthPx, item.heightPx)
         if (originalLong <= 0) return@LaunchedEffect
         if (originalLong <= targetLongPx && !maxZoom) return@LaunchedEffect
@@ -1752,13 +1760,19 @@ fun ZoomableImage(
             sample *= 2
         }
         delay(if (maxZoom) 350 else 80)
-        val enhanceMaxZoom = maxZoom && !bitmap.hasAlpha() &&
+        currentCoroutineContext().ensureActive()
+        val enhanceMaxZoom = maxZoom && scale == MAX_ZOOM_SCALE && !bitmap.hasAlpha() &&
             bitmap.colorSpace?.isWideGamut != true &&
             !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
         val result = ViewerImageCache.loadTiles(
             context, item, rect, sample, bitmap.colorSpace, enhanceMaxZoom
         ) ?: return@LaunchedEffect
-        tiles = result.tiles
+        currentCoroutineContext().ensureActive()
+        tiles = if (scale == MAX_ZOOM_SCALE) {
+            result.tiles
+        } else {
+            result.tiles.filterNot { it.enhanced }
+        }
         tileOrientedWidth = result.orientedWidth
         tileOrientedHeight = result.orientedHeight
     }
@@ -1833,7 +1847,7 @@ fun ZoomableImage(
                 val imageTop = (boxSize.height - tileOrientedHeight * fitScale) / 2f
                 for (tile in tiles) {
                     if (tile.bitmap.isRecycled) continue
-                    if (tile.enhanced && scale < 4.95f) continue
+                    if (tile.enhanced && scale != MAX_ZOOM_SCALE) continue
                     val tileLeftPx = (imageLeft + tile.left * fitScale).toInt()
                     val tileTopPx = (imageTop + tile.top * fitScale).toInt()
                     val tileWidthPx = ((tile.right - tile.left) * fitScale).toInt().coerceAtLeast(1)
