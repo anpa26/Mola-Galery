@@ -1759,22 +1759,31 @@ fun ZoomableImage(
         while (sample < 8 && sample * 2 <= 1f / (effectivePxPerOriginal * 1.6f)) {
             sample *= 2
         }
-        delay(if (maxZoom) 350 else 80)
+        delay(80)
         currentCoroutineContext().ensureActive()
-        val enhanceMaxZoom = maxZoom && scale == MAX_ZOOM_SCALE && !bitmap.hasAlpha() &&
-            bitmap.colorSpace?.isWideGamut != true &&
-            !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
         val result = ViewerImageCache.loadTiles(
-            context, item, rect, sample, bitmap.colorSpace, enhanceMaxZoom
+            context, item, rect, sample, bitmap.colorSpace, false
         ) ?: return@LaunchedEffect
         currentCoroutineContext().ensureActive()
-        tiles = if (scale == MAX_ZOOM_SCALE) {
-            result.tiles
-        } else {
-            result.tiles.filterNot { it.enhanced }
-        }
+        tiles = result.tiles.filterNot { it.sharpened }
         tileOrientedWidth = result.orientedWidth
         tileOrientedHeight = result.orientedHeight
+        val sharpenMaxZoom = maxZoom && scale == MAX_ZOOM_SCALE && !bitmap.hasAlpha() &&
+            bitmap.colorSpace?.isWideGamut != true &&
+            !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
+        if (!sharpenMaxZoom) return@LaunchedEffect
+        delay(270)
+        currentCoroutineContext().ensureActive()
+        if (scale != MAX_ZOOM_SCALE) return@LaunchedEffect
+        val sharpened = ViewerImageCache.loadTiles(
+            context, item, rect, sample, bitmap.colorSpace, true
+        ) ?: return@LaunchedEffect
+        currentCoroutineContext().ensureActive()
+        if (scale == MAX_ZOOM_SCALE) {
+            tiles = sharpened.tiles
+            tileOrientedWidth = sharpened.orientedWidth
+            tileOrientedHeight = sharpened.orientedHeight
+        }
     }
     val sharpAlpha by animateFloatAsState(
         targetValue = if (decoded != null) 1f else 0f,
@@ -1847,17 +1856,17 @@ fun ZoomableImage(
                 val imageTop = (boxSize.height - tileOrientedHeight * fitScale) / 2f
                 for (tile in tiles) {
                     if (tile.bitmap.isRecycled) continue
-                    if (tile.enhanced && scale != MAX_ZOOM_SCALE) continue
+                    if (tile.sharpened && scale != MAX_ZOOM_SCALE) continue
                     val tileLeftPx = (imageLeft + tile.left * fitScale).toInt()
                     val tileTopPx = (imageTop + tile.top * fitScale).toInt()
                     val tileWidthPx = ((tile.right - tile.left) * fitScale).toInt().coerceAtLeast(1)
                     val tileHeightPx = ((tile.bottom - tile.top) * fitScale).toInt().coerceAtLeast(1)
-                    key(tile.left, tile.top, tile.right, tile.bottom, tile.enhanced) {
+                    key(tile.left, tile.top, tile.right, tile.bottom, tile.sharpened) {
                         val tileAlpha = remember {
-                            Animatable(if (tile.enhanced) 0f else 1f)
+                            Animatable(if (tile.sharpened) 0f else 1f)
                         }
-                        LaunchedEffect(tile.enhanced) {
-                            if (tile.enhanced) {
+                        LaunchedEffect(tile.sharpened) {
+                            if (tile.sharpened) {
                                 tileAlpha.animateTo(1f, tween(250))
                             }
                         }

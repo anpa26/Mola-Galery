@@ -40,7 +40,7 @@ class ViewerTile(
     val right: Int,
     val bottom: Int,
     val bitmap: Bitmap,
-    val enhanced: Boolean = false
+    val sharpened: Boolean = false
 )
 
 class ViewerTiles(
@@ -335,19 +335,19 @@ object ViewerImageCache {
         visibleRect: Rect,
         sampleSize: Int,
         colorSpace: ColorSpace? = null,
-        enhanceMaxZoom: Boolean = false
+        sharpenMaxZoom: Boolean = false
     ): ViewerTiles? {
         val sample = sampleSize.coerceIn(1, 8)
         val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
             "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample|" +
-            (colorSpace?.name ?: "") + if (enhanceMaxZoom) "|span" else ""
+            (colorSpace?.name ?: "") + if (sharpenMaxZoom) "|unsharp" else ""
         val deferred = CompletableDeferred<ViewerTiles?>()
         val existing = tileInFlight.putIfAbsent(key, deferred)
         if (existing != null) return existing.await()
         try {
             val result = withContext(NonCancellable + decodeDispatcher + LoadPriority(PRIORITY_CURRENT)) {
                 runCatching {
-                    decodeTiles(context.applicationContext, item, visibleRect, sample, colorSpace, enhanceMaxZoom)
+                    decodeTiles(context.applicationContext, item, visibleRect, sample, colorSpace, sharpenMaxZoom)
                 }.getOrNull()
             }
             deferred.complete(result)
@@ -382,7 +382,7 @@ object ViewerImageCache {
         visibleRect: Rect,
         sample: Int,
         colorSpace: ColorSpace?,
-        enhanceMaxZoom: Boolean = false
+        sharpenMaxZoom: Boolean = false
     ): ViewerTiles? {
         val orientation = orientation(context, item)
         if (orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
@@ -437,10 +437,10 @@ object ViewerImageCache {
                 top = bottom
             }
             if (tiles.isEmpty()) return null
-            if (enhanceMaxZoom) {
-                val spanKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
-                    "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|span"
-                val enhanced = tileCache.get(spanKey)?.takeIf { !it.isRecycled }
+            if (sharpenMaxZoom) {
+                val sharpenKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+                    "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|unsharp"
+                val sharpened = tileCache.get(sharpenKey)?.takeIf { !it.isRecycled }
                     ?: runCatching {
                         val compositeWidth = maxOf(1, (visible.width() + sample - 1) / sample)
                         val compositeHeight = maxOf(1, (visible.height() + sample - 1) / sample)
@@ -465,21 +465,81 @@ object ViewerImageCache {
                                 )
                             }
                             composite.setHasAlpha(false)
-                            AiEnhance.improveMaxZoom(context, composite)
+                            unsharpMask(composite)
                         } finally {
                             if (!composite.isRecycled) composite.recycle()
                         }
-                    }.getOrNull()?.also { tileCache.put(spanKey, it) }
-                if (enhanced != null && !enhanced.isRecycled) {
+                    }.getOrNull()?.also { tileCache.put(sharpenKey, it) }
+                if (sharpened != null && !sharpened.isRecycled) {
                     tiles += ViewerTile(
                         visible.left, visible.top, visible.right, visible.bottom,
-                        enhanced, enhanced = true
+                        sharpened, sharpened = true
                     )
                 }
             }
             return ViewerTiles(tiles, orientedWidth, orientedHeight)
         } finally {
             runCatching { decoder.recycle() }
+        }
+    }
+
+    private fun unsharpMask(source: Bitmap): Bitmap? {
+        if (source.isRecycled || source.width < 32 || source.height < 32) return null
+        val longSide = maxOf(source.width, source.height)
+        val work = if (longSide > 2560) {
+            val ratio = 2560f / longSide
+            Bitmap.createScaledBitmap(
+                source,
+                (source.width * ratio).toInt().coerceAtLeast(1),
+                (source.height * ratio).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            source
+        }
+        try {
+            val down = Bitmap.createScaledBitmap(
+                work,
+                maxOf(1, work.width / 2),
+                maxOf(1, work.height / 2),
+                true
+            )
+            val blurred = Bitmap.createScaledBitmap(down, work.width, work.height, true)
+            if (down != blurred && down != work && !down.isRecycled) down.recycle()
+            try {
+                val count = work.width * work.height
+                val pixels = IntArray(count)
+                val blurPixels = IntArray(count)
+                work.getPixels(pixels, 0, work.width, 0, 0, work.width, work.height)
+                blurred.getPixels(blurPixels, 0, work.width, 0, 0, work.width, work.height)
+                val amount = 0.45f
+                val threshold = 3
+                for (i in 0 until count) {
+                    val pixel = pixels[i]
+                    val blur = blurPixels[i]
+                    var result = pixel and -16777216
+                    for (shift in intArrayOf(16, 8, 0)) {
+                        val value = (pixel shr shift) and 0xFF
+                        val diff = value - ((blur shr shift) and 0xFF)
+                        val adjusted = when {
+                            diff > threshold -> diff - threshold
+                            diff < -threshold -> diff + threshold
+                            else -> 0
+                        }
+                        val sharpened = (value + amount * adjusted).toInt().coerceIn(0, 255)
+                        result = result or (sharpened shl shift)
+                    }
+                    pixels[i] = result
+                }
+                val output = Bitmap.createBitmap(work.width, work.height, Bitmap.Config.ARGB_8888)
+                output.setPixels(pixels, 0, work.width, 0, 0, work.width, work.height)
+                output.setHasAlpha(false)
+                return output
+            } finally {
+                if (blurred != work && !blurred.isRecycled) blurred.recycle()
+            }
+        } finally {
+            if (work != source && !work.isRecycled) work.recycle()
         }
     }
 
