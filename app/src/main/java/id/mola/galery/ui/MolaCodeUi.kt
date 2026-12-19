@@ -29,6 +29,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -593,6 +594,16 @@ fun MolaCodeSettings() {
 fun MolaAdvanceSecuritySettings() {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(MolaAdvanceSecurity.enabled(context)) }
+    var codePrompt by remember { mutableStateOf(false) }
+    fun setEnabled(value: Boolean) {
+        enabled = value
+        MolaAdvanceSecurity.setEnabled(context, value)
+        var activityContext: android.content.Context? = context
+        while (activityContext is ContextWrapper && activityContext !is Activity) {
+            activityContext = activityContext.baseContext
+        }
+        MolaAdvanceSecurity.apply((activityContext as? Activity)?.window, value)
+    }
     Text(
         text = "Mola Advance Security",
         color = GrayColor,
@@ -605,14 +616,14 @@ fun MolaAdvanceSecuritySettings() {
             .clip(RoundedCornerShape(20.dp))
             .background(AppTheme.card)
     ) {
-        MolaCodeSwitchRow("Block Screenshots & Recording", enabled, true) { value ->
-            enabled = value
-            MolaAdvanceSecurity.setEnabled(context, value)
-            var activityContext: android.content.Context? = context
-            while (activityContext is ContextWrapper && activityContext !is Activity) {
-                activityContext = activityContext.baseContext
+        key(enabled, codePrompt) {
+            MolaCodeSwitchRow("Block Screenshots & Recording", enabled, true) { value ->
+                if (!value && MolaCode.hasCode(context)) {
+                    codePrompt = true
+                } else {
+                    setEnabled(value)
+                }
             }
-            MolaAdvanceSecurity.apply((activityContext as? Activity)?.window, value)
         }
     }
     Text(
@@ -621,6 +632,27 @@ fun MolaAdvanceSecuritySettings() {
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
     )
+    if (codePrompt) {
+        Dialog(
+            onDismissRequest = {
+                codePrompt = false
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            MolaCodePad(
+                initialMode = MolaCodeMode.Unlock,
+                title = "Mola Code",
+                message = "Enter your Mola Code to turn off Block Screenshots & Recording.",
+                onDone = {
+                    codePrompt = false
+                    setEnabled(false)
+                },
+                onCancel = {
+                    codePrompt = false
+                }
+            )
+        }
+    }
 }
 
 @Composable

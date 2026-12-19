@@ -170,16 +170,20 @@ private fun mimeTypeOf(item: MediaItem): String {
 class MediaPickerActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
+        AppTheme.applyWindowAppearance(this)
         MolaAdvanceSecurity.apply(this, window)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppTheme.applyWindowAppearance(this)
+        enableEdgeToEdge(
+            statusBarStyle = if (AppTheme.appearanceDark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0),
+            navigationBarStyle = if (AppTheme.appearanceDark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
+        )
         MolaAdvanceSecurity.apply(this, window)
         val request = parsePickerRequest(intent)
         val prefs = getSharedPreferences("mola", MODE_PRIVATE)
-        AppTheme.mode = prefs.getInt("theme_mode", 0)
-        AppTheme.fontId = prefs.getString("font_id", "system") ?: "system"
         val columns = prefs.getInt("grid_columns", 3).coerceIn(3, 8)
         setResult(Activity.RESULT_CANCELED)
         setContent {

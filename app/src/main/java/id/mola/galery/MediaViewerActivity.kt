@@ -109,17 +109,20 @@ class MediaViewerActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppTheme.applyWindowAppearance(this, forceBlack = true)
         MolaAdvanceSecurity.apply(this, window)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppTheme.applyWindowAppearance(this, forceBlack = true)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(0),
+            navigationBarStyle = SystemBarStyle.dark(0)
+        )
         MolaAdvanceSecurity.apply(this, window)
         installCrashHandler(this)
         intentState.value = intent
-        val prefs = getSharedPreferences("mola", MODE_PRIVATE)
-        AppTheme.mode = prefs.getInt("theme_mode", 0)
-        AppTheme.fontId = prefs.getString("font_id", "system") ?: "system"
         SingletonImageLoader.setUnsafe(
             ImageLoader.Builder(this)
                 .memoryCache {
@@ -139,7 +142,7 @@ class MediaViewerActivity : ComponentActivity() {
         )
         setContent {
             AppTheme.systemDark = isSystemInDarkTheme()
-            val dark = AppTheme.dark
+            val dark = true
             LaunchedEffect(dark) {
                 enableEdgeToEdge(
                     statusBarStyle = SystemBarStyle.dark(0),

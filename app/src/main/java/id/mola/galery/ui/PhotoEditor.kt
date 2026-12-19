@@ -494,7 +494,7 @@ fun PhotoEditor(
     onCancel: () -> Unit,
     onDone: (EditState) -> Unit
 ) {
-    androidx.compose.runtime.DisposableEffect(Unit) { AppTheme.forceDark = true; onDispose { AppTheme.forceDark = false } }
+    ForceDarkEffect()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var draft by remember(item.uri) { mutableStateOf(initialState) }

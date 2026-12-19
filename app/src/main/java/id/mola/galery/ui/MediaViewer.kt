@@ -180,7 +180,7 @@ fun MediaViewer(
     inTrash: Boolean = false,
     onBack: () -> Unit
 ) {
-    androidx.compose.runtime.DisposableEffect(Unit) { AppTheme.forceDark = true; onDispose { AppTheme.forceDark = false } }
+    ForceDarkEffect()
     val context = LocalContext.current
     val viewerItems = remember { items }
     if (viewerItems.isEmpty()) return
