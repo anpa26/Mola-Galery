@@ -7,6 +7,7 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import java.io.File
@@ -394,32 +395,92 @@ class IndexingEngine(private val context: Context) {
     }
 
     fun faceEmbedding(source: Bitmap, faceBox: DetectedFace): FloatArray? {
-        val box = faceBox.box
-        val padX = box.width() * 0.35f
-        val padY = box.height() * 0.35f
-        val left = max(0, (box.left - padX).toInt())
-        val top = max(0, (box.top - padY).toInt())
-        val right = min(source.width, (box.right + padX).toInt())
-        val bottom = min(source.height, (box.bottom + padY).toInt())
-        if (right - left < 24 || bottom - top < 24) return null
-        val crop = Bitmap.createBitmap(source, left, top, right - left, bottom - top)
+        val aligned = alignedFace(source, faceBox) ?: return null
         try {
             val session = face ?: SafeSession(
                 context, IndexingModel.file(context, "face.onnx").absolutePath
             ).also { face = it }
             val pixels = bitmapPixels(
-                crop, 112, 112,
+                aligned, 112, 112,
                 floatArrayOf(0.5f, 0.5f, 0.5f), floatArrayOf(0.5f, 0.5f, 0.5f)
             )
             val embedding = session.run {
                 mapOf("input.1" to floatTensor(pixels, longArrayOf(1, 3, 112, 112)))
             }.use { result -> tensorFloats(result[0] as OnnxTensor) }
-            return reduceEmbedding(normalize(embedding))
+            if (embedding.size < 128) return null
+            return normalize(embedding)
         } catch (error: Exception) {
             return null
         } finally {
-            crop.recycle()
+            aligned.recycle()
         }
+    }
+
+    private fun alignedFace(source: Bitmap, faceBox: DetectedFace): Bitmap? {
+        val landmarks = faceBox.landmarks
+        if (landmarks != null && landmarks.size >= 10) {
+            val template = floatArrayOf(
+                38.2946f, 51.6963f, 73.5318f, 51.5014f, 56.0252f,
+                71.7366f, 41.5493f, 92.3655f, 70.7299f, 92.2041f
+            )
+            var meanX = 0f
+            var meanY = 0f
+            var meanU = 0f
+            var meanV = 0f
+            for (i in 0 until 5) {
+                meanX += landmarks[i * 2] / 5f
+                meanY += landmarks[i * 2 + 1] / 5f
+                meanU += template[i * 2] / 5f
+                meanV += template[i * 2 + 1] / 5f
+            }
+            var a = 0f
+            var b = 0f
+            var denom = 0f
+            for (i in 0 until 5) {
+                val x = landmarks[i * 2] - meanX
+                val y = landmarks[i * 2 + 1] - meanY
+                val u = template[i * 2] - meanU
+                val v = template[i * 2 + 1] - meanV
+                a += x * u + y * v
+                b += x * v - y * u
+                denom += x * x + y * y
+            }
+            if (denom > 1f) {
+                a /= denom
+                b /= denom
+                val scale = sqrt(a * a + b * b)
+                if (scale in 0.05f..20f) {
+                    val matrix = Matrix()
+                    matrix.setValues(
+                        floatArrayOf(
+                            a, -b, meanU - a * meanX + b * meanY,
+                            b, a, meanV - b * meanX - a * meanY,
+                            0f, 0f, 1f
+                        )
+                    )
+                    val output = Bitmap.createBitmap(112, 112, Bitmap.Config.ARGB_8888)
+                    Canvas(output).drawBitmap(
+                        source, matrix,
+                        Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+                    )
+                    return output
+                }
+            }
+        }
+        val box = faceBox.box
+        val side = (max(box.width(), box.height()) * 1.7f).toInt()
+        if (side < 24) return null
+        val centerX = box.centerX()
+        val centerY = box.centerY() - box.height() * 0.05f
+        val left = (centerX - side / 2f).toInt().coerceIn(0, max(0, source.width - side))
+        val top = (centerY - side / 2f).toInt().coerceIn(0, max(0, source.height - side))
+        val width = min(side, source.width - left)
+        val height = min(side, source.height - top)
+        if (width < 24 || height < 24) return null
+        val crop = Bitmap.createBitmap(source, left, top, width, height)
+        val output = Bitmap.createScaledBitmap(crop, 112, 112, true)
+        if (output !== crop) crop.recycle()
+        return output
     }
 
     fun extractText(source: Bitmap): String = ""

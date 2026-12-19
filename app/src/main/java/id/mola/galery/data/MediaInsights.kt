@@ -228,9 +228,9 @@ fun loadFaceEmbeddings(context: Context): Map<String, List<FloatArray>> {
             if (parts.size != 2) return@forEachLine
             val bytes = runCatching { Base64.decode(parts[1], Base64.NO_WRAP) }.getOrNull()
                 ?: return@forEachLine
-            if (bytes.size != 128 * 4) return@forEachLine
+            if (bytes.size < 128 * 4 || bytes.size % 4 != 0) return@forEachLine
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            val embedding = FloatArray(128) { buffer.getFloat(it * 4) }
+            val embedding = FloatArray(bytes.size / 4) { buffer.getFloat(it * 4) }
             result.getOrPut(parts[0]) { mutableListOf() } += embedding
         }
     }
@@ -243,7 +243,8 @@ private fun saveFaceEmbeddings(context: Context, embeddings: Map<String, List<Fl
         file.bufferedWriter().use { writer ->
             for ((uri, list) in embeddings) {
                 for (embedding in list) {
-                    val buffer = ByteBuffer.allocate(128 * 4).order(ByteOrder.LITTLE_ENDIAN)
+                    val buffer = ByteBuffer.allocate(embedding.size * 4)
+                        .order(ByteOrder.LITTLE_ENDIAN)
                     for (value in embedding) buffer.putFloat(value)
                     writer.write(uri + "|" + Base64.encodeToString(buffer.array(), Base64.NO_WRAP))
                     writer.newLine()
@@ -269,24 +270,24 @@ fun loadProfileFaceEmbedding(context: Context): FloatArray? {
     val bytes = runCatching {
         Base64.decode(file.readText().trim(), Base64.NO_WRAP)
     }.getOrNull() ?: return null
-    if (bytes.size != 128 * 4) return null
+    if (bytes.size < 128 * 4 || bytes.size % 4 != 0) return null
     val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    return FloatArray(128) { buffer.getFloat(it * 4) }
+    return FloatArray(bytes.size / 4) { buffer.getFloat(it * 4) }
 }
 
 private fun profileFaceModelKey(context: Context): String =
-    "indexing-v16-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
+    "indexing-v18-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
 
 fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
     val file = profileFaceFile(context)
-    if (embedding == null || embedding.size != 128) {
+    if (embedding == null || embedding.size < 128) {
         runCatching { file.delete() }
         context.getSharedPreferences("mola", Context.MODE_PRIVATE).edit()
             .remove("profile_face_model").apply()
         return
     }
     runCatching {
-        val buffer = ByteBuffer.allocate(128 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val buffer = ByteBuffer.allocate(embedding.size * 4).order(ByteOrder.LITTLE_ENDIAN)
         for (value in embedding) buffer.putFloat(value)
         file.writeText(Base64.encodeToString(buffer.array(), Base64.NO_WRAP))
         context.getSharedPreferences("mola", Context.MODE_PRIVATE).edit()
@@ -312,6 +313,25 @@ private fun ensureProfileFaceEmbedding(context: Context) {
 fun extractProfileFaceEmbedding(context: Context, bitmap: Bitmap): FloatArray? =
     extractLargestFaceEmbedding(context, bitmap).first
 
+private fun mlKitLandmarks(
+    face: com.google.mlkit.vision.face.Face
+): FloatArray? {
+    fun point(type: Int): Pair<Float, Float>? =
+        face.getLandmark(type)?.position?.let { it.x to it.y }
+    val eyeA = point(com.google.mlkit.vision.face.FaceLandmark.LEFT_EYE) ?: return null
+    val eyeB = point(com.google.mlkit.vision.face.FaceLandmark.RIGHT_EYE) ?: return null
+    val nose = point(com.google.mlkit.vision.face.FaceLandmark.NOSE_BASE) ?: return null
+    val mouthA = point(com.google.mlkit.vision.face.FaceLandmark.MOUTH_LEFT) ?: return null
+    val mouthB = point(com.google.mlkit.vision.face.FaceLandmark.MOUTH_RIGHT) ?: return null
+    val eyes = listOf(eyeA, eyeB).sortedBy { it.first }
+    val mouth = listOf(mouthA, mouthB).sortedBy { it.first }
+    return floatArrayOf(
+        eyes[0].first, eyes[0].second, eyes[1].first, eyes[1].second,
+        nose.first, nose.second,
+        mouth[0].first, mouth[0].second, mouth[1].first, mouth[1].second
+    )
+}
+
 private fun extractLargestFaceEmbedding(
     context: Context,
     bitmap: Bitmap
@@ -321,6 +341,7 @@ private fun extractLargestFaceEmbedding(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
             .setMinFaceSize(0.04f)
+            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .build()
     )
     val embedder = runCatching { PhotoEmbedder(context) }.getOrNull()
@@ -335,7 +356,9 @@ private fun extractLargestFaceEmbedding(
             )
         }.getOrDefault(emptyList())
             .mapNotNull { face ->
-                face.boundingBox?.let { DetectedFace(RectF(it), 0.82f) }
+                face.boundingBox?.let {
+                    DetectedFace(RectF(it), 0.82f, mlKitLandmarks(face))
+                }
             }
             .filter { it.box.width() >= 36f && it.box.height() >= 36f }
             .sortedByDescending { it.box.width() * it.box.height() }
@@ -380,9 +403,9 @@ fun loadNamedPeople(context: Context): List<NamedPerson> = synchronized(namedPeo
             }.getOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return@forEachLine
             val bytes = runCatching { Base64.decode(parts[3], Base64.NO_WRAP) }.getOrNull()
                 ?: return@forEachLine
-            if (bytes.size != 128 * 4) return@forEachLine
+            if (bytes.size < 128 * 4 || bytes.size % 4 != 0) return@forEachLine
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            val embedding = FloatArray(128) { buffer.getFloat(it * 4) }
+            val embedding = FloatArray(bytes.size / 4) { buffer.getFloat(it * 4) }
             val key = name.lowercase()
             val existing = byName[key]
             val seed = NamedPersonSeed(parts[2], embedding)
@@ -410,7 +433,8 @@ private fun saveNamedPeople(context: Context, people: List<NamedPerson>) {
                     person.name.toByteArray(Charsets.UTF_8), Base64.NO_WRAP
                 )
                 for (seed in person.seeds) {
-                    val buffer = ByteBuffer.allocate(128 * 4).order(ByteOrder.LITTLE_ENDIAN)
+                    val buffer = ByteBuffer.allocate(seed.embedding.size * 4)
+                        .order(ByteOrder.LITTLE_ENDIAN)
                     for (value in seed.embedding) buffer.putFloat(value)
                     writer.write(
                         encodedName + "|" + person.coverUri.orEmpty() + "|" + seed.uri + "|" +
@@ -549,10 +573,10 @@ private fun loadPersonExclusions(context: Context): Map<String, List<FloatArray>
             if (parts.size != 2) return@forEachLine
             val bytes = runCatching { Base64.decode(parts[1], Base64.NO_WRAP) }.getOrNull()
                 ?: return@forEachLine
-            if (bytes.size != 128 * 4) return@forEachLine
+            if (bytes.size < 128 * 4 || bytes.size % 4 != 0) return@forEachLine
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             result.getOrPut(parts[0]) { mutableListOf() } +=
-                FloatArray(128) { buffer.getFloat(it * 4) }
+                FloatArray(bytes.size / 4) { buffer.getFloat(it * 4) }
         }
     }
     return result
@@ -604,7 +628,8 @@ fun excludeFromPersonGroup(context: Context, group: PersonGroup, uris: Set<Strin
         personExclusionsFile(context).bufferedWriter().use { writer ->
             for ((uri, list) in exclusions) {
                 for (embedding in list) {
-                    val buffer = ByteBuffer.allocate(128 * 4).order(ByteOrder.LITTLE_ENDIAN)
+                    val buffer = ByteBuffer.allocate(embedding.size * 4)
+                        .order(ByteOrder.LITTLE_ENDIAN)
                     for (value in embedding) buffer.putFloat(value)
                     writer.write(
                         uri + "|" + Base64.encodeToString(buffer.array(), Base64.NO_WRAP)
@@ -625,11 +650,34 @@ data class PersonIdentity(
     val coverUri: String?
 )
 
+private fun ensureNamedSeedEmbeddings(context: Context) {
+    if (!IndexingModel.isDownloaded(context)) return
+    val people = loadNamedPeople(context)
+    if (people.none { person -> person.seeds.any { it.embedding.size < 512 } }) return
+    val updated = people.map { person ->
+        person.copy(seeds = person.seeds.mapNotNull { seed ->
+            if (seed.embedding.size >= 512) return@mapNotNull seed
+            val item = MediaItem(
+                android.net.Uri.parse(seed.uri), "", 0L, false, 0L, ""
+            )
+            val bitmap = decodeSmallBitmap(context, item) ?: return@mapNotNull null
+            val embedding = try {
+                extractLargestFaceEmbedding(context, bitmap).first
+            } finally {
+                bitmap.recycle()
+            }
+            embedding?.let { NamedPersonSeed(seed.uri, it) }
+        })
+    }.filter { it.seeds.isNotEmpty() }
+    saveNamedPeople(context, updated)
+}
+
 fun personGroupsFor(
     context: Context,
     embeddings: Map<String, List<FloatArray>>
 ): List<PersonGroup> {
     ensureProfileFaceEmbedding(context)
+    ensureNamedSeedEmbeddings(context)
     val profileName = customProfileName(context)
     val namedPeople = loadNamedPeople(context)
     val identities = mutableListOf<PersonIdentity>()
@@ -817,16 +865,16 @@ fun clusterPeople(
         return FloatArray(values.size) { values[it] / norm }
     }
     fun recompute(cluster: Cluster) {
-        val sum = FloatArray(128)
+        val sum = FloatArray(cluster.centroid.size)
         for ((_, embedding) in cluster.members) {
-            for (i in 0 until 128) sum[i] += embedding[i]
+            for (i in sum.indices) sum[i] += embedding[i]
         }
         cluster.centroid = normalized(sum)
     }
     val unique = mutableListOf<Pair<String, FloatArray>>()
     for ((uri, list) in embeddings.entries.sortedBy { it.key }) {
         for (embedding in list) {
-            if (embedding.size != 128) continue
+            if (embedding.size < 512) continue
             val normalizedEmbedding = normalized(embedding.copyOf())
             val duplicate = unique.any { (otherUri, other) ->
                 otherUri == uri && dot(normalizedEmbedding, other) > 0.98f
@@ -836,7 +884,7 @@ fun clusterPeople(
     }
     val normalizedIdentities = identities.mapNotNull { identity ->
         val seeds = identity.embeddings
-            .filter { it.size == 128 }
+            .filter { it.size >= 512 }
             .map { normalized(it.copyOf()) }
         if (seeds.isEmpty() || identity.name.isBlank()) null else identity to seeds
     }
@@ -845,15 +893,33 @@ fun clusterPeople(
     }
     val identityBestScore = normalizedIdentities.map { mutableMapOf<String, Float>() }
     val remaining = mutableListOf<Pair<String, FloatArray>>()
+    val identityCentroids = normalizedIdentities.map { entry ->
+        val sum = FloatArray(entry.second.first().size)
+        for (seed in entry.second) for (i in sum.indices) sum[i] += seed[i]
+        normalized(sum)
+    }
     for ((uri, embedding) in unique) {
         var bestIndex = -1
-        var bestScore = 0.44f
+        var bestScore = 0.48f
+        var secondScore = 0f
         for ((index, entry) in normalizedIdentities.withIndex()) {
-            val score = entry.second.maxOf { seed -> dot(embedding, seed) }
-            if (score >= bestScore) {
+            val seedScores = entry.second.map { seed -> dot(embedding, seed) }
+                .sortedDescending()
+            val topMean = seedScores.take(2).average().toFloat()
+            val score = 0.55f * dot(embedding, identityCentroids[index]) +
+                0.45f * topMean
+            if (score > bestScore) {
+                secondScore = max(secondScore, bestScore)
                 bestScore = score
                 bestIndex = index
+            } else if (score > secondScore) {
+                secondScore = score
             }
+        }
+        if (bestIndex >= 0 && secondScore > 0.40f &&
+            bestScore - secondScore < 0.04f
+        ) {
+            bestIndex = -1
         }
         if (bestIndex >= 0) {
             identityUris[bestIndex] += uri
@@ -866,13 +932,18 @@ fun clusterPeople(
     val clusters = mutableListOf<Cluster>()
     for ((uri, embedding) in remaining) {
         var best: Cluster? = null
-        var bestScore = 0.38f
+        var bestScore = 0.45f
         for (cluster in clusters) {
             val score = dot(embedding, cluster.centroid)
             if (score > bestScore) {
                 bestScore = score
                 best = cluster
             }
+        }
+        if (best != null &&
+            best.members.maxOf { dot(embedding, it.second) } < 0.42f
+        ) {
+            best = null
         }
         if (best == null) {
             clusters += Cluster(
@@ -891,13 +962,20 @@ fun clusterPeople(
     while (merged && clusters.size > 1) {
         merged = false
         var bestPair: Pair<Int, Int>? = null
-        var bestScore = 0.38f
+        var bestScore = 0.50f
         for (i in clusters.indices) {
             for (j in i + 1 until clusters.size) {
                 val score = dot(clusters[i].centroid, clusters[j].centroid)
                 if (score > bestScore) {
-                    bestScore = score
-                    bestPair = i to j
+                    val left = clusters[i].members.take(40)
+                    val right = clusters[j].members.take(40)
+                    var cross = 0f
+                    for (a in left) for (b in right) cross += dot(a.second, b.second)
+                    cross /= max(1, left.size * right.size)
+                    if (cross >= 0.42f) {
+                        bestScore = score
+                        bestPair = i to j
+                    }
                 }
             }
         }
@@ -920,7 +998,7 @@ fun clusterPeople(
         for (cluster in clusters) cluster.uris.clear()
         for ((uri, embedding) in remaining) {
             var best: Cluster? = null
-            var bestScore = 0.38f
+            var bestScore = 0.45f
             for (cluster in clusters) {
                 val score = dot(embedding, cluster.centroid)
                 if (score > bestScore) {
@@ -937,7 +1015,7 @@ fun clusterPeople(
         if (candidates.isEmpty()) continue
         val target = candidates.maxByOrNull { cluster ->
             excludedEmbeddings
-                .filter { it.size == 128 }
+                .filter { it.size >= 512 }
                 .maxOfOrNull { dot(normalized(it.copyOf()), cluster.centroid) } ?: -1f
         }
         target?.uris?.remove(uri)
@@ -1373,7 +1451,7 @@ private suspend fun detectVision(
             .getOrDefault(emptyList())
         for (face in mlFaces) {
             val box = face.boundingBox ?: continue
-            addFace(DetectedFace(RectF(box), 0.82f))
+            addFace(DetectedFace(RectF(box), 0.82f, mlKitLandmarks(face)))
         }
 
         val objects = mutableListOf<DetectedObject>()
@@ -1411,7 +1489,7 @@ private suspend fun detectVision(
                     }.getOrDefault(emptyList())
                     for (face in enhancedFaces) {
                         val box = face.boundingBox ?: continue
-                        addFace(DetectedFace(RectF(box), 0.76f))
+                        addFace(DetectedFace(RectF(box), 0.76f, mlKitLandmarks(face)))
                     }
                 }
             } finally {
@@ -1429,7 +1507,10 @@ private suspend fun detectVision(
                         for (face in cropFaces) {
                             val box = face.boundingBox ?: continue
                             addFace(
-                                mapFace(DetectedFace(RectF(box), 0.76f), crop.second)
+                                mapFace(
+                                    DetectedFace(RectF(box), 0.76f, mlKitLandmarks(face)),
+                                    crop.second
+                                )
                             )
                         }
                     }
@@ -1460,12 +1541,21 @@ private suspend fun detectVision(
                                 }.getOrDefault(emptyList())
                                 for (face in tileFaces) {
                                     val box = face.boundingBox ?: continue
+                                    val tileLandmarks = mlKitLandmarks(face)?.let { points ->
+                                        FloatArray(points.size) { index ->
+                                            if (index % 2 == 0) {
+                                                left + points[index] / 2f
+                                            } else {
+                                                top + points[index] / 2f
+                                            }
+                                        }
+                                    }
                                     addFace(
                                         DetectedFace(
                                             RectF(
                                                 left + box.left / 2f, top + box.top / 2f,
                                                 left + box.right / 2f, top + box.bottom / 2f
-                                            ), 0.75f
+                                            ), 0.75f, tileLandmarks
                                         )
                                     )
                                 }
@@ -1564,7 +1654,7 @@ private suspend fun detectVision(
         val embeddings = mutableListOf<FloatArray>()
         if (embedder != null && !nonLiving && !verdictFiction) {
             for (face in livingFaces.filter { it.score >= 0.65f }.take(8)) {
-                if (face.box.width() < 36f || face.box.height() < 36f) continue
+                if (face.box.width() < 48f || face.box.height() < 48f) continue
                 val embedding = runCatching {
                     embedder.faceEmbedding(bitmap, face)
                 }.getOrNull()
@@ -2247,7 +2337,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + locationGranted + "|vision17"
+        "|" + locationGranted + "|vision18"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -2300,11 +2390,11 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v17:" + key) in faceScanned
+        val faceCached = ("v18:" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v17:" + key &&
+            it.endsWith(":" + key) && it != "v18:" + key &&
                 it != "analysis-v16:" + key &&
                 (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
                     it.startsWith("v10") || it.startsWith("v11") || it.startsWith("v15") || it.startsWith("v16") ||
@@ -2525,7 +2615,7 @@ private suspend fun scanMediaInsightsLocked(
                             embeddings.remove(uri)
                         }
                     }
-                    faceScanned.add("v17:" + work.key)
+                    faceScanned.add("v18:" + work.key)
                     if (vision.analysis != null) {
                         photoAnalysis[uri] = vision.analysis
                         analysisFailed.remove(work.key)
@@ -2797,7 +2887,7 @@ suspend fun fastFaceIndex(
                     }
                 }
                 faceScanned.remove("fastface-v1:" + scanKey(item))
-                faceScanned.add("v17:" + scanKey(item))
+                faceScanned.add("v18:" + scanKey(item))
                 done++
                 val percent = done * 100 / pending.size
                 if (percent != lastPercent) {
