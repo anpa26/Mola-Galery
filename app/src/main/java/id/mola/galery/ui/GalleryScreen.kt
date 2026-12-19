@@ -159,6 +159,7 @@ import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.loadMediaFirst
 import id.mola.galery.data.ThumbnailWorker
 import id.mola.galery.data.prefetchThumbnails
+import id.mola.galery.data.ViewerImageCache
 import id.mola.galery.data.loadTrash
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
@@ -4963,10 +4964,41 @@ fun MediaCell(
     onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
+    val cellContext = LocalContext.current
+    val cellScope = rememberCoroutineScope()
     Box(
         modifier = Modifier
             .aspectRatio(1f)
             .background(AppTheme.card2)
+            .pointerInput(item.uri, selectMode, item.video) {
+                if (selectMode || item.video) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent(PointerPass.Initial).changes
+                            .firstOrNull { it.pressed && !it.previousPressed }
+                            ?: continue
+                        val startPosition = down.position
+                        var prefetchJob: kotlinx.coroutines.Job? = cellScope.launch {
+                            delay(30)
+                            ViewerImageCache.prefetch(cellContext, item)
+                        }
+                        var tracking = true
+                        while (tracking) {
+                            val event = awaitPointerEvent(PointerPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed) {
+                                tracking = false
+                            } else if ((change.position - startPosition).getDistance() >
+                                viewConfiguration.touchSlop
+                            ) {
+                                prefetchJob?.cancel()
+                                prefetchJob = null
+                                tracking = false
+                            }
+                        }
+                    }
+                }
+            }
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

@@ -14,6 +14,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.view.Surface
@@ -127,6 +128,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1602,26 +1604,40 @@ fun ZoomableImage(
         offset = if (scale > 1f) offset + panChange else Offset.Zero
     }
     val context = LocalContext.current
-    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val density = LocalDensity.current
-    var decoded by remember(item.uri) { mutableStateOf<Bitmap?>(ViewerImageCache.get(item)) }
-    LaunchedEffect(item.uri, isCurrent, shouldDecode) {
+    val targetLongPx = remember(item.uri, item.widthPx, item.heightPx) {
+        ViewerImageCache.targetLongPx(context, item)
+    }
+    var decoded by remember(item.uri) {
+        mutableStateOf<Bitmap?>(ViewerImageCache.get(item, targetLongPx))
+    }
+    var boxSize by remember(item.uri) { mutableStateOf(IntSize.Zero) }
+    var tiles by remember(item.uri) {
+        mutableStateOf<List<id.mola.galery.data.ViewerTile>>(emptyList())
+    }
+    var tileOrientedWidth by remember(item.uri) { mutableIntStateOf(0) }
+    var tileOrientedHeight by remember(item.uri) { mutableIntStateOf(0) }
+    LaunchedEffect(item.uri, isCurrent, shouldDecode, targetLongPx) {
         if (!shouldDecode) return@LaunchedEffect
-        ViewerImageCache.get(item)?.let {
+        ViewerImageCache.get(item, targetLongPx)?.let {
             decoded = it
             return@LaunchedEffect
         }
-        if (!isCurrent) delay(800)
-        val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
-        val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
-        val displayedLongPx = if (item.widthPx > 0 && item.heightPx > 0) {
-            val fitScale = minOf(screenWidthPx / item.widthPx, screenHeightPx / item.heightPx)
-            maxOf(item.widthPx, item.heightPx) * fitScale
-        } else {
-            maxOf(screenWidthPx, screenHeightPx)
+        if (!isCurrent) {
+            delay(50)
+            var waitedMs = 0
+            while (ViewerImageCache.isHighPriorityLoading() && waitedMs < 3000) {
+                delay(50)
+                waitedMs += 50
+            }
         }
-        val targetLongPx = (displayedLongPx * 1.25f).toInt().coerceIn(720, 2304)
-        val bitmap = ViewerImageCache.load(context, item, targetLongPx)
+        val bitmap = ViewerImageCache.load(
+            context,
+            item,
+            targetLongPx,
+            if (isCurrent) ViewerImageCache.PRIORITY_CURRENT
+            else ViewerImageCache.PRIORITY_NEIGHBOR
+        )
         if (bitmap != null) decoded = bitmap
     }
     LaunchedEffect(decoded, isCurrent) {
@@ -1632,44 +1648,141 @@ fun ZoomableImage(
             onHdrState(gainmap, wideGamut)
         }
     }
+    val scaleBucket = (scale * 4).toInt()
+    val offsetBucketX = (offset.x / 64f).toInt()
+    val offsetBucketY = (offset.y / 64f).toInt()
+    val decodedReady = decoded != null
+    LaunchedEffect(item.uri, scaleBucket, offsetBucketX, offsetBucketY, boxSize, decodedReady) {
+        val bitmap = decoded ?: return@LaunchedEffect
+        if (scale < 1.15f || boxSize.width <= 0 || boxSize.height <= 0) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()) return@LaunchedEffect
+        if (bitmap.colorSpace?.isWideGamut == true) return@LaunchedEffect
+        val originalLong = maxOf(item.widthPx, item.heightPx)
+        if (originalLong <= targetLongPx * 1.15f) return@LaunchedEffect
+        val orientedWidth: Int
+        val orientedHeight: Int
+        if (bitmap.width >= bitmap.height) {
+            orientedWidth = originalLong
+            orientedHeight = (originalLong.toFloat() * bitmap.height / bitmap.width).toInt()
+                .coerceAtLeast(1)
+        } else {
+            orientedHeight = originalLong
+            orientedWidth = (originalLong.toFloat() * bitmap.width / bitmap.height).toInt()
+                .coerceAtLeast(1)
+        }
+        val fitScale = minOf(
+            boxSize.width.toFloat() / orientedWidth,
+            boxSize.height.toFloat() / orientedHeight
+        )
+        val displayedWidth = orientedWidth * fitScale
+        val displayedHeight = orientedHeight * fitScale
+        val imageLeft = (boxSize.width - displayedWidth) / 2f
+        val imageTop = (boxSize.height - displayedHeight) / 2f
+        val centerX = boxSize.width / 2f
+        val centerY = boxSize.height / 2f
+        val visibleLeft = centerX + (0f - centerX - offset.x) / scale
+        val visibleTop = centerY + (0f - centerY - offset.y) / scale
+        val visibleRight = centerX + (boxSize.width - centerX - offset.x) / scale
+        val visibleBottom = centerY + (boxSize.height - centerY - offset.y) / scale
+        val marginX = (visibleRight - visibleLeft) * 0.12f + 64f
+        val marginY = (visibleBottom - visibleTop) * 0.12f + 64f
+        val rect = Rect(
+            (((visibleLeft - marginX - imageLeft) / fitScale).toInt()).coerceIn(0, orientedWidth),
+            (((visibleTop - marginY - imageTop) / fitScale).toInt()).coerceIn(0, orientedHeight),
+            (((visibleRight + marginX - imageLeft) / fitScale).toInt() + 1).coerceIn(0, orientedWidth),
+            (((visibleBottom + marginY - imageTop) / fitScale).toInt() + 1).coerceIn(0, orientedHeight)
+        )
+        if (rect.width() <= 0 || rect.height() <= 0) return@LaunchedEffect
+        val effectivePxPerOriginal = fitScale * scale
+        var sample = 1
+        while (sample < 8 && sample * 2 <= 1f / effectivePxPerOriginal) {
+            sample *= 2
+        }
+        delay(120)
+        val result = ViewerImageCache.loadTiles(context, item, rect, sample)
+            ?: return@LaunchedEffect
+        tiles = result.tiles
+        tileOrientedWidth = result.orientedWidth
+        tileOrientedHeight = result.orientedHeight
+    }
+    val sharpAlpha by animateFloatAsState(
+        targetValue = if (decoded != null) 1f else 0f,
+        animationSpec = tween(180),
+        label = "viewerSharpAlpha"
+    )
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { boxSize = it }
             .transformable(transformState, canPan = { scale > 1f }),
         contentAlignment = Alignment.Center
     ) {
         val bitmap = decoded
-        val layerModifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                scaleX = scale * if (editState.flip) -1f else 1f
-                scaleY = scale
-                rotationZ = editState.rotation + editState.straighten
-                translationX = offset.x
-                translationY = offset.y
+        val colorFilter = if (editState == EditState()) null else ColorFilter.colorMatrix(
+            ColorMatrix(editColorMatrix(editState))
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale * if (editState.flip) -1f else 1f
+                    scaleY = scale
+                    rotationZ = editState.rotation + editState.straighten
+                    translationX = offset.x
+                    translationY = offset.y
+                }
+        ) {
+            if (sharpAlpha < 0.99f) {
+                ThumbImage(
+                    item = item,
+                    sizePx = 720,
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Fit,
+                    colorFilter = colorFilter,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
-        if (bitmap != null && !bitmap.isRecycled) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = item.name,
-                contentScale = ContentScale.Fit,
-                colorFilter = if (editState == EditState()) null else ColorFilter.colorMatrix(
-                    ColorMatrix(editColorMatrix(editState))
-                ),
-                modifier = layerModifier
-            )
-        } else {
-            ThumbImage(
-                item = item,
-                sizePx = 720,
-                contentDescription = item.name,
-                contentScale = ContentScale.Fit,
-                colorFilter = if (editState == EditState()) null else ColorFilter.colorMatrix(
-                    ColorMatrix(editColorMatrix(editState))
-                ),
-                synchronousOnly = true,
-                modifier = layerModifier
-            )
+            if (bitmap != null && !bitmap.isRecycled) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Fit,
+                    colorFilter = colorFilter,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = sharpAlpha }
+                )
+            }
+            if (scale >= 1.1f && tiles.isNotEmpty() &&
+                tileOrientedWidth > 0 && tileOrientedHeight > 0 &&
+                boxSize.width > 0 && boxSize.height > 0
+            ) {
+                val fitScale = minOf(
+                    boxSize.width.toFloat() / tileOrientedWidth,
+                    boxSize.height.toFloat() / tileOrientedHeight
+                )
+                val imageLeft = (boxSize.width - tileOrientedWidth * fitScale) / 2f
+                val imageTop = (boxSize.height - tileOrientedHeight * fitScale) / 2f
+                for (tile in tiles) {
+                    if (tile.bitmap.isRecycled) continue
+                    val tileLeftPx = (imageLeft + tile.left * fitScale).toInt()
+                    val tileTopPx = (imageTop + tile.top * fitScale).toInt()
+                    val tileWidthPx = ((tile.right - tile.left) * fitScale).toInt().coerceAtLeast(1)
+                    val tileHeightPx = ((tile.bottom - tile.top) * fitScale).toInt().coerceAtLeast(1)
+                    Image(
+                        bitmap = tile.bitmap.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.FillBounds,
+                        colorFilter = colorFilter,
+                        modifier = Modifier
+                            .offset { IntOffset(tileLeftPx, tileTopPx) }
+                            .size(
+                                with(density) { tileWidthPx.toDp() },
+                                with(density) { tileHeightPx.toDp() }
+                            )
+                    )
+                }
+            }
         }
     }
 }

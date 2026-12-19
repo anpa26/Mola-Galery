@@ -2,18 +2,57 @@ package id.mola.galery.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.media.ExifInterface
+import android.os.Build
 import android.util.LruCache
 import id.mola.galery.model.MediaItem
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+class ViewerTile(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val bitmap: Bitmap
+)
+
+class ViewerTiles(
+    val tiles: List<ViewerTile>,
+    val orientedWidth: Int,
+    val orientedHeight: Int
+)
+
 object ViewerImageCache {
+    const val PRIORITY_CURRENT = 0
+    const val PRIORITY_TOUCH = 1
+    const val PRIORITY_NEIGHBOR = 2
+
+    private const val DISK_MAX_BYTES = 384L * 1024 * 1024
+    private const val DISK_JPEG_QUALITY = 92
+    private const val TILE_MAX_PX = 1024
+
     private val maxBytes: Int = (Runtime.getRuntime().maxMemory() / 6)
         .coerceIn(48L * 1024 * 1024, 128L * 1024 * 1024)
         .toInt()
@@ -23,40 +62,107 @@ object ViewerImageCache {
             (value.width.toLong() * value.height * 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
+    private val tileMaxBytes: Int = (Runtime.getRuntime().maxMemory() / 12)
+        .coerceIn(16L * 1024 * 1024, 48L * 1024 * 1024)
+        .toInt()
+
+    private val tileCache = object : LruCache<String, Bitmap>(tileMaxBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.width.toLong() * value.height * 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+    private val tileInFlight = ConcurrentHashMap<String, CompletableDeferred<ViewerTiles?>>()
+    private val orientationCache = ConcurrentHashMap<String, Int>()
+    private val diskWriting = ConcurrentHashMap.newKeySet<String>()
+    private val activeHighPriority = AtomicInteger(0)
+    private val diskWriteCount = AtomicInteger(0)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val decodeDispatcher = Dispatchers.IO.limitedParallelism(2)
+    private class LoadPriority(val value: Int) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<LoadPriority>
+    }
 
-    private fun key(item: MediaItem): String =
-        "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}"
+    private class PriorityRunnable(
+        val priority: Int,
+        val sequence: Long,
+        val block: Runnable
+    ) : Runnable, Comparable<PriorityRunnable> {
+        override fun run() = block.run()
+        override fun compareTo(other: PriorityRunnable): Int {
+            val byPriority = priority.compareTo(other.priority)
+            return if (byPriority != 0) byPriority else sequence.compareTo(other.sequence)
+        }
+    }
 
-    fun get(item: MediaItem): Bitmap? =
-        cache.get(key(item))?.takeIf { !it.isRecycled }
+    private val decodeSequence = java.util.concurrent.atomic.AtomicLong(0)
 
-    suspend fun load(context: Context, item: MediaItem, targetLongPx: Int): Bitmap? {
-        get(item)?.let { return it }
-        val key = key(item)
+    private val decodeExecutor = ThreadPoolExecutor(
+        2, 2, 30L, TimeUnit.SECONDS,
+        PriorityBlockingQueue<Runnable>()
+    ) { runnable ->
+        Thread(runnable, "mola-viewer-decode").apply { isDaemon = true }
+    }
+
+    private val decodeDispatcher = object : CoroutineDispatcher() {
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val priority = context[LoadPriority]?.value ?: PRIORITY_NEIGHBOR
+            decodeExecutor.execute(
+                PriorityRunnable(priority, decodeSequence.incrementAndGet(), block)
+            )
+        }
+    }
+
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun key(item: MediaItem, targetLongPx: Int): String =
+        "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|$targetLongPx"
+
+    fun targetLongPx(context: Context, item: MediaItem): Int {
+        val metrics = context.resources.displayMetrics
+        val screenWidthPx = metrics.widthPixels.toFloat()
+        val screenHeightPx = metrics.heightPixels.toFloat()
+        val displayedLongPx = if (item.widthPx > 0 && item.heightPx > 0) {
+            val fitScale = minOf(screenWidthPx / item.widthPx, screenHeightPx / item.heightPx)
+            maxOf(item.widthPx, item.heightPx) * fitScale
+        } else {
+            maxOf(screenWidthPx, screenHeightPx)
+        }
+        val exact = displayedLongPx.toInt().coerceAtLeast(1)
+        return ((exact + 15) / 16) * 16
+    }
+
+    fun get(item: MediaItem, targetLongPx: Int): Bitmap? =
+        cache.get(key(item, targetLongPx))?.takeIf { !it.isRecycled }
+
+    fun isHighPriorityLoading(): Boolean = activeHighPriority.get() > 0
+
+    fun prefetch(context: Context, item: MediaItem) {
+        if (item.video) return
+        val appContext = context.applicationContext
+        backgroundScope.launch {
+            launch { runCatching { ThumbMemoryCache.load(appContext, item, 720) } }
+            runCatching {
+                load(appContext, item, targetLongPx(appContext, item), PRIORITY_TOUCH)
+            }
+        }
+    }
+
+    suspend fun load(
+        context: Context,
+        item: MediaItem,
+        targetLongPx: Int,
+        priority: Int = PRIORITY_CURRENT
+    ): Bitmap? {
+        get(item, targetLongPx)?.let { return it }
+        val key = key(item, targetLongPx)
         val deferred = CompletableDeferred<Bitmap?>()
         val existing = inFlight.putIfAbsent(key, deferred)
         if (existing != null) return existing.await()
+        if (priority <= PRIORITY_TOUCH) activeHighPriority.incrementAndGet()
         try {
-            val bitmap = withContext(NonCancellable + decodeDispatcher) {
-                get(item) ?: runCatching {
-                    val source = ImageDecoder.createSource(context.applicationContext.contentResolver, item.uri)
-                    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                        val longSide = maxOf(info.size.width, info.size.height)
-                        if (longSide > targetLongPx) {
-                            val ratio = targetLongPx.toFloat() / longSide
-                            decoder.setTargetSize(
-                                (info.size.width * ratio).toInt().coerceAtLeast(1),
-                                (info.size.height * ratio).toInt().coerceAtLeast(1)
-                            )
-                        }
-                        decoder.allocator = ImageDecoder.ALLOCATOR_DEFAULT
-                        decoder.isMutableRequired = false
-                    }
-                }.getOrNull()?.also { cache.put(key, it) }
+            val bitmap = withContext(NonCancellable + decodeDispatcher + LoadPriority(priority)) {
+                get(item, targetLongPx) ?: decodeScreenSize(context.applicationContext, item, targetLongPx)
+                    ?.also { cache.put(key, it) }
             }
             deferred.complete(bitmap)
             return bitmap
@@ -65,11 +171,286 @@ object ViewerImageCache {
             if (error is CancellationException) throw error
             return null
         } finally {
+            if (priority <= PRIORITY_TOUCH) activeHighPriority.decrementAndGet()
             inFlight.remove(key, deferred)
         }
     }
 
+    private fun decodeScreenSize(context: Context, item: MediaItem, targetLongPx: Int): Bitmap? {
+        diskFile(context, item, targetLongPx)?.let { file ->
+            if (file.exists()) {
+                val cached = runCatching {
+                    BitmapFactory.decodeFile(
+                        file.absolutePath,
+                        BitmapFactory.Options().apply {
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                    )
+                }.getOrNull()
+                if (cached != null && maxOf(cached.width, cached.height) <= targetLongPx + 16) {
+                    if (diskWriteCount.get() % 64 == 0) {
+                        runCatching { file.setLastModified(System.currentTimeMillis()) }
+                    }
+                    return cached
+                }
+                runCatching { file.delete() }
+            }
+        }
+        val decoded = runCatching {
+            val source = ImageDecoder.createSource(context.contentResolver, item.uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                val longSide = maxOf(info.size.width, info.size.height)
+                if (longSide > targetLongPx) {
+                    val ratio = targetLongPx.toFloat() / longSide
+                    decoder.setTargetSize(
+                        (info.size.width * ratio).toInt().coerceAtLeast(1),
+                        (info.size.height * ratio).toInt().coerceAtLeast(1)
+                    )
+                }
+                decoder.allocator = ImageDecoder.ALLOCATOR_DEFAULT
+                decoder.isMutableRequired = false
+            }
+        }.getOrNull() ?: return null
+        storeDiskAsync(context, item, targetLongPx, decoded)
+        return decoded
+    }
+
+    private fun diskEligible(item: MediaItem, bitmap: Bitmap): Boolean {
+        val name = item.name.lowercase()
+        val supported = name.endsWith(".jpg") || name.endsWith(".jpeg") ||
+            name.endsWith(".heic") || name.endsWith(".heif")
+        if (!supported) return false
+        if (bitmap.hasAlpha()) return false
+        if (bitmap.colorSpace?.isWideGamut == true) return false
+        if (Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()) return false
+        return bitmap.width.toLong() * bitmap.height > 720L * 720L
+    }
+
+    private fun diskDir(context: Context): File = File(context.filesDir, "viewer")
+
+    private fun diskFile(context: Context, item: MediaItem, targetLongPx: Int): File? {
+        val name = item.name.lowercase()
+        val supported = name.endsWith(".jpg") || name.endsWith(".jpeg") ||
+            name.endsWith(".heic") || name.endsWith(".heif")
+        if (!supported) return null
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(key(item, targetLongPx).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+            .take(32)
+        return File(diskDir(context), digest + "_" + targetLongPx + ".jpg")
+    }
+
+    private fun storeDiskAsync(context: Context, item: MediaItem, targetLongPx: Int, bitmap: Bitmap) {
+        if (!diskEligible(item, bitmap)) return
+        val file = diskFile(context, item, targetLongPx) ?: return
+        if (file.exists() || !diskWriting.add(file.name)) return
+        backgroundScope.launch {
+            try {
+                runCatching {
+                    val directory = diskDir(context)
+                    if (!directory.exists()) directory.mkdirs()
+                    val temp = File(directory, file.name + "." + Thread.currentThread().id + ".tmp")
+                    temp.outputStream().use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, DISK_JPEG_QUALITY, out)
+                    }
+                    if (file.exists()) file.delete()
+                    temp.renameTo(file)
+                }
+                if (diskWriteCount.incrementAndGet() % 64 == 0) pruneDisk(context)
+            } finally {
+                diskWriting.remove(file.name)
+            }
+        }
+    }
+
+    private fun pruneDisk(context: Context) {
+        runCatching {
+            val files = diskDir(context).listFiles()?.filter { it.isFile } ?: return
+            var total = files.sumOf { it.length() }
+            if (total <= DISK_MAX_BYTES) return
+            val target = DISK_MAX_BYTES * 85 / 100
+            for (file in files.sortedBy { it.lastModified() }) {
+                if (total <= target) break
+                total -= file.length()
+                file.delete()
+            }
+        }
+    }
+
+    suspend fun loadTiles(
+        context: Context,
+        item: MediaItem,
+        visibleRect: Rect,
+        sampleSize: Int
+    ): ViewerTiles? {
+        val sample = sampleSize.coerceIn(1, 8)
+        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+            "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample"
+        val deferred = CompletableDeferred<ViewerTiles?>()
+        val existing = tileInFlight.putIfAbsent(key, deferred)
+        if (existing != null) return existing.await()
+        try {
+            val result = withContext(NonCancellable + decodeDispatcher + LoadPriority(PRIORITY_CURRENT)) {
+                runCatching {
+                    decodeTiles(context.applicationContext, item, visibleRect, sample)
+                }.getOrNull()
+            }
+            deferred.complete(result)
+            return result
+        } catch (error: Throwable) {
+            deferred.complete(null)
+            if (error is CancellationException) throw error
+            return null
+        } finally {
+            tileInFlight.remove(key, deferred)
+        }
+    }
+
+    private fun orientation(context: Context, item: MediaItem): Int {
+        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}"
+        orientationCache[key]?.let { return it }
+        val orientation = runCatching {
+            context.contentResolver.openInputStream(item.uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        orientationCache[key] = orientation
+        return orientation
+    }
+
+    private fun decodeTiles(
+        context: Context,
+        item: MediaItem,
+        visibleRect: Rect,
+        sample: Int
+    ): ViewerTiles? {
+        val orientation = orientation(context, item)
+        if (orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+            orientation == ExifInterface.ORIENTATION_TRANSVERSE
+        ) {
+            return null
+        }
+        val decoder = runCatching {
+            context.contentResolver.openInputStream(item.uri)?.use { stream ->
+                if (Build.VERSION.SDK_INT >= 31) {
+                    BitmapRegionDecoder.newInstance(stream)
+                } else {
+                    @Suppress("DEPRECATION")
+                    BitmapRegionDecoder.newInstance(stream, false)
+                }
+            }
+        }.getOrNull() ?: return null
+        try {
+            val storedWidth = decoder.width
+            val storedHeight = decoder.height
+            if (storedWidth <= 0 || storedHeight <= 0) return null
+            val rotated = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                orientation == ExifInterface.ORIENTATION_ROTATE_270
+            val orientedWidth = if (rotated) storedHeight else storedWidth
+            val orientedHeight = if (rotated) storedWidth else storedHeight
+            val visible = Rect(
+                visibleRect.left.coerceIn(0, orientedWidth),
+                visibleRect.top.coerceIn(0, orientedHeight),
+                visibleRect.right.coerceIn(0, orientedWidth),
+                visibleRect.bottom.coerceIn(0, orientedHeight)
+            )
+            if (visible.width() <= 0 || visible.height() <= 0) return null
+            val tiles = mutableListOf<ViewerTile>()
+            var top = (visible.top / TILE_MAX_PX) * TILE_MAX_PX
+            while (top < visible.bottom) {
+                val bottom = minOf(top + TILE_MAX_PX, orientedHeight)
+                var left = (visible.left / TILE_MAX_PX) * TILE_MAX_PX
+                while (left < visible.right) {
+                    val right = minOf(left + TILE_MAX_PX, orientedWidth)
+                    val tileKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+                        "$left,$top,$right,$bottom|$sample"
+                    val cached = tileCache.get(tileKey)?.takeIf { !it.isRecycled }
+                    val bitmap = cached ?: decodeTile(
+                        decoder, orientation, storedWidth, storedHeight,
+                        Rect(left, top, right, bottom), sample
+                    )?.also { tileCache.put(tileKey, it) }
+                    if (bitmap != null) {
+                        tiles += ViewerTile(left, top, right, bottom, bitmap)
+                    }
+                    left = right
+                }
+                top = bottom
+            }
+            if (tiles.isEmpty()) return null
+            return ViewerTiles(tiles, orientedWidth, orientedHeight)
+        } finally {
+            runCatching { decoder.recycle() }
+        }
+    }
+
+    private fun decodeTile(
+        decoder: BitmapRegionDecoder,
+        orientation: Int,
+        storedWidth: Int,
+        storedHeight: Int,
+        orientedRect: Rect,
+        sample: Int
+    ): Bitmap? {
+        val storedRect = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> Rect(
+                orientedRect.top,
+                storedHeight - orientedRect.right,
+                orientedRect.bottom,
+                storedHeight - orientedRect.left
+            )
+            ExifInterface.ORIENTATION_ROTATE_180 -> Rect(
+                storedWidth - orientedRect.right,
+                storedHeight - orientedRect.bottom,
+                storedWidth - orientedRect.left,
+                storedHeight - orientedRect.top
+            )
+            ExifInterface.ORIENTATION_ROTATE_270 -> Rect(
+                storedWidth - orientedRect.bottom,
+                orientedRect.left,
+                storedWidth - orientedRect.top,
+                orientedRect.right
+            )
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> Rect(
+                storedWidth - orientedRect.right,
+                orientedRect.top,
+                storedWidth - orientedRect.left,
+                orientedRect.bottom
+            )
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> Rect(
+                orientedRect.left,
+                storedHeight - orientedRect.bottom,
+                orientedRect.right,
+                storedHeight - orientedRect.top
+            )
+            else -> Rect(orientedRect)
+        }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val raw = runCatching { decoder.decodeRegion(storedRect, options) }.getOrNull()
+            ?: return null
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            else -> return raw
+        }
+        val transformed = runCatching {
+            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        }.getOrNull() ?: return raw
+        if (transformed != raw) raw.recycle()
+        return transformed
+    }
+
     fun trimToFraction(fraction: Float) {
         cache.trimToSize((maxBytes * fraction.coerceIn(0f, 1f)).toInt())
+        tileCache.trimToSize((tileMaxBytes * fraction.coerceIn(0f, 1f)).toInt())
     }
 }
