@@ -56,7 +56,9 @@ object ThumbMemoryCache {
                     item.uri,
                     bucket,
                     item.modifiedSeconds,
-                    item.sizeBytes
+                    item.sizeBytes,
+                    item.widthPx,
+                    item.heightPx
                 )?.also { cache.put(key, it) }
             }
             deferred.complete(bitmap)

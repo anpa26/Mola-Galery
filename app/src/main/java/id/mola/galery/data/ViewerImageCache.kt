@@ -196,7 +196,13 @@ object ViewerImageCache {
                 runCatching { file.delete() }
             }
         }
-        val decoded = runCatching {
+        val decoded = decodeOriginal(context, item, targetLongPx) ?: return null
+        storeDiskAsync(context, item, targetLongPx, decoded)
+        return decoded
+    }
+
+    private fun decodeOriginal(context: Context, item: MediaItem, targetLongPx: Int): Bitmap? =
+        runCatching {
             val source = ImageDecoder.createSource(context.contentResolver, item.uri)
             ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 val longSide = maxOf(info.size.width, info.size.height)
@@ -210,9 +216,45 @@ object ViewerImageCache {
                 decoder.allocator = ImageDecoder.ALLOCATOR_DEFAULT
                 decoder.isMutableRequired = false
             }
-        }.getOrNull() ?: return null
-        storeDiskAsync(context, item, targetLongPx, decoded)
-        return decoded
+        }.getOrNull()
+
+    fun isDiskEligibleItem(item: MediaItem): Boolean {
+        if (item.video) return false
+        val name = item.name.lowercase()
+        val supported = name.endsWith(".jpg") || name.endsWith(".jpeg") ||
+            name.endsWith(".heic") || name.endsWith(".heif")
+        if (!supported) return false
+        return maxOf(item.widthPx, item.heightPx) > 720
+    }
+
+    fun diskExists(context: Context, item: MediaItem): Boolean {
+        val targetLongPx = targetLongPx(context, item)
+        return diskFile(context, item, targetLongPx)?.exists() == true
+    }
+
+    fun diskBytes(context: Context): Long = runCatching {
+        diskDir(context).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+    }.getOrDefault(0L)
+
+    fun pregenerateDisk(context: Context, item: MediaItem): Boolean {
+        if (!isDiskEligibleItem(item)) return false
+        val appContext = context.applicationContext
+        val targetLongPx = targetLongPx(appContext, item)
+        val file = diskFile(appContext, item, targetLongPx) ?: return false
+        if (file.exists()) return true
+        if (!diskWriting.add(file.name)) return file.exists()
+        try {
+            if (file.exists()) return true
+            val decoded = decodeOriginal(appContext, item, targetLongPx) ?: return false
+            try {
+                if (!diskEligible(item, decoded)) return false
+                return storeDisk(appContext, file, decoded)
+            } finally {
+                decoded.recycle()
+            }
+        } finally {
+            diskWriting.remove(file.name)
+        }
     }
 
     private fun diskEligible(item: MediaItem, bitmap: Bitmap): Boolean {
@@ -240,23 +282,28 @@ object ViewerImageCache {
         return File(diskDir(context), digest + "_" + targetLongPx + ".jpg")
     }
 
+    private fun storeDisk(context: Context, file: File, bitmap: Bitmap): Boolean {
+        val stored = runCatching {
+            val directory = diskDir(context)
+            if (!directory.exists()) directory.mkdirs()
+            val temp = File(directory, file.name + "." + Thread.currentThread().id + ".tmp")
+            temp.outputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, DISK_JPEG_QUALITY, out)
+            }
+            if (file.exists()) file.delete()
+            temp.renameTo(file)
+        }.getOrDefault(false)
+        if (stored && diskWriteCount.incrementAndGet() % 64 == 0) pruneDisk(context)
+        return stored
+    }
+
     private fun storeDiskAsync(context: Context, item: MediaItem, targetLongPx: Int, bitmap: Bitmap) {
         if (!diskEligible(item, bitmap)) return
         val file = diskFile(context, item, targetLongPx) ?: return
         if (file.exists() || !diskWriting.add(file.name)) return
         backgroundScope.launch {
             try {
-                runCatching {
-                    val directory = diskDir(context)
-                    if (!directory.exists()) directory.mkdirs()
-                    val temp = File(directory, file.name + "." + Thread.currentThread().id + ".tmp")
-                    temp.outputStream().use { out ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, DISK_JPEG_QUALITY, out)
-                    }
-                    if (file.exists()) file.delete()
-                    temp.renameTo(file)
-                }
-                if (diskWriteCount.incrementAndGet() % 64 == 0) pruneDisk(context)
+                storeDisk(context, file, bitmap)
             } finally {
                 diskWriting.remove(file.name)
             }

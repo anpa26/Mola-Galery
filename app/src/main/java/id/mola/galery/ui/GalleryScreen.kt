@@ -158,6 +158,7 @@ import id.mola.galery.data.loadMedia
 import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.loadMediaFirst
 import id.mola.galery.data.ThumbnailWorker
+import id.mola.galery.data.ViewerCacheWorker
 import id.mola.galery.data.prefetchThumbnails
 import id.mola.galery.data.ViewerImageCache
 import id.mola.galery.data.loadTrash
@@ -795,6 +796,7 @@ fun MolaScreen() {
                     fullMediaLoaded = true
                     ThumbnailWorker.schedule(context)
                 }
+                ViewerCacheWorker.schedule(context)
             }
             isLoading = false
         }

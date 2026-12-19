@@ -16,13 +16,15 @@ class MediaThumbnailFetcher(
     private val targetPx: Int
 ) : Fetcher {
     override suspend fun fetch(): FetchResult? {
-        val fragment = uri.fragment.orEmpty()
-        val modified = fragment.substringBefore('_').toLongOrNull() ?: 0L
-        val sizeBytes = fragment.substringAfter('_', "").toLongOrNull() ?: 0L
+        val parts = uri.fragment.orEmpty().split('_')
+        val modified = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+        val sizeBytes = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+        val sourceWidth = parts.getOrNull(2)?.toIntOrNull() ?: 0
+        val sourceHeight = parts.getOrNull(3)?.toIntOrNull() ?: 0
         val cleanUri = uri.buildUpon().fragment(null).build()
         val bucket = ThumbnailDiskCache.bucketSize(targetPx)
         val bitmap = ThumbnailDiskCache.load(
-            options.context, cleanUri, bucket, modified, sizeBytes
+            options.context, cleanUri, bucket, modified, sizeBytes, sourceWidth, sourceHeight
         ) ?: return null
         return ImageFetchResult(
             image = bitmap.asImage(shareable = true),
