@@ -79,7 +79,10 @@ object MolaIntruderPhoto {
     }
 
     fun photoDir(context: Context): File =
-        File(context.filesDir, "intruder_photos").apply { mkdirs() }
+        File(context.filesDir, "intruder_photos").apply {
+            mkdirs()
+            runCatching { File(this, ".nomedia").createNewFile() }
+        }
 
     fun photos(context: Context): List<File> =
         photoDir(context).listFiles()
