@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +33,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -646,7 +650,10 @@ fun MolaCodeSettings() {
 }
 
 @Composable
-fun MolaAdvanceSecuritySettings() {
+fun MolaAdvanceSecuritySettings(
+    intruderPhotosRefresh: Int = 0,
+    onIntruderPhotosOpen: () -> Unit = {}
+) {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(MolaAdvanceSecurity.enabled(context)) }
     var hasCode by remember { mutableStateOf(MolaCode.hasCode(context)) }
@@ -656,7 +663,6 @@ fun MolaAdvanceSecuritySettings() {
     var frontAndBack by remember { mutableStateOf(MolaIntruderPhoto.frontAndBack(context)) }
     var wrongAttempts by remember { mutableStateOf(MolaIntruderPhoto.wrongAttempts(context)) }
     var photosAccessError by remember { mutableStateOf<String?>(null) }
-    var photosOpen by remember { mutableStateOf(false) }
     var photoCount by remember { mutableStateOf(MolaIntruderPhoto.photos(context).size) }
     var codePrompt by remember { mutableStateOf(0) }
     val cameraPermission = rememberLauncherForActivityResult(
@@ -672,7 +678,7 @@ fun MolaAdvanceSecuritySettings() {
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             photosAccessError = null
-            photosOpen = true
+            onIntruderPhotosOpen()
         }
     }
     val codeGeneration by MolaCode.codeGeneration.collectAsState()
@@ -685,7 +691,7 @@ fun MolaAdvanceSecuritySettings() {
         photoCount = MolaIntruderPhoto.photos(context).size
     }
 
-    LaunchedEffect(codePrompt) {
+    LaunchedEffect(codePrompt, intruderPhotosRefresh) {
         photoCount = MolaIntruderPhoto.photos(context).size
     }
 
@@ -718,7 +724,7 @@ fun MolaAdvanceSecuritySettings() {
             context = context,
             onSuccess = {
                 photosAccessError = null
-                photosOpen = true
+                onIntruderPhotosOpen()
             },
             onDeviceCredential = { intent ->
                 deviceCredentialLauncher.launch(intent)
@@ -864,89 +870,6 @@ fun MolaAdvanceSecuritySettings() {
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
         )
     }
-    if (photosOpen) {
-        Dialog(
-            onDismissRequest = { photosOpen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            val photos = remember(photoCount) { MolaIntruderPhoto.photos(context) }
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = 28.dp, vertical = 40.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(AppTheme.card)
-                    .padding(vertical = 10.dp)
-            ) {
-                Text(
-                    text = "Intruder Photos",
-                    color = AppTheme.text,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp)
-                ) {
-                    for (photo in photos) {
-                        val bitmap = remember(photo.absolutePath, photo.lastModified()) {
-                            val options = android.graphics.BitmapFactory.Options().apply {
-                                inSampleSize = 2
-                            }
-                            android.graphics.BitmapFactory.decodeFile(
-                                photo.absolutePath,
-                                options
-                            )
-                        }
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.FillWidth,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                            )
-                        }
-                        Text(
-                            text = java.text.SimpleDateFormat(
-                                "d MMMM yyyy, HH:mm",
-                                java.util.Locale.US
-                            ).format(java.util.Date(photo.lastModified())) +
-                                if (photo.name.contains("_back")) " \u00b7 Back" else " \u00b7 Front",
-                            color = GrayColor,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            MolaIntruderPhoto.deleteAll(context)
-                            photoCount = 0
-                            photosOpen = false
-                        }
-                        .padding(horizontal = 20.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Delete All",
-                        color = Color(0xFFFF453A),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-    }
     if (codePrompt != 0) {
         Dialog(
             onDismissRequest = {
@@ -977,6 +900,215 @@ fun MolaAdvanceSecuritySettings() {
                     codePrompt = 0
                 }
             )
+        }
+    }
+}
+
+@Composable
+fun IntruderPhotosPage(onClose: () -> Unit) {
+    val context = LocalContext.current
+    var photos by remember { mutableStateOf(MolaIntruderPhoto.photos(context)) }
+    var openedPath by remember { mutableStateOf<String?>(null) }
+    val opened = photos.firstOrNull { it.absolutePath == openedPath }
+    val pageBackdrop = rememberGlassBackdrop()
+    BackHandler {
+        if (opened != null) openedPath = null else onClose()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (opened != null) Color.Black else AppTheme.bg)
+    ) {
+        if (opened != null) {
+            val bitmap = remember(opened.absolutePath, opened.lastModified()) {
+                val options = android.graphics.BitmapFactory.Options().apply {
+                    inSampleSize = 2
+                }
+                android.graphics.BitmapFactory.decodeFile(opened.absolutePath, options)
+            }
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = java.text.SimpleDateFormat(
+                        "d MMMM yyyy, HH:mm",
+                        java.util.Locale.US
+                    ).format(java.util.Date(opened.lastModified())) +
+                        if (opened.name.contains("_back")) " \u00b7 Back" else " \u00b7 Front",
+                    color = Color.White,
+                    fontSize = 14.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Delete",
+                    color = Color(0xFFFF453A),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            opened.delete()
+                            photos = MolaIntruderPhoto.photos(context)
+                            openedPath = null
+                        }
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+            CompositionLocalProvider(LocalGlassBackdrop provides pageBackdrop) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(start = 16.dp, top = 10.dp)
+                        .size(44.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { openedPath = null },
+                    contentAlignment = Alignment.Center
+                ) { BackIcon(Color.White, Modifier.size(21.dp)) }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .glassSource(pageBackdrop)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 74.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Intruder Photos",
+                            color = AppTheme.text,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (photos.isEmpty()) {
+                                "No Items"
+                            } else {
+                                "${photos.size} Item${if (photos.size == 1) "" else "s"}"
+                            },
+                            color = GrayColor,
+                            fontSize = 15.sp
+                        )
+                    }
+                    if (photos.isNotEmpty()) {
+                        Text(
+                            text = "Delete All",
+                            color = Color(0xFFFF453A),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    MolaIntruderPhoto.deleteAll(context)
+                                    photos = emptyList()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+                if (photos.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(34.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = "No Items",
+                            color = AppTheme.text,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Photos taken after wrong Mola Code attempts will appear here.",
+                            color = GrayColor,
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(1.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        items(photos, key = { it.absolutePath }) { photo ->
+                            val bitmap = remember(photo.absolutePath, photo.lastModified()) {
+                                val options = android.graphics.BitmapFactory.Options().apply {
+                                    inSampleSize = 4
+                                }
+                                android.graphics.BitmapFactory.decodeFile(
+                                    photo.absolutePath,
+                                    options
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .background(AppTheme.card)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { openedPath = photo.absolutePath }
+                            ) {
+                                if (bitmap != null) {
+                                    Image(
+                                        bitmap = bitmap.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalGlassBackdrop provides pageBackdrop) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(start = 16.dp, top = 10.dp)
+                        .size(44.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onClose() },
+                    contentAlignment = Alignment.Center
+                ) { BackIcon(AppTheme.text, Modifier.size(21.dp)) }
+            }
         }
     }
 }

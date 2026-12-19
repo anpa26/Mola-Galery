@@ -4277,6 +4277,8 @@ fun AppearancePicker() {
 fun HiddenSettingsPage(onClose: () -> Unit) {
     val context = LocalContext.current
     var resetConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
+    var intruderPhotosOpen by remember { mutableStateOf(false) }
+    var intruderPhotosRefresh by remember { mutableStateOf(0) }
     var customOptions by remember { mutableStateOf(customFontOptions(context)) }
     val settingsScope = rememberCoroutineScope()
     var importError by remember { mutableStateOf<String?>(null) }
@@ -4454,7 +4456,10 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                 Spacer(modifier = Modifier.height(14.dp))
                 MolaCodeSettings()
                 Spacer(modifier = Modifier.height(14.dp))
-                MolaAdvanceSecuritySettings()
+                MolaAdvanceSecuritySettings(
+                    intruderPhotosRefresh = intruderPhotosRefresh,
+                    onIntruderPhotosOpen = { intruderPhotosOpen = true }
+                )
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(text = "Optional Model", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
                 Column(
@@ -4520,6 +4525,12 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                 contentAlignment = Alignment.Center
             ) {
                 Text(text = "+", color = AppTheme.text, fontSize = 30.sp, fontWeight = FontWeight.Light)
+            }
+        }
+        if (intruderPhotosOpen) {
+            IntruderPhotosPage {
+                intruderPhotosOpen = false
+                intruderPhotosRefresh++
             }
         }
     }
