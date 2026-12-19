@@ -1452,8 +1452,12 @@ fun MolaScreen() {
                                                     val change = pressed.single()
                                                     dragPosition = change.position
                                                     if (!dragging) {
-                                                        if ((dragPosition - startPosition).getDistance() <= viewConfiguration.touchSlop) {
+                                                        val dragDelta = dragPosition - startPosition
+                                                        if (dragDelta.getDistance() <= viewConfiguration.touchSlop) {
                                                             continue
+                                                        }
+                                                        if (kotlin.math.abs(dragDelta.y) > kotlin.math.abs(dragDelta.x) * 1.2f) {
+                                                            break
                                                         }
                                                         if (itemIndexAt(startPosition) == null) { waitRelease = true; break }
                                                         dragging = true
