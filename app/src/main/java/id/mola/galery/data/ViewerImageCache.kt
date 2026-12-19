@@ -46,11 +46,13 @@ object ViewerImageCache {
                     val source = ImageDecoder.createSource(context.applicationContext.contentResolver, item.uri)
                     ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                         val longSide = maxOf(info.size.width, info.size.height)
-                        var sample = 1
-                        while (sample < 64 && longSide / (sample * 2) >= targetLongPx) {
-                            sample *= 2
+                        if (longSide > targetLongPx) {
+                            val ratio = targetLongPx.toFloat() / longSide
+                            decoder.setTargetSize(
+                                (info.size.width * ratio).toInt().coerceAtLeast(1),
+                                (info.size.height * ratio).toInt().coerceAtLeast(1)
+                            )
                         }
-                        if (sample > 1) decoder.setTargetSampleSize(sample)
                         decoder.allocator = ImageDecoder.ALLOCATOR_DEFAULT
                         decoder.isMutableRequired = false
                     }

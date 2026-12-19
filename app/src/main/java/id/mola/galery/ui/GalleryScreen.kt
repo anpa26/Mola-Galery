@@ -302,6 +302,12 @@ fun MolaScreen() {
     LaunchedEffect(hasPermission) {
         if (hasPermission) AppUpdateChecker.check(context)
     }
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) {
+            delay(2000)
+            warmVideoPlayer(context)
+        }
+    }
     DisposableEffect(updateLifecycleOwner, hasPermission) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
