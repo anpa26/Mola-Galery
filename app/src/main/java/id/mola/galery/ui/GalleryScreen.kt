@@ -176,6 +176,9 @@ import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedInsights
 import id.mola.galery.data.loadSearchIndex
 import id.mola.galery.data.loadDamagedUris
+import id.mola.galery.data.loadPhotoAnalysis
+import id.mola.galery.data.isLowQualityMedia
+import id.mola.galery.data.PhotoAnalysis
 import id.mola.galery.data.loadDuplicateGroups
 import id.mola.galery.data.SearchIndexEntry
 import id.mola.galery.data.buildSearchIndexEntry
@@ -375,12 +378,17 @@ fun MolaScreen() {
     var hideDuplicateFiles by remember {
         mutableStateOf(preferences.getBoolean("hide_duplicate_files", false))
     }
+    var hideLowQualityMedia by remember {
+        mutableStateOf(preferences.getBoolean("hide_low_quality_media", false))
+    }
     var cachedDamagedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var cachedDuplicateExtras by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var cachedAnalysis by remember { mutableStateOf<Map<String, PhotoAnalysis>>(emptyMap()) }
     var insightsFromScan by remember { mutableStateOf(false) }
     LaunchedEffect(fullMediaLoaded) {
         if (fullMediaLoaded) {
             cachedDamagedUris = withContext(Dispatchers.IO) { loadDamagedUris(context) }
+            cachedAnalysis = withContext(Dispatchers.IO) { loadPhotoAnalysis(context) }
             cachedDuplicateExtras = withContext(Dispatchers.IO) {
                 loadDuplicateGroups(context).flatMap { group ->
                     group.uris.filter { it != group.keepUri }
@@ -815,6 +823,9 @@ fun MolaScreen() {
     LaunchedEffect(hideDuplicateFiles) {
         preferences.edit().putBoolean("hide_duplicate_files", hideDuplicateFiles).apply()
     }
+    LaunchedEffect(hideLowQualityMedia) {
+        preferences.edit().putBoolean("hide_low_quality_media", hideLowQualityMedia).apply()
+    }
     LaunchedEffect(favorites) {
         preferences.edit().putStringSet("favorites", favorites.map { it.toString() }.toSet()).apply()
     }
@@ -936,10 +947,19 @@ fun MolaScreen() {
             cachedDuplicateExtras
         }
     }
-    val baseItems = remember(nonHiddenItems, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras) {
+    val effectiveAnalysis = if (insights.analysis.isNotEmpty()) insights.analysis else cachedAnalysis
+    val lowQualityUris = remember(nonHiddenItems, effectiveAnalysis) {
+        nonHiddenItems.filter { isLowQualityMedia(it, effectiveAnalysis[it.uriString]) }
+            .map { it.uriString }.toSet()
+    }
+    val baseItems = remember(
+        nonHiddenItems, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras,
+        hideLowQualityMedia, lowQualityUris
+    ) {
         nonHiddenItems.filter { item ->
             (!hideDamagedFiles || item.uriString !in damagedUris) &&
-                (!hideDuplicateFiles || item.uriString !in duplicateExtras)
+                (!hideDuplicateFiles || item.uriString !in duplicateExtras) &&
+                (!hideLowQualityMedia || item.uriString !in lowQualityUris)
         }
     }
     val visiblePersonGroups = remember(baseItems, insights.personGroups) {
@@ -1071,7 +1091,7 @@ fun MolaScreen() {
         if (specialFilter == "map") insights.locations else null,
         if (specialFilter?.startsWith("person:") == true) insights.personGroups else null,
         memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems,
-        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras, searchIndex, vaultHiddenItems
+        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras, hideLowQualityMedia, lowQualityUris, searchIndex, vaultHiddenItems
     ) {
         if (insights.scanning && specialFilter != null) delay(600)
         visibleItems = withContext(Dispatchers.Default) {
@@ -1113,12 +1133,15 @@ fun MolaScreen() {
                     "map" -> item.uriString in insights.locations ||
                         (item.lat != 0.0 || item.lng != 0.0)
                     "damaged" -> item.uriString in damagedUris
+                    "low_quality" -> item.uriString in lowQualityUris
                     else -> true
                 } &&
                 (specialFilter == "damaged" || showTrash || showHidden ||
                     !hideDamagedFiles || item.uriString !in damagedUris) &&
                 (showDuplicates || specialFilter == "damaged" || showTrash || showHidden ||
                     !hideDuplicateFiles || item.uriString !in duplicateExtras) &&
+                (specialFilter == "low_quality" || showTrash || showHidden ||
+                    !hideLowQualityMedia || item.uriString !in lowQualityUris) &&
                 (!showDuplicates || item.uriString in duplicateUris) &&
                 (dateFilter == 0 || run {
                     val days = when (dateFilter) { 1 -> 7L; 2 -> 30L; else -> 365L }
@@ -1615,6 +1638,7 @@ fun MolaScreen() {
                                                 "Duplicates" -> { showDuplicates = true; showHidden = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                                 "Recently Deleted" -> { showTrash = true; showHidden = false; showDuplicates = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                                 "Map" -> { specialFilter = "map"; showHidden = false; showDuplicates = false; showTrash = false; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
+                                                "Low Quality Media" -> { specialFilter = "low_quality"; showHidden = false; showDuplicates = false; showTrash = false; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                                 "Damaged Files" -> { specialFilter = "damaged"; showHidden = false; showDuplicates = false; showTrash = false; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; dateFilter = 0; dateCardOpen = false; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                             }
                                         },
@@ -1668,6 +1692,8 @@ fun MolaScreen() {
                     onHideDamagedFilesChange = { hideDamagedFiles = it },
                     hideDuplicateFiles = hideDuplicateFiles,
                     onHideDuplicateFilesChange = { hideDuplicateFiles = it },
+                    hideLowQualityMedia = hideLowQualityMedia,
+                    onHideLowQualityMediaChange = { hideLowQualityMedia = it },
                     onOpenSectionsChange = { openSections = it },
                     collectionsMenuOpen = collectionsMenuOpen,
                     onCollectionsMenuChange = { collectionsMenuOpen = it },
@@ -1699,6 +1725,7 @@ fun MolaScreen() {
                         specialFilter == "trips" -> "Trips"
                         specialFilter == "map" -> "Map"
                         specialFilter == "damaged" -> "Damaged Files"
+                        specialFilter == "low_quality" -> "Low Quality Media"
                         specialFilter == "recent_saved" -> "Recently Saved"
                         selectedAlbum != null -> selectedAlbum.orEmpty()
                         collectionsDetail && filter == 1 -> "Favorites"
@@ -3609,7 +3636,9 @@ fun CollectionsScreen(
                                     UtilityCard("Damaged Files", onClick = { onUtilityClick("Damaged Files") }, locked = false, modifier = Modifier.weight(1f)) {
                                         WarningIcon(AppTheme.text, Modifier.size(20.dp))
                                     }
-                                    Spacer(modifier = Modifier.weight(1f))
+                                    UtilityCard("Low Quality Media", onClick = { onUtilityClick("Low Quality Media") }, locked = false, modifier = Modifier.weight(1f)) {
+                                        EyeOffIcon(AppTheme.text, Modifier.size(20.dp))
+                                    }
                                 }
                             }
                         }
@@ -3666,6 +3695,8 @@ fun CollectionsOverlay(
     onHideDamagedFilesChange: (Boolean) -> Unit,
     hideDuplicateFiles: Boolean,
     onHideDuplicateFilesChange: (Boolean) -> Unit,
+    hideLowQualityMedia: Boolean,
+    onHideLowQualityMediaChange: (Boolean) -> Unit,
     onOpenSectionsChange: (Map<String, Boolean>) -> Unit,
     collectionsMenuOpen: Boolean,
     onCollectionsMenuChange: (Boolean) -> Unit,
@@ -4015,6 +4046,13 @@ fun CollectionsOverlay(
             SettingsRow("Hide Duplicate Files", hideDuplicateFiles, onHideDuplicateFilesChange, profileSheetBackdrop)
             Text(
                 text = "Keep only the best copy of each duplicate group in Library, Search, and Collections. All copies stay listed under Utilities, Duplicates.",
+                color = GrayColor,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+            )
+            SettingsRow("Hide Low Quality Media", hideLowQualityMedia, onHideLowQualityMediaChange, profileSheetBackdrop)
+            Text(
+                text = "Hide blurry, poorly exposed, or very small photos and low-resolution videos from Library, Search, and Collections. They stay listed under Utilities, Low Quality Media.",
                 color = GrayColor,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)

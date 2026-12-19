@@ -618,3 +618,25 @@ fun groupTrips(items: List<MediaItem>, insights: MediaInsights): List<TripGroup>
         )
     }.sortedByDescending { it.endSeconds }
 }
+
+fun isLowQualityMedia(item: MediaItem, analysis: PhotoAnalysis?): Boolean {
+    val shortSide = min(item.widthPx, item.heightPx)
+    val longSide = max(item.widthPx, item.heightPx)
+    if (item.video) {
+        if (shortSide in 1..360) return true
+        if (item.durationMs > 0 && item.sizeBytes > 0) {
+            val bitrateKbps = item.sizeBytes * 8 / item.durationMs
+            if (shortSide in 1..480 && bitrateKbps < 600) return true
+            if (shortSide in 1..720 && bitrateKbps < 250) return true
+        }
+        return false
+    }
+    if (longSide in 1..640 && shortSide in 1..480) return true
+    if (analysis == null || analysis.screenScore >= 0.6f) return false
+    if (analysis.aesthetic in 0.1f..3.6f) return true
+    if (analysis.sharpness < 0.05f && analysis.aesthetic in 0.1f..4.4f &&
+        analysis.exposure < 0.55f
+    ) return true
+    if (analysis.exposure < 0.12f && analysis.aesthetic in 0.1f..4.2f) return true
+    return false
+}
