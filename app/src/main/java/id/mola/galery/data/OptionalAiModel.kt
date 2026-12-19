@@ -158,7 +158,7 @@ abstract class OptionalModelPack(
         context.getSharedPreferences("mola", Context.MODE_PRIVATE)
             .edit().putString("model_tier_$packKey", tier.key).apply()
         refresh(context, tier)
-        if (packKey == IndexingModel.packKey && isTierDownloaded(context, tier)) {
+        if (packKey == IndexingModel.packKey && isDownloaded(context)) {
             IndexingWorker.schedule(context.applicationContext, replace = false)
         }
     }
@@ -495,6 +495,12 @@ abstract class OptionalModelPack(
     }
 }
 
+private val spanFile = ModelFile(
+    "span.onnx", 1725161L,
+    "https://huggingface.co/Tomoali/4xNomosUni_span_multijpg-onnx/resolve/main/" +
+        "purephoto_nchw_256x256_fp32.onnx"
+)
+
 private val indexingSpecialistFiles = listOf(
     ModelFile(
         "people_animal.onnx", 10699288L,
@@ -531,19 +537,15 @@ object IndexingModel : OptionalModelPack(
     showCompute = false,
     gateFilePaths = indexingSpecialistFiles.map { it.path }.toSet(),
     tiers = mapOf(
-        ModelTier.LIGHT to indexingSpecialistFiles
+        ModelTier.LIGHT to indexingSpecialistFiles + spanFile
     )
-)
+) {
+    fun hasSpan(context: Context): Boolean = hasFile(context, spanFile.path)
+}
 
 private const val FLOW_FASTFLOWNET_SIZE = 5700949L
 private const val FLOW_NEUFLOW_SIZE = 15534964L
 private const val FLOW_GMFLOW_SIZE = 30137908L
-
-private val spanFile = ModelFile(
-    "span.onnx", 1725161L,
-    "https://huggingface.co/Tomoali/4xNomosUni_span_multijpg-onnx/resolve/main/" +
-        "purephoto_nchw_256x256_fp32.onnx"
-)
 
 private val compactFile = ModelFile(
     "compact.onnx", 4866428L,
@@ -682,6 +684,20 @@ fun ensureIndexingSplitMigration(context: Context) {
                 }
             }
             editor.putBoolean("indexing_v13_cleaned", true)
+        }
+        if (!prefs.getBoolean("span_copied_to_indexing", false)) {
+            val featureSpan = File(appContext.filesDir, "models/feature/" + spanFile.path)
+            val indexingSpan = File(appContext.filesDir, "models/indexing/" + spanFile.path)
+            val featureOk = featureSpan.isFile && featureSpan.length() == spanFile.size
+            val indexingOk = indexingSpan.isFile && indexingSpan.length() == spanFile.size
+            if (featureOk && !indexingOk) {
+                indexingSpan.parentFile?.mkdirs()
+                runCatching { featureSpan.copyTo(indexingSpan, overwrite = true) }
+            } else if (indexingOk && !featureOk) {
+                featureSpan.parentFile?.mkdirs()
+                runCatching { indexingSpan.copyTo(featureSpan, overwrite = true) }
+            }
+            editor.putBoolean("span_copied_to_indexing", true)
         }
         if (prefs.getBoolean("indexing_split_migrated", false)) {
             editor.apply()

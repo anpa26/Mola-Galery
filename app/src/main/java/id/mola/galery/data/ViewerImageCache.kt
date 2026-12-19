@@ -4,6 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.ImageDecoder
 import android.graphics.ColorSpace
 import android.graphics.Matrix
@@ -36,7 +39,8 @@ class ViewerTile(
     val top: Int,
     val right: Int,
     val bottom: Int,
-    val bitmap: Bitmap
+    val bitmap: Bitmap,
+    val enhanced: Boolean = false
 )
 
 class ViewerTiles(
@@ -330,19 +334,20 @@ object ViewerImageCache {
         item: MediaItem,
         visibleRect: Rect,
         sampleSize: Int,
-        colorSpace: ColorSpace? = null
+        colorSpace: ColorSpace? = null,
+        enhanceMaxZoom: Boolean = false
     ): ViewerTiles? {
         val sample = sampleSize.coerceIn(1, 8)
         val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
             "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample|" +
-            (colorSpace?.name ?: "")
+            (colorSpace?.name ?: "") + if (enhanceMaxZoom) "|span" else ""
         val deferred = CompletableDeferred<ViewerTiles?>()
         val existing = tileInFlight.putIfAbsent(key, deferred)
         if (existing != null) return existing.await()
         try {
             val result = withContext(NonCancellable + decodeDispatcher + LoadPriority(PRIORITY_CURRENT)) {
                 runCatching {
-                    decodeTiles(context.applicationContext, item, visibleRect, sample, colorSpace)
+                    decodeTiles(context.applicationContext, item, visibleRect, sample, colorSpace, enhanceMaxZoom)
                 }.getOrNull()
             }
             deferred.complete(result)
@@ -371,12 +376,13 @@ object ViewerImageCache {
         return orientation
     }
 
-    private fun decodeTiles(
+    private suspend fun decodeTiles(
         context: Context,
         item: MediaItem,
         visibleRect: Rect,
         sample: Int,
-        colorSpace: ColorSpace?
+        colorSpace: ColorSpace?,
+        enhanceMaxZoom: Boolean = false
     ): ViewerTiles? {
         val orientation = orientation(context, item)
         if (orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
@@ -431,6 +437,46 @@ object ViewerImageCache {
                 top = bottom
             }
             if (tiles.isEmpty()) return null
+            if (enhanceMaxZoom) {
+                val spanKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+                    "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|span"
+                val enhanced = tileCache.get(spanKey)?.takeIf { !it.isRecycled }
+                    ?: runCatching {
+                        val compositeWidth = maxOf(1, (visible.width() + sample - 1) / sample)
+                        val compositeHeight = maxOf(1, (visible.height() + sample - 1) / sample)
+                        val composite = Bitmap.createBitmap(
+                            compositeWidth, compositeHeight, Bitmap.Config.ARGB_8888
+                        )
+                        try {
+                            val canvas = Canvas(composite)
+                            val paint = Paint().apply { isFilterBitmap = true }
+                            for (tile in tiles) {
+                                if (tile.bitmap.isRecycled) continue
+                                canvas.drawBitmap(
+                                    tile.bitmap,
+                                    null,
+                                    RectF(
+                                        (tile.left - visible.left).toFloat() / sample,
+                                        (tile.top - visible.top).toFloat() / sample,
+                                        (tile.right - visible.left).toFloat() / sample,
+                                        (tile.bottom - visible.top).toFloat() / sample
+                                    ),
+                                    paint
+                                )
+                            }
+                            composite.setHasAlpha(false)
+                            AiEnhance.improveMaxZoom(context, composite)
+                        } finally {
+                            if (!composite.isRecycled) composite.recycle()
+                        }
+                    }.getOrNull()?.also { tileCache.put(spanKey, it) }
+                if (enhanced != null && !enhanced.isRecycled) {
+                    tiles += ViewerTile(
+                        visible.left, visible.top, visible.right, visible.bottom,
+                        enhanced, enhanced = true
+                    )
+                }
+            }
             return ViewerTiles(tiles, orientedWidth, orientedHeight)
         } finally {
             runCatching { decoder.recycle() }

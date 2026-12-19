@@ -1708,8 +1708,10 @@ fun ZoomableImage(
     LaunchedEffect(item.uri, scaleBucket, offsetBucketX, offsetBucketY, boxSize, decodedReady) {
         val bitmap = decoded ?: return@LaunchedEffect
         if (scale < 1.05f || boxSize.width <= 0 || boxSize.height <= 0) return@LaunchedEffect
+        val maxZoom = scale >= 4.95f
         val originalLong = maxOf(item.widthPx, item.heightPx)
-        if (originalLong <= targetLongPx) return@LaunchedEffect
+        if (originalLong <= 0) return@LaunchedEffect
+        if (originalLong <= targetLongPx && !maxZoom) return@LaunchedEffect
         val orientedWidth: Int
         val orientedHeight: Int
         if (bitmap.width >= bitmap.height) {
@@ -1749,9 +1751,12 @@ fun ZoomableImage(
         while (sample < 8 && sample * 2 <= 1f / (effectivePxPerOriginal * 1.6f)) {
             sample *= 2
         }
-        delay(80)
+        delay(if (maxZoom) 350 else 80)
+        val enhanceMaxZoom = maxZoom && !bitmap.hasAlpha() &&
+            bitmap.colorSpace?.isWideGamut != true &&
+            !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
         val result = ViewerImageCache.loadTiles(
-            context, item, rect, sample, bitmap.colorSpace
+            context, item, rect, sample, bitmap.colorSpace, enhanceMaxZoom
         ) ?: return@LaunchedEffect
         tiles = result.tiles
         tileOrientedWidth = result.orientedWidth
@@ -1828,23 +1833,35 @@ fun ZoomableImage(
                 val imageTop = (boxSize.height - tileOrientedHeight * fitScale) / 2f
                 for (tile in tiles) {
                     if (tile.bitmap.isRecycled) continue
+                    if (tile.enhanced && scale < 4.95f) continue
                     val tileLeftPx = (imageLeft + tile.left * fitScale).toInt()
                     val tileTopPx = (imageTop + tile.top * fitScale).toInt()
                     val tileWidthPx = ((tile.right - tile.left) * fitScale).toInt().coerceAtLeast(1)
                     val tileHeightPx = ((tile.bottom - tile.top) * fitScale).toInt().coerceAtLeast(1)
-                    Image(
-                        bitmap = tile.bitmap.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        filterQuality = FilterQuality.High,
-                        colorFilter = colorFilter,
-                        modifier = Modifier
-                            .offset { IntOffset(tileLeftPx, tileTopPx) }
-                            .size(
-                                with(density) { tileWidthPx.toDp() },
-                                with(density) { tileHeightPx.toDp() }
-                            )
-                    )
+                    key(tile.left, tile.top, tile.right, tile.bottom, tile.enhanced) {
+                        val tileAlpha = remember {
+                            Animatable(if (tile.enhanced) 0f else 1f)
+                        }
+                        LaunchedEffect(tile.enhanced) {
+                            if (tile.enhanced) {
+                                tileAlpha.animateTo(1f, tween(250))
+                            }
+                        }
+                        Image(
+                            bitmap = tile.bitmap.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            filterQuality = FilterQuality.High,
+                            colorFilter = colorFilter,
+                            modifier = Modifier
+                                .offset { IntOffset(tileLeftPx, tileTopPx) }
+                                .size(
+                                    with(density) { tileWidthPx.toDp() },
+                                    with(density) { tileHeightPx.toDp() }
+                                )
+                                .graphicsLayer { alpha = tileAlpha.value }
+                        )
+                    }
                 }
             }
         }
