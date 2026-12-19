@@ -30,6 +30,7 @@ import coil3.SingletonImageLoader
 import coil3.video.VideoFrameDecoder
 import id.mola.galery.data.MediaThumbnailFetcher
 import id.mola.galery.data.ThumbMemoryCache
+import id.mola.galery.data.ViewerImageCache
 import android.util.Log
 import coil3.memory.MemoryCache
 import coil3.disk.DiskCache
@@ -55,6 +56,7 @@ class MainActivity : ComponentActivity() {
             else -> return
         }
         ThumbMemoryCache.trimToFraction(fraction)
+        ViewerImageCache.trimToFraction(fraction)
         runCatching {
             SingletonImageLoader.get(this).memoryCache?.let { cache ->
                 cache.trimToSize((cache.maxSize * fraction).toLong())

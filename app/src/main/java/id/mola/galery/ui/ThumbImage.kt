@@ -27,7 +27,8 @@ fun ThumbImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
-    colorFilter: ColorFilter? = null
+    colorFilter: ColorFilter? = null,
+    synchronousOnly: Boolean = false
 ) {
     val context = LocalContext.current
     val bucket = ThumbnailDiskCache.bucketSize(sizePx)
@@ -36,6 +37,7 @@ fun ThumbImage(
         mutableStateOf<Bitmap?>(ThumbMemoryCache.getAny(item, bucket))
     }
     LaunchedEffect(key) {
+        if (synchronousOnly) return@LaunchedEffect
         ThumbMemoryCache.get(item, bucket)?.let {
             bitmap = it
             return@LaunchedEffect

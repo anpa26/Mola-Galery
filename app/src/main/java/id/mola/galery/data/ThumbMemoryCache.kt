@@ -25,7 +25,7 @@ object ThumbMemoryCache {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val decodeDispatcher = Dispatchers.IO.limitedParallelism(8)
-    private val fallbackBuckets = listOf(384, 288, 216, 180, 144, 512, 720)
+    private val allBuckets = listOf(720, 512, 384, 288, 216, 180, 144)
 
     fun get(item: MediaItem, sizePx: Int): Bitmap? {
         val bucket = ThumbnailDiskCache.bucketSize(sizePx)
@@ -35,8 +35,8 @@ object ThumbMemoryCache {
     fun getAny(item: MediaItem, sizePx: Int): Bitmap? {
         get(item, sizePx)?.let { return it }
         val bucket = ThumbnailDiskCache.bucketSize(sizePx)
-        for (fallback in fallbackBuckets) {
-            if (fallback == bucket) continue
+        val ordered = allBuckets.filter { it < bucket } + allBuckets.filter { it > bucket }.reversed()
+        for (fallback in ordered) {
             cache.get(thumbMemoryKey(item, fallback))?.takeIf { !it.isRecycled }?.let { return it }
         }
         return null

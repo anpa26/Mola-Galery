@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -148,6 +147,7 @@ import id.mola.galery.data.MediaInsightsState
 import id.mola.galery.data.personNameForUri
 import id.mola.galery.data.readMediaLocation
 import id.mola.galery.data.setPersonName
+import id.mola.galery.data.ViewerImageCache
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
@@ -527,6 +527,7 @@ fun MediaViewer(
                         item, zoomToFill,
                         if (pagerState.currentPage == page) editState else EditState(),
                         isCurrent = pagerState.currentPage == page,
+                        shouldDecode = kotlin.math.abs(pagerState.currentPage - page) <= 1,
                         onHdrState = { gainmap, wideGamut ->
                             if (pagerState.currentPage == page) {
                                 currentHasGainmap = gainmap
@@ -1589,6 +1590,7 @@ fun ZoomableImage(
     zoomToFill: Boolean,
     editState: EditState = EditState(),
     isCurrent: Boolean = false,
+    shouldDecode: Boolean = false,
     onHdrState: (Boolean, Boolean) -> Unit = { _, _ -> }
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
@@ -1598,40 +1600,27 @@ fun ZoomableImage(
         offset = if (scale > 1f) offset + panChange else Offset.Zero
     }
     val context = LocalContext.current
-    var decoded by remember(item.uri) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(item.uri, isCurrent) {
-        if (!isCurrent) return@LaunchedEffect
-        val bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                val source = ImageDecoder.createSource(context.contentResolver, item.uri)
-                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    val maxDimension = 2048
-                    val width = info.size.width
-                    val height = info.size.height
-                    if (maxOf(width, height) > maxDimension) {
-                        val ratio = maxDimension.toFloat() / maxOf(width, height)
-                        decoder.setTargetSize(
-                            (width * ratio).toInt().coerceAtLeast(1),
-                            (height * ratio).toInt().coerceAtLeast(1)
-                        )
-                    }
-                    decoder.allocator = ImageDecoder.ALLOCATOR_DEFAULT
-                    decoder.isMutableRequired = false
-                }
-            }.getOrNull()
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val density = LocalDensity.current
+    var decoded by remember(item.uri) { mutableStateOf<Bitmap?>(ViewerImageCache.get(item)) }
+    LaunchedEffect(item.uri, isCurrent, shouldDecode) {
+        if (!shouldDecode) return@LaunchedEffect
+        ViewerImageCache.get(item)?.let {
+            decoded = it
+            return@LaunchedEffect
         }
+        if (!isCurrent) delay(200)
+        val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
+        val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
+        val displayedLongPx = if (item.widthPx > 0 && item.heightPx > 0) {
+            val fitScale = minOf(screenWidthPx / item.widthPx, screenHeightPx / item.heightPx)
+            maxOf(item.widthPx, item.heightPx) * fitScale
+        } else {
+            maxOf(screenWidthPx, screenHeightPx)
+        }
+        val targetLongPx = (displayedLongPx * 1.5f).toInt().coerceIn(720, 2560)
+        val bitmap = ViewerImageCache.load(context, item, targetLongPx)
         if (bitmap != null) decoded = bitmap
-    }
-    DisposableEffect(item.uri) {
-        onDispose {
-            val bitmap = decoded
-            decoded = null
-            if (bitmap != null) {
-                Handler(Looper.getMainLooper()).postDelayed({
-                    if (!bitmap.isRecycled) bitmap.recycle()
-                }, 150)
-            }
-        }
     }
     LaunchedEffect(decoded, isCurrent) {
         if (isCurrent) {
@@ -1673,9 +1662,10 @@ fun ZoomableImage(
                 sizePx = 720,
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
-                colorFilter = ColorFilter.colorMatrix(
+                colorFilter = if (editState == EditState()) null else ColorFilter.colorMatrix(
                     ColorMatrix(editColorMatrix(editState))
                 ),
+                synchronousOnly = true,
                 modifier = layerModifier
             )
         }
