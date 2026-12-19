@@ -180,6 +180,7 @@ import id.mola.galery.data.loadPhotoAnalysis
 import id.mola.galery.data.isLowQualityMedia
 import id.mola.galery.data.PhotoAnalysis
 import id.mola.galery.data.loadDuplicateGroups
+import id.mola.galery.data.DuplicateGroup
 import id.mola.galery.data.SearchIndexEntry
 import id.mola.galery.data.buildSearchIndexEntry
 import id.mola.galery.data.parseSearchQuery
@@ -382,18 +383,23 @@ fun MolaScreen() {
         mutableStateOf(preferences.getBoolean("hide_low_quality_media", false))
     }
     var cachedDamagedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var cachedDuplicateExtras by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var cachedDuplicateGroups by remember { mutableStateOf<List<DuplicateGroup>>(emptyList()) }
+    var lowQualityExcluded by remember {
+        mutableStateOf(preferences.getStringSet("low_quality_excluded", emptySet())!!.toSet())
+    }
+    var damagedExcluded by remember {
+        mutableStateOf(preferences.getStringSet("damaged_excluded", emptySet())!!.toSet())
+    }
+    var duplicatesExcluded by remember {
+        mutableStateOf(preferences.getStringSet("duplicates_excluded", emptySet())!!.toSet())
+    }
     var cachedAnalysis by remember { mutableStateOf<Map<String, PhotoAnalysis>>(emptyMap()) }
     var insightsFromScan by remember { mutableStateOf(false) }
     LaunchedEffect(fullMediaLoaded) {
         if (fullMediaLoaded) {
             cachedDamagedUris = withContext(Dispatchers.IO) { loadDamagedUris(context) }
             cachedAnalysis = withContext(Dispatchers.IO) { loadPhotoAnalysis(context) }
-            cachedDuplicateExtras = withContext(Dispatchers.IO) {
-                loadDuplicateGroups(context).flatMap { group ->
-                    group.uris.filter { it != group.keepUri }
-                }.toSet()
-            }
+            cachedDuplicateGroups = withContext(Dispatchers.IO) { loadDuplicateGroups(context) }
         }
     }
     remember { AppTheme.mode = preferences.getInt("theme_mode", 0); true }
@@ -504,7 +510,10 @@ fun MolaScreen() {
             reloadToken++
         }
     }
-    fun peoplePetsRemoveLabel(): String? = when {
+    fun collectionRemoveLabel(): String? = when {
+        showDuplicates -> "Remove from Duplicates"
+        specialFilter == "damaged" -> "Remove from Damaged Files"
+        specialFilter == "low_quality" -> "Remove from Low Quality Media"
         specialFilter == "people" -> "Remove from People"
         specialFilter == "pets" -> "Remove from Pets"
         specialFilter?.startsWith("person:") == true -> {
@@ -514,10 +523,11 @@ fun MolaScreen() {
         }
         else -> null
     }
-    fun confirmRemoveFromPeoplePets(uris: Set<Uri>) {
-        val label = peoplePetsRemoveLabel() ?: return
+    fun confirmRemoveFromCollection(uris: Set<Uri>) {
+        val label = collectionRemoveLabel() ?: return
         if (uris.isEmpty()) return
         val filter = specialFilter
+        val duplicates = showDuplicates
         val groupId = filter?.removePrefix("person:")?.toIntOrNull()
         val group = insights.personGroups.firstOrNull { it.id == groupId }
         val uriStrings = uris.map { it.toString() }.toSet()
@@ -533,17 +543,40 @@ fun MolaScreen() {
             confirmLabel = "Remove",
             destructive = false
         ) {
-            refreshScope.launch {
-                withContext(Dispatchers.IO) {
-                    when {
-                        filter == "people" -> excludeFromPeople(context, uriStrings)
-                        filter == "pets" -> excludeFromPets(context, uriStrings)
-                        group != null -> excludeFromPersonGroup(context, group, uriStrings)
-                    }
-                    MediaInsightsState.publish(loadCachedInsights(context))
+            when {
+                duplicates -> {
+                    duplicatesExcluded = duplicatesExcluded + uriStrings
+                    preferences.edit()
+                        .putStringSet("duplicates_excluded", duplicatesExcluded).apply()
+                    selectMode = false
+                    selectedUris = emptySet()
                 }
-                selectMode = false
-                selectedUris = emptySet()
+                filter == "damaged" -> {
+                    damagedExcluded = damagedExcluded + uriStrings
+                    preferences.edit()
+                        .putStringSet("damaged_excluded", damagedExcluded).apply()
+                    selectMode = false
+                    selectedUris = emptySet()
+                }
+                filter == "low_quality" -> {
+                    lowQualityExcluded = lowQualityExcluded + uriStrings
+                    preferences.edit()
+                        .putStringSet("low_quality_excluded", lowQualityExcluded).apply()
+                    selectMode = false
+                    selectedUris = emptySet()
+                }
+                else -> refreshScope.launch {
+                    withContext(Dispatchers.IO) {
+                        when {
+                            filter == "people" -> excludeFromPeople(context, uriStrings)
+                            filter == "pets" -> excludeFromPets(context, uriStrings)
+                            group != null -> excludeFromPersonGroup(context, group, uriStrings)
+                        }
+                        MediaInsightsState.publish(loadCachedInsights(context))
+                    }
+                    selectMode = false
+                    selectedUris = emptySet()
+                }
             }
         }
     }
@@ -937,20 +970,34 @@ fun MolaScreen() {
             }
         }
     }
-    val damagedUris = if (insightsFromScan) insights.damagedUris else cachedDamagedUris
-    val duplicateExtras = remember(insights.duplicateGroups, insightsFromScan, cachedDuplicateExtras) {
-        if (insightsFromScan || insights.duplicateGroups.isNotEmpty()) {
-            insights.duplicateGroups.flatMap { group ->
-                group.uris.filter { it != group.keepUri }
-            }.toSet()
-        } else {
-            cachedDuplicateExtras
+    val rawDamagedUris = if (insightsFromScan) insights.damagedUris else cachedDamagedUris
+    val damagedUris = remember(rawDamagedUris, damagedExcluded) {
+        rawDamagedUris - damagedExcluded
+    }
+    val rawDuplicateGroups = if (insightsFromScan || insights.duplicateGroups.isNotEmpty()) {
+        insights.duplicateGroups
+    } else {
+        cachedDuplicateGroups
+    }
+    val duplicateGroups = remember(rawDuplicateGroups, duplicatesExcluded) {
+        rawDuplicateGroups.mapNotNull { group ->
+            val kept = group.uris.filter { it !in duplicatesExcluded }
+            if (kept.size < 2) null
+            else group.copy(
+                uris = kept,
+                keepUri = if (group.keepUri in kept) group.keepUri else kept.first()
+            )
         }
     }
+    val duplicateExtras = remember(duplicateGroups) {
+        duplicateGroups.flatMap { group ->
+            group.uris.filter { it != group.keepUri }
+        }.toSet()
+    }
     val effectiveAnalysis = if (insights.analysis.isNotEmpty()) insights.analysis else cachedAnalysis
-    val lowQualityUris = remember(nonHiddenItems, effectiveAnalysis) {
+    val lowQualityUris = remember(nonHiddenItems, effectiveAnalysis, lowQualityExcluded) {
         nonHiddenItems.filter { isLowQualityMedia(it, effectiveAnalysis[it.uriString]) }
-            .map { it.uriString }.toSet()
+            .map { it.uriString }.toSet() - lowQualityExcluded
     }
     val baseItems = remember(
         nonHiddenItems, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras,
@@ -1035,7 +1082,7 @@ fun MolaScreen() {
     val memorySelection = collectionsData.memorySelection
     val memoryItems = memorySelection.second
     val memoryUris = remember(memoryItems) { memoryItems.map { it.uri }.toSet() }
-    val duplicateRanked = remember(nonHiddenItems, hideDamagedFiles, damagedUris, insights, showDuplicates) {
+    val duplicateRanked = remember(nonHiddenItems, hideDamagedFiles, damagedUris, duplicateGroups, showDuplicates) {
         if (!showDuplicates) emptyList()
         else {
             val source = if (hideDamagedFiles) {
@@ -1044,7 +1091,7 @@ fun MolaScreen() {
                 nonHiddenItems
             }
             val byUri = source.associateBy { it.uriString }
-            insights.duplicateGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
+            duplicateGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
         }
     }
     val albumsByName = remember(baseItems) { baseItems.groupBy { it.album } }
@@ -1897,13 +1944,13 @@ fun MolaScreen() {
                             }
                         }
                     }
-                    val removeLabel = peoplePetsRemoveLabel()
+                    val removeLabel = collectionRemoveLabel()
                     if (removeLabel != null && selectedUris.isNotEmpty()) {
                         MenuRow(removeLabel, false, icon = {
                             EyeOffIcon(AppTheme.text, Modifier.size(17.dp))
                         }) {
                             selectMenuOpen = false
-                            confirmRemoveFromPeoplePets(selectedUris)
+                            confirmRemoveFromCollection(selectedUris)
                         }
                     }
                     MenuRow("Deselect All", false, icon = {
@@ -2529,7 +2576,7 @@ fun MolaScreen() {
                                     }
                                 }
                             }
-                            val contextRemoveLabel = peoplePetsRemoveLabel()
+                            val contextRemoveLabel = collectionRemoveLabel()
                             if (contextRemoveLabel != null) {
                                 ContextMenuDivider()
                                 ContextMenuRow(
@@ -2538,7 +2585,7 @@ fun MolaScreen() {
                                     { EyeOffIcon(AppTheme.text, Modifier.size(20.dp)) }
                                 ) {
                                     contextItem = null
-                                    confirmRemoveFromPeoplePets(setOf(menuItem.uri))
+                                    confirmRemoveFromCollection(setOf(menuItem.uri))
                                 }
                             }
                             ContextMenuDivider()
