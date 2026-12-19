@@ -999,19 +999,14 @@ fun IntruderPhotosPage(onClose: () -> Unit) {
                     .navigationBarsPadding()
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 74.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Intruder Photos",
-                        color = AppTheme.text,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Spacer(modifier = Modifier.size(44.dp))
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(text = "Intruder Photos", color = AppTheme.text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 }
+                Spacer(modifier = Modifier.height(8.dp))
                 if (photos.isEmpty()) {
                     Column(
                         modifier = Modifier

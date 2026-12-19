@@ -106,9 +106,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -190,6 +192,7 @@ fun MediaViewer(
     ) { viewerItems.size }
     val currentPage = pagerState.currentPage.coerceIn(0, viewerItems.lastIndex)
     val currentItem = viewerItems[currentPage]
+    var pagerLocked by remember(currentItem.uri) { mutableStateOf(false) }
     var currentHasGainmap by remember(currentItem.uri) { mutableStateOf(false) }
     var currentWideGamut by remember(currentItem.uri) { mutableStateOf(false) }
     var currentVideoHdr by remember(currentItem.uri) { mutableStateOf(false) }
@@ -504,6 +507,7 @@ fun MediaViewer(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
+            userScrollEnabled = !pagerLocked,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = if (zoomToFill && !infoOpen) 0.dp else 86.dp, bottom = if (zoomToFill && !infoOpen) 0.dp else 110.dp)
@@ -538,6 +542,9 @@ fun MediaViewer(
                                 currentHasGainmap = gainmap
                                 currentWideGamut = wideGamut
                             }
+                        },
+                        onPagerLockChange = { locked ->
+                            if (pagerState.currentPage == page) pagerLocked = locked
                         }
                     )
                 }
@@ -1596,10 +1603,21 @@ fun ZoomableImage(
     editState: EditState = EditState(),
     isCurrent: Boolean = false,
     shouldDecode: Boolean = false,
-    onHdrState: (Boolean, Boolean) -> Unit = { _, _ -> }
+    onHdrState: (Boolean, Boolean) -> Unit = { _, _ -> },
+    onPagerLockChange: (Boolean) -> Unit = {}
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var multiTouch by remember { mutableStateOf(false) }
+    val zoomed = scale > 1.01f
+    LaunchedEffect(zoomed, multiTouch, isCurrent) {
+        if (isCurrent) onPagerLockChange(zoomed || multiTouch)
+    }
+    DisposableEffect(isCurrent) {
+        onDispose {
+            if (isCurrent) onPagerLockChange(false)
+        }
+    }
     val context = LocalContext.current
     val density = LocalDensity.current
     val targetLongPx = remember(item.uri, item.widthPx, item.heightPx) {
@@ -1747,7 +1765,16 @@ fun ZoomableImage(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .onSizeChanged { boxSize = it }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        multiTouch = event.changes.count { it.pressed } >= 2
+                    }
+                }
+            }
             .transformable(transformState, canPan = { scale > 1f }),
         contentAlignment = Alignment.Center
     ) {
@@ -1759,6 +1786,7 @@ fun ZoomableImage(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
+                    clip = true
                     scaleX = scale * if (editState.flip) -1f else 1f
                     scaleY = scale
                     rotationZ = editState.rotation + editState.straighten
