@@ -4815,7 +4815,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                                     destructive = true
                                 ) {
                                     rowScope.launch {
-                                        withContext(Dispatchers.IO) { pack.deleteDownload(context) }
+                                        withContext(Dispatchers.IO) { pack.deleteDownload(context, tier) }
                                         pack.refresh(context, tier)
                                     }
                                 }
@@ -4842,12 +4842,12 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                             modelState.downloaded -> onConfirm(
                                 GlassConfirm(
                                     title = "Delete Model?",
-                                    message = "Deletes the $name model from this device and frees $sizeLabel. You can download it again later.",
+                                    message = if (pack.tiers.size > 1) "Deletes the $name ${tier.label} model from this device and frees $sizeLabel. Other downloaded tiers stay. You can download it again later." else "Deletes the $name model from this device and frees $sizeLabel. You can download it again later.",
                                     confirmLabel = "Delete",
                                     destructive = true
                                 ) {
                                     rowScope.launch {
-                                        withContext(Dispatchers.IO) { pack.deleteDownload(context) }
+                                        withContext(Dispatchers.IO) { pack.deleteDownload(context, tier) }
                                         pack.refresh(context, tier)
                                     }
                                 }

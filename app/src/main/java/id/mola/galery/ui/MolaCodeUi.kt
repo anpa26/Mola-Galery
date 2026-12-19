@@ -565,21 +565,23 @@ fun MolaCodeSettings() {
             }
             Text(text = "›", color = GrayColor, fontSize = 24.sp)
         }
-        WallpaperDivider()
-        MolaCodeSwitchRow("Require Code at App Start", appLock, hasCode) {
-            toggle("mola_code_app", it)
-        }
-        WallpaperDivider()
-        MolaCodeSwitchRow("Require Code for Hidden", hiddenLock, hasCode) {
-            toggle("mola_code_hidden", it)
-        }
-        WallpaperDivider()
-        MolaCodeSwitchRow("Require Code for Recently Deleted", trashLock, hasCode) {
-            toggle("mola_code_trash", it)
-        }
-        WallpaperDivider()
-        MolaCodeSwitchRow("Encrypt Hidden & Deleted", encrypt, hasCode) {
-            toggle("mola_code_encrypt", it)
+        if (hasCode) {
+            WallpaperDivider()
+            MolaCodeSwitchRow("Require Code at App Start", appLock, hasCode) {
+                toggle("mola_code_app", it)
+            }
+            WallpaperDivider()
+            MolaCodeSwitchRow("Require Code for Hidden", hiddenLock, hasCode) {
+                toggle("mola_code_hidden", it)
+            }
+            WallpaperDivider()
+            MolaCodeSwitchRow("Require Code for Recently Deleted", trashLock, hasCode) {
+                toggle("mola_code_trash", it)
+            }
+            WallpaperDivider()
+            MolaCodeSwitchRow("Encrypt Hidden & Deleted", encrypt, hasCode) {
+                toggle("mola_code_encrypt", it)
+            }
         }
         if (hasCode) {
             WallpaperDivider()
@@ -770,17 +772,19 @@ fun MolaAdvanceSecuritySettings(
                 }
             }
         }
-        WallpaperDivider()
-        AdvanceChoiceRow(
-            title = "Lock After",
-            value = autoLockLabel(autoLockSeconds),
-            enabled = autoLock,
-            options = listOf(0, 5, 15, 30, 60, 300, 900).map { autoLockLabel(it) },
-            selected = listOf(0, 5, 15, 30, 60, 300, 900).indexOf(autoLockSeconds).coerceAtLeast(0)
-        ) { index ->
-            val seconds = listOf(0, 5, 15, 30, 60, 300, 900)[index]
-            autoLockSeconds = seconds
-            MolaCode.setAutoLockSeconds(context, seconds)
+        if (autoLock) {
+            WallpaperDivider()
+            AdvanceChoiceRow(
+                title = "Lock After",
+                value = autoLockLabel(autoLockSeconds),
+                enabled = true,
+                options = listOf(0, 5, 15, 30, 60, 300, 900).map { autoLockLabel(it) },
+                selected = listOf(0, 5, 15, 30, 60, 300, 900).indexOf(autoLockSeconds).coerceAtLeast(0)
+            ) { index ->
+                val seconds = listOf(0, 5, 15, 30, 60, 300, 900)[index]
+                autoLockSeconds = seconds
+                MolaCode.setAutoLockSeconds(context, seconds)
+            }
         }
     }
     AdvanceSecurityDescription(
@@ -803,60 +807,62 @@ fun MolaAdvanceSecuritySettings(
                 }
             }
         }
-        WallpaperDivider()
-        AdvanceChoiceRow(
-            title = "Camera",
-            value = if (frontAndBack) "Front & Back" else "Front",
-            enabled = intruder,
-            options = listOf("Front", "Front & Back"),
-            selected = if (frontAndBack) 1 else 0
-        ) { index ->
-            frontAndBack = index == 1
-            MolaIntruderPhoto.setFrontAndBack(context, frontAndBack)
-        }
-        WallpaperDivider()
-        AdvanceChoiceRow(
-            title = "Wrong Attempts",
-            value = if (wrongAttempts == 1) "1 attempt" else "$wrongAttempts attempts",
-            enabled = intruder,
-            options = listOf("1 attempt", "2 attempts", "3 attempts"),
-            selected = wrongAttempts - 1
-        ) { index ->
-            wrongAttempts = index + 1
-            MolaIntruderPhoto.setWrongAttempts(context, wrongAttempts)
-        }
-        WallpaperDivider()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    enabled = photoCount > 0
-                ) {
-                    if (MolaCode.hasCode(context)) {
-                        photosAccessError = null
-                        codePrompt = 4
-                    } else {
-                        photosAccessError = "Set a Mola Code first to view intruder photos."
+        if (intruder) {
+            WallpaperDivider()
+            AdvanceChoiceRow(
+                title = "Camera",
+                value = if (frontAndBack) "Front & Back" else "Front",
+                enabled = true,
+                options = listOf("Front", "Front & Back"),
+                selected = if (frontAndBack) 1 else 0
+            ) { index ->
+                frontAndBack = index == 1
+                MolaIntruderPhoto.setFrontAndBack(context, frontAndBack)
+            }
+            WallpaperDivider()
+            AdvanceChoiceRow(
+                title = "Wrong Attempts",
+                value = if (wrongAttempts == 1) "1 attempt" else "$wrongAttempts attempts",
+                enabled = true,
+                options = listOf("1 attempt", "2 attempts", "3 attempts"),
+                selected = wrongAttempts - 1
+            ) { index ->
+                wrongAttempts = index + 1
+                MolaIntruderPhoto.setWrongAttempts(context, wrongAttempts)
+            }
+            WallpaperDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = photoCount > 0
+                    ) {
+                        if (MolaCode.hasCode(context)) {
+                            photosAccessError = null
+                            codePrompt = 4
+                        } else {
+                            photosAccessError = "Set a Mola Code first to view intruder photos."
+                        }
                     }
-                }
-                .padding(horizontal = 18.dp, vertical = 15.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Intruder Photos",
-                color = if (photoCount > 0) AppTheme.text else GrayColor,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = photoCount.toString(),
-                color = GrayColor,
-                fontSize = 15.sp
-            )
-            Text(text = " \u203a", color = GrayColor, fontSize = 24.sp)
+                    .padding(horizontal = 18.dp, vertical = 15.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Intruder Photos",
+                    color = if (photoCount > 0) AppTheme.text else GrayColor,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = photoCount.toString(),
+                    color = GrayColor,
+                    fontSize = 15.sp
+                )
+                Text(text = " \u203a", color = GrayColor, fontSize = 24.sp)
+            }
         }
     }
     AdvanceSecurityDescription(

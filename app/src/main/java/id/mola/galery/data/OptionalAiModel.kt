@@ -254,17 +254,34 @@ abstract class OptionalModelPack(
         if (!downloadActive) refresh(appContext)
     }
 
-    fun deleteDownload(context: Context) {
+    fun deleteDownload(context: Context, tier: ModelTier) {
         val appContext = context.applicationContext
         ensureIndexingSplitMigration(appContext)
         if (packKey == IndexingModel.packKey) {
             WorkManager.getInstance(appContext).cancelUniqueWork("mola-indexing")
         }
-        downloadGeneration++
-        WorkManager.getInstance(appContext).cancelUniqueWork(uniqueWorkName)
-        MolaNotifications.cancel(appContext, notificationId)
-        modelDir(appContext).deleteRecursively()
-        mutableState.value = OptionalModelState(tier = selectedTier(appContext))
+        if (mutableState.value.downloading && mutableState.value.tier == tier) {
+            downloadGeneration++
+            WorkManager.getInstance(appContext).cancelUniqueWork(uniqueWorkName)
+            MolaNotifications.cancel(appContext, notificationId)
+        }
+        deleteTierFiles(appContext, tier)
+        refresh(appContext, tier)
+    }
+
+    private fun deleteTierFiles(context: Context, tier: ModelTier) {
+        val otherPaths = tiers.filterKeys { it != tier }.values.flatten().flatMap { modelFile ->
+            listOf(modelFile.path) + modelFile.archiveEntries.map { it.path }
+        }.toSet()
+        for (modelFile in filesFor(tier)) {
+            val paths = listOf(modelFile.path) + modelFile.archiveEntries.map { it.path }
+            for (path in paths) {
+                if (path in otherPaths) continue
+                val target = file(context, path)
+                target.delete()
+                File(target.parentFile, target.name + ".part").delete()
+            }
+        }
     }
 
     suspend fun performDownload(context: Context, tier: ModelTier, onProgress: (Int) -> Unit) {
@@ -293,8 +310,8 @@ abstract class OptionalModelPack(
         } finally {
             downloadActive = false
             if (generation != downloadGeneration) {
-                modelDir(context).deleteRecursively()
-                mutableState.value = OptionalModelState(tier = selectedTier(context))
+                deleteTierFiles(context, tier)
+                refresh(context, tier)
             }
         }
     }
