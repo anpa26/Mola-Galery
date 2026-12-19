@@ -56,6 +56,7 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.video.VideoFrameDecoder
 import id.mola.galery.data.MediaThumbnailFetcher
+import id.mola.galery.data.MolaAdvanceSecurity
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.hideMedia
@@ -106,8 +107,14 @@ private fun sameMedia(left: Uri, right: Uri): Boolean {
 class MediaViewerActivity : ComponentActivity() {
     private val intentState = mutableStateOf<Intent?>(null)
 
+    override fun onResume() {
+        super.onResume()
+        MolaAdvanceSecurity.apply(this, window)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        MolaAdvanceSecurity.apply(this, window)
         installCrashHandler(this)
         intentState.value = intent
         val prefs = getSharedPreferences("mola", MODE_PRIVATE)

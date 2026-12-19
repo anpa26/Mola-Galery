@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,13 +38,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import id.mola.galery.data.MolaAdvanceSecurity
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
@@ -97,6 +101,13 @@ private fun MolaCodePad(
     onCancel: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    SideEffect {
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        if (dialogWindow != null) {
+            MolaAdvanceSecurity.apply(context, dialogWindow)
+        }
+    }
     val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf(initialMode) }
     var entered by remember { mutableStateOf("") }
@@ -576,6 +587,40 @@ fun MolaCodeSettings() {
             )
         }
     }
+}
+
+@Composable
+fun MolaAdvanceSecuritySettings() {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(MolaAdvanceSecurity.enabled(context)) }
+    Text(
+        text = "Mola Advance Security",
+        color = GrayColor,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(AppTheme.card)
+    ) {
+        MolaCodeSwitchRow("Block Screenshots & Recording", enabled, true) { value ->
+            enabled = value
+            MolaAdvanceSecurity.setEnabled(context, value)
+            var activityContext: android.content.Context? = context
+            while (activityContext is ContextWrapper && activityContext !is Activity) {
+                activityContext = activityContext.baseContext
+            }
+            MolaAdvanceSecurity.apply((activityContext as? Activity)?.window, value)
+        }
+    }
+    Text(
+        text = "Screenshots, screen recording, and recent-app previews are blocked in Mola Galery, Mola Viewer, and the media picker.",
+        color = GrayColor,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+    )
 }
 
 @Composable

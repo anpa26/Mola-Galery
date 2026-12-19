@@ -38,6 +38,7 @@ import okio.Path.Companion.toOkioPath
 import id.mola.galery.ui.CrashScreen
 import id.mola.galery.ui.MolaScreen
 import id.mola.galery.ui.MolaCodeLockScreen
+import id.mola.galery.data.MolaAdvanceSecurity
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaVault
 import id.mola.galery.util.crashFile
@@ -64,9 +65,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        MolaAdvanceSecurity.apply(this, window)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val startMs = android.os.SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
+        MolaAdvanceSecurity.apply(this, window)
         Log.d("MolaStartup", "onCreate start")
         installCrashHandler(this)
         runCatching {

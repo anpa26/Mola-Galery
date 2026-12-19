@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import id.mola.galery.data.MolaAdvanceSecurity
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.isMolaHideName
@@ -167,8 +168,14 @@ private fun mimeTypeOf(item: MediaItem): String {
 }
 
 class MediaPickerActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        MolaAdvanceSecurity.apply(this, window)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        MolaAdvanceSecurity.apply(this, window)
         val request = parsePickerRequest(intent)
         val prefs = getSharedPreferences("mola", MODE_PRIVATE)
         AppTheme.mode = prefs.getInt("theme_mode", 0)

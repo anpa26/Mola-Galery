@@ -4443,6 +4443,8 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                 Spacer(modifier = Modifier.height(14.dp))
                 MolaCodeSettings()
                 Spacer(modifier = Modifier.height(14.dp))
+                MolaAdvanceSecuritySettings()
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(text = "Optional Model", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)
