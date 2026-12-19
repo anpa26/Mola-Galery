@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.ImageDecoder
+import android.graphics.ColorSpace
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.media.ExifInterface
@@ -62,8 +63,8 @@ object ViewerImageCache {
             (value.width.toLong() * value.height * 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
-    private val tileMaxBytes: Int = (Runtime.getRuntime().maxMemory() / 12)
-        .coerceIn(16L * 1024 * 1024, 48L * 1024 * 1024)
+    private val tileMaxBytes: Int = (Runtime.getRuntime().maxMemory() / 8)
+        .coerceIn(24L * 1024 * 1024, 64L * 1024 * 1024)
         .toInt()
 
     private val tileCache = object : LruCache<String, Bitmap>(tileMaxBytes) {
@@ -328,18 +329,20 @@ object ViewerImageCache {
         context: Context,
         item: MediaItem,
         visibleRect: Rect,
-        sampleSize: Int
+        sampleSize: Int,
+        colorSpace: ColorSpace? = null
     ): ViewerTiles? {
         val sample = sampleSize.coerceIn(1, 8)
         val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
-            "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample"
+            "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample|" +
+            (colorSpace?.name ?: "")
         val deferred = CompletableDeferred<ViewerTiles?>()
         val existing = tileInFlight.putIfAbsent(key, deferred)
         if (existing != null) return existing.await()
         try {
             val result = withContext(NonCancellable + decodeDispatcher + LoadPriority(PRIORITY_CURRENT)) {
                 runCatching {
-                    decodeTiles(context.applicationContext, item, visibleRect, sample)
+                    decodeTiles(context.applicationContext, item, visibleRect, sample, colorSpace)
                 }.getOrNull()
             }
             deferred.complete(result)
@@ -372,7 +375,8 @@ object ViewerImageCache {
         context: Context,
         item: MediaItem,
         visibleRect: Rect,
-        sample: Int
+        sample: Int,
+        colorSpace: ColorSpace?
     ): ViewerTiles? {
         val orientation = orientation(context, item)
         if (orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
@@ -413,11 +417,11 @@ object ViewerImageCache {
                 while (left < visible.right) {
                     val right = minOf(left + TILE_MAX_PX, orientedWidth)
                     val tileKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
-                        "$left,$top,$right,$bottom|$sample"
+                        "$left,$top,$right,$bottom|$sample|${colorSpace?.name ?: ""}"
                     val cached = tileCache.get(tileKey)?.takeIf { !it.isRecycled }
                     val bitmap = cached ?: decodeTile(
                         decoder, orientation, storedWidth, storedHeight,
-                        Rect(left, top, right, bottom), sample
+                        Rect(left, top, right, bottom), sample, colorSpace
                     )?.also { tileCache.put(tileKey, it) }
                     if (bitmap != null) {
                         tiles += ViewerTile(left, top, right, bottom, bitmap)
@@ -439,7 +443,8 @@ object ViewerImageCache {
         storedWidth: Int,
         storedHeight: Int,
         orientedRect: Rect,
-        sample: Int
+        sample: Int,
+        colorSpace: ColorSpace?
     ): Bitmap? {
         val storedRect = when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> Rect(
@@ -477,6 +482,7 @@ object ViewerImageCache {
         val options = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
+            if (colorSpace != null) inPreferredColorSpace = colorSpace
         }
         val raw = runCatching { decoder.decodeRegion(storedRect, options) }.getOrNull()
             ?: return null

@@ -113,6 +113,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1682,17 +1683,15 @@ fun ZoomableImage(
             onHdrState(gainmap, wideGamut)
         }
     }
-    val scaleBucket = (scale * 4).toInt()
-    val offsetBucketX = (offset.x / 64f).toInt()
-    val offsetBucketY = (offset.y / 64f).toInt()
+    val scaleBucket = (scale * 8).toInt()
+    val offsetBucketX = (offset.x / 32f).toInt()
+    val offsetBucketY = (offset.y / 32f).toInt()
     val decodedReady = decoded != null
     LaunchedEffect(item.uri, scaleBucket, offsetBucketX, offsetBucketY, boxSize, decodedReady) {
         val bitmap = decoded ?: return@LaunchedEffect
-        if (scale < 1.15f || boxSize.width <= 0 || boxSize.height <= 0) return@LaunchedEffect
-        if (Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()) return@LaunchedEffect
-        if (bitmap.colorSpace?.isWideGamut == true) return@LaunchedEffect
+        if (scale < 1.05f || boxSize.width <= 0 || boxSize.height <= 0) return@LaunchedEffect
         val originalLong = maxOf(item.widthPx, item.heightPx)
-        if (originalLong <= targetLongPx * 1.15f) return@LaunchedEffect
+        if (originalLong <= targetLongPx) return@LaunchedEffect
         val orientedWidth: Int
         val orientedHeight: Int
         if (bitmap.width >= bitmap.height) {
@@ -1729,12 +1728,13 @@ fun ZoomableImage(
         if (rect.width() <= 0 || rect.height() <= 0) return@LaunchedEffect
         val effectivePxPerOriginal = fitScale * scale
         var sample = 1
-        while (sample < 8 && sample * 2 <= 1f / effectivePxPerOriginal) {
+        while (sample < 8 && sample * 2 <= 1f / (effectivePxPerOriginal * 1.6f)) {
             sample *= 2
         }
-        delay(120)
-        val result = ViewerImageCache.loadTiles(context, item, rect, sample)
-            ?: return@LaunchedEffect
+        delay(80)
+        val result = ViewerImageCache.loadTiles(
+            context, item, rect, sample, bitmap.colorSpace
+        ) ?: return@LaunchedEffect
         tiles = result.tiles
         tileOrientedWidth = result.orientedWidth
         tileOrientedHeight = result.orientedHeight
@@ -1781,13 +1781,14 @@ fun ZoomableImage(
                     bitmap = bitmap.asImageBitmap(),
                     contentDescription = item.name,
                     contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.High,
                     colorFilter = colorFilter,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = sharpAlpha }
                 )
             }
-            if (scale >= 1.1f && tiles.isNotEmpty() &&
+            if (scale >= 1.05f && tiles.isNotEmpty() &&
                 tileOrientedWidth > 0 && tileOrientedHeight > 0 &&
                 boxSize.width > 0 && boxSize.height > 0
             ) {
@@ -1807,6 +1808,7 @@ fun ZoomableImage(
                         bitmap = tile.bitmap.asImageBitmap(),
                         contentDescription = null,
                         contentScale = ContentScale.FillBounds,
+                        filterQuality = FilterQuality.High,
                         colorFilter = colorFilter,
                         modifier = Modifier
                             .offset { IntOffset(tileLeftPx, tileTopPx) }

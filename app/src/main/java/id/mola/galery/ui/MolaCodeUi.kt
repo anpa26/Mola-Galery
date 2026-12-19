@@ -1004,40 +1004,13 @@ fun IntruderPhotosPage(onClose: () -> Unit) {
                         .padding(start = 74.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Intruder Photos",
-                            color = AppTheme.text,
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (photos.isEmpty()) {
-                                "No Items"
-                            } else {
-                                "${photos.size} Item${if (photos.size == 1) "" else "s"}"
-                            },
-                            color = GrayColor,
-                            fontSize = 15.sp
-                        )
-                    }
-                    if (photos.isNotEmpty()) {
-                        Text(
-                            text = "Delete All",
-                            color = Color(0xFFFF453A),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {
-                                    MolaIntruderPhoto.deleteAll(context)
-                                    photos = emptyList()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 10.dp)
-                        )
-                    }
+                    Text(
+                        text = "Intruder Photos",
+                        color = AppTheme.text,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 if (photos.isEmpty()) {
                     Column(

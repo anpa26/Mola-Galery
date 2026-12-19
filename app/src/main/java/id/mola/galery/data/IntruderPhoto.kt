@@ -90,10 +90,6 @@ object MolaIntruderPhoto {
             ?.sortedByDescending { it.lastModified() }
             .orEmpty()
 
-    fun deleteAll(context: Context) {
-        photos(context).forEach { it.delete() }
-    }
-
     private fun prune(context: Context) {
         photos(context).drop(50).forEach { it.delete() }
     }
