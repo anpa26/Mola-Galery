@@ -66,12 +66,12 @@ class ViewerCacheWorker(
     }
 
     companion object {
-        private const val MAX_ITEMS = 600
+        private const val MAX_ITEMS = 1500
         private const val DISK_BUDGET_BYTES = 300L * 1024 * 1024
 
         fun schedule(context: Context) {
             val request = OneTimeWorkRequestBuilder<ViewerCacheWorker>()
-                .setInitialDelay(20, TimeUnit.SECONDS)
+                .setInitialDelay(5, TimeUnit.SECONDS)
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiresBatteryNotLow(true)

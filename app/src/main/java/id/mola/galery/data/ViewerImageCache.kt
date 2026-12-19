@@ -32,6 +32,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 class ViewerTile(
@@ -53,13 +55,14 @@ object ViewerImageCache {
     const val PRIORITY_CURRENT = 0
     const val PRIORITY_TOUCH = 1
     const val PRIORITY_NEIGHBOR = 2
+    const val PRIORITY_PREFETCH = 3
 
     private const val DISK_MAX_BYTES = 384L * 1024 * 1024
     private const val DISK_JPEG_QUALITY = 92
     private const val TILE_MAX_PX = 1024
 
-    private val maxBytes: Int = (Runtime.getRuntime().maxMemory() / 6)
-        .coerceIn(48L * 1024 * 1024, 128L * 1024 * 1024)
+    private val maxBytes: Int = (Runtime.getRuntime().maxMemory() / 4)
+        .coerceIn(64L * 1024 * 1024, 192L * 1024 * 1024)
         .toInt()
 
     private val cache = object : LruCache<String, Bitmap>(maxBytes) {
@@ -80,6 +83,15 @@ object ViewerImageCache {
     private val tileInFlight = ConcurrentHashMap<String, CompletableDeferred<ViewerTiles?>>()
     private val orientationCache = ConcurrentHashMap<String, Int>()
     private val diskWriting = ConcurrentHashMap.newKeySet<String>()
+    private val tilePrefetched = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var latestTileKey: String? = null
+    private val prefetchGate = Semaphore(2)
+
+    private class DecoderHolder(val decoder: BitmapRegionDecoder) {
+        var recycled = false
+    }
+
+    private val decoderHolders = LinkedHashMap<String, DecoderHolder>(4, 0.75f, true)
     private val activeHighPriority = AtomicInteger(0)
     private val diskWriteCount = AtomicInteger(0)
 
@@ -102,7 +114,7 @@ object ViewerImageCache {
     private val decodeSequence = java.util.concurrent.atomic.AtomicLong(0)
 
     private val decodeExecutor = ThreadPoolExecutor(
-        2, 2, 30L, TimeUnit.SECONDS,
+        4, 4, 30L, TimeUnit.SECONDS,
         PriorityBlockingQueue<Runnable>()
     ) { runnable ->
         Thread(runnable, "mola-viewer-decode").apply { isDaemon = true }
@@ -148,6 +160,84 @@ object ViewerImageCache {
             launch { runCatching { ThumbMemoryCache.load(appContext, item, 720) } }
             runCatching {
                 load(appContext, item, targetLongPx(appContext, item), PRIORITY_TOUCH)
+            }
+        }
+    }
+
+    fun prefetchVisible(context: Context, items: List<MediaItem>) {
+        val appContext = context.applicationContext
+        val photos = items.filter { !it.video }
+            .distinctBy { it.uriString }
+            .take(36)
+        for (item in photos) {
+            val target = targetLongPx(appContext, item)
+            if (get(item, target) != null) continue
+            backgroundScope.launch {
+                prefetchGate.withPermit {
+                    runCatching { load(appContext, item, target, PRIORITY_PREFETCH) }
+                }
+            }
+        }
+    }
+
+    fun prefetchTiles(context: Context, item: MediaItem, bitmap: Bitmap, boxWidth: Int, boxHeight: Int) {
+        if (item.video || boxWidth <= 0 || boxHeight <= 0 || bitmap.isRecycled) return
+        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|$boxWidth,$boxHeight"
+        if (!tilePrefetched.add(key)) return
+        if (tilePrefetched.size > 32) tilePrefetched.clear().also { tilePrefetched.add(key) }
+        val appContext = context.applicationContext
+        backgroundScope.launch {
+            val originalLong = maxOf(item.widthPx, item.heightPx)
+            if (originalLong <= 0) return@launch
+            val orientedWidth: Int
+            val orientedHeight: Int
+            if (bitmap.width >= bitmap.height) {
+                orientedWidth = originalLong
+                orientedHeight = (originalLong.toFloat() * bitmap.height / bitmap.width).toInt()
+                    .coerceAtLeast(1)
+            } else {
+                orientedHeight = originalLong
+                orientedWidth = (originalLong.toFloat() * bitmap.width / bitmap.height).toInt()
+                    .coerceAtLeast(1)
+            }
+            val fitScale = minOf(
+                boxWidth.toFloat() / orientedWidth,
+                boxHeight.toFloat() / orientedHeight
+            )
+            val imageLeft = (boxWidth - orientedWidth * fitScale) / 2f
+            val imageTop = (boxHeight - orientedHeight * fitScale) / 2f
+            val sharpen = !bitmap.hasAlpha() && bitmap.colorSpace?.isWideGamut != true &&
+                !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
+            for (scale in listOf(2.5f, 5f)) {
+                if (scale < 5f && originalLong <= targetLongPx(appContext, item)) continue
+                val visibleWidth = boxWidth / scale
+                val visibleHeight = boxHeight / scale
+                val visibleLeft = (boxWidth - visibleWidth) / 2f
+                val visibleTop = (boxHeight - visibleHeight) / 2f
+                val marginX = visibleWidth * 0.12f + 64f
+                val marginY = visibleHeight * 0.12f + 64f
+                val rect = Rect(
+                    (((visibleLeft - marginX - imageLeft) / fitScale).toInt())
+                        .coerceIn(0, orientedWidth),
+                    (((visibleTop - marginY - imageTop) / fitScale).toInt())
+                        .coerceIn(0, orientedHeight),
+                    (((visibleLeft + visibleWidth + marginX - imageLeft) / fitScale).toInt() + 1)
+                        .coerceIn(0, orientedWidth),
+                    (((visibleTop + visibleHeight + marginY - imageTop) / fitScale).toInt() + 1)
+                        .coerceIn(0, orientedHeight)
+                )
+                if (rect.width() <= 0 || rect.height() <= 0) continue
+                var sample = 1
+                while (sample < 8 && sample * 2 <= 1f / (fitScale * scale * 1.6f)) {
+                    sample *= 2
+                }
+                runCatching {
+                    loadTiles(
+                        appContext, item, rect, sample, bitmap.colorSpace,
+                        sharpenMaxZoom = scale == 5f && sharpen,
+                        priority = PRIORITY_PREFETCH
+                    )
+                }
             }
         }
     }
@@ -223,12 +313,18 @@ object ViewerImageCache {
             }
         }.getOrNull()
 
+    private fun supportedName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+            lower.endsWith(".heic") || lower.endsWith(".heif") ||
+            lower.endsWith(".png") || lower.endsWith(".webp") ||
+            lower.endsWith(".bmp") || lower.endsWith(".gif") ||
+            lower.endsWith(".avif")
+    }
+
     fun isDiskEligibleItem(item: MediaItem): Boolean {
         if (item.video) return false
-        val name = item.name.lowercase()
-        val supported = name.endsWith(".jpg") || name.endsWith(".jpeg") ||
-            name.endsWith(".heic") || name.endsWith(".heif")
-        if (!supported) return false
+        if (!supportedName(item.name)) return false
         return maxOf(item.widthPx, item.heightPx) > 720
     }
 
@@ -263,10 +359,7 @@ object ViewerImageCache {
     }
 
     private fun diskEligible(item: MediaItem, bitmap: Bitmap): Boolean {
-        val name = item.name.lowercase()
-        val supported = name.endsWith(".jpg") || name.endsWith(".jpeg") ||
-            name.endsWith(".heic") || name.endsWith(".heif")
-        if (!supported) return false
+        if (!supportedName(item.name)) return false
         if (bitmap.hasAlpha()) return false
         if (bitmap.colorSpace?.isWideGamut == true) return false
         if (Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()) return false
@@ -276,10 +369,7 @@ object ViewerImageCache {
     private fun diskDir(context: Context): File = File(context.filesDir, "viewer")
 
     private fun diskFile(context: Context, item: MediaItem, targetLongPx: Int): File? {
-        val name = item.name.lowercase()
-        val supported = name.endsWith(".jpg") || name.endsWith(".jpeg") ||
-            name.endsWith(".heic") || name.endsWith(".heif")
-        if (!supported) return null
+        if (!supportedName(item.name)) return null
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(key(item, targetLongPx).toByteArray())
             .joinToString("") { "%02x".format(it) }
@@ -335,20 +425,29 @@ object ViewerImageCache {
         visibleRect: Rect,
         sampleSize: Int,
         colorSpace: ColorSpace? = null,
-        sharpenMaxZoom: Boolean = false
+        sharpenMaxZoom: Boolean = false,
+        priority: Int = PRIORITY_CURRENT
     ): ViewerTiles? {
         val sample = sampleSize.coerceIn(1, 8)
         val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
             "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample|" +
             (colorSpace?.name ?: "") + if (sharpenMaxZoom) "|unsharp" else ""
+        if (priority == PRIORITY_CURRENT) latestTileKey = key
         val deferred = CompletableDeferred<ViewerTiles?>()
         val existing = tileInFlight.putIfAbsent(key, deferred)
         if (existing != null) return existing.await()
         try {
-            val result = withContext(NonCancellable + decodeDispatcher + LoadPriority(PRIORITY_CURRENT)) {
-                runCatching {
-                    decodeTiles(context.applicationContext, item, visibleRect, sample, colorSpace, sharpenMaxZoom)
-                }.getOrNull()
+            val result = withContext(NonCancellable + decodeDispatcher + LoadPriority(priority)) {
+                if (priority == PRIORITY_CURRENT && latestTileKey != key) {
+                    null
+                } else {
+                    runCatching {
+                        decodeTiles(
+                            context.applicationContext, item, visibleRect,
+                            sample, colorSpace, sharpenMaxZoom
+                        )
+                    }.getOrNull()
+                }
             }
             deferred.complete(result)
             return result
@@ -376,6 +475,47 @@ object ViewerImageCache {
         return orientation
     }
 
+    private fun createRegionDecoder(context: Context, item: MediaItem): BitmapRegionDecoder? =
+        runCatching {
+            context.contentResolver.openInputStream(item.uri)?.use { stream ->
+                if (Build.VERSION.SDK_INT >= 31) {
+                    BitmapRegionDecoder.newInstance(stream)
+                } else {
+                    @Suppress("DEPRECATION")
+                    BitmapRegionDecoder.newInstance(stream, false)
+                }
+            }
+        }.getOrNull()
+
+    private fun decoderHolder(context: Context, item: MediaItem): DecoderHolder? {
+        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}"
+        synchronized(decoderHolders) {
+            decoderHolders[key]?.let { return it }
+        }
+        val created = createRegionDecoder(context, item) ?: return null
+        val holder = DecoderHolder(created)
+        val evicted = mutableListOf<DecoderHolder>()
+        synchronized(decoderHolders) {
+            decoderHolders[key]?.let { existing ->
+                runCatching { created.recycle() }
+                return existing
+            }
+            decoderHolders[key] = holder
+            while (decoderHolders.size > 3) {
+                val oldestKey = decoderHolders.keys.first()
+                if (oldestKey == key) break
+                decoderHolders.remove(oldestKey)?.let { evicted += it }
+            }
+        }
+        for (old in evicted) {
+            synchronized(old) {
+                old.recycled = true
+                runCatching { old.decoder.recycle() }
+            }
+        }
+        return holder
+    }
+
     private suspend fun decodeTiles(
         context: Context,
         item: MediaItem,
@@ -390,97 +530,96 @@ object ViewerImageCache {
         ) {
             return null
         }
-        val decoder = runCatching {
-            context.contentResolver.openInputStream(item.uri)?.use { stream ->
-                if (Build.VERSION.SDK_INT >= 31) {
-                    BitmapRegionDecoder.newInstance(stream)
-                } else {
-                    @Suppress("DEPRECATION")
-                    BitmapRegionDecoder.newInstance(stream, false)
-                }
-            }
-        }.getOrNull() ?: return null
-        try {
-            val storedWidth = decoder.width
-            val storedHeight = decoder.height
-            if (storedWidth <= 0 || storedHeight <= 0) return null
-            val rotated = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
-                orientation == ExifInterface.ORIENTATION_ROTATE_270
-            val orientedWidth = if (rotated) storedHeight else storedWidth
-            val orientedHeight = if (rotated) storedWidth else storedHeight
-            val visible = Rect(
-                visibleRect.left.coerceIn(0, orientedWidth),
-                visibleRect.top.coerceIn(0, orientedHeight),
-                visibleRect.right.coerceIn(0, orientedWidth),
-                visibleRect.bottom.coerceIn(0, orientedHeight)
-            )
-            if (visible.width() <= 0 || visible.height() <= 0) return null
-            val tiles = mutableListOf<ViewerTile>()
-            var top = (visible.top / TILE_MAX_PX) * TILE_MAX_PX
-            while (top < visible.bottom) {
-                val bottom = minOf(top + TILE_MAX_PX, orientedHeight)
-                var left = (visible.left / TILE_MAX_PX) * TILE_MAX_PX
-                while (left < visible.right) {
-                    val right = minOf(left + TILE_MAX_PX, orientedWidth)
-                    val tileKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
-                        "$left,$top,$right,$bottom|$sample|${colorSpace?.name ?: ""}"
-                    val cached = tileCache.get(tileKey)?.takeIf { !it.isRecycled }
-                    val bitmap = cached ?: decodeTile(
-                        decoder, orientation, storedWidth, storedHeight,
-                        Rect(left, top, right, bottom), sample, colorSpace
-                    )?.also { tileCache.put(tileKey, it) }
-                    if (bitmap != null) {
-                        tiles += ViewerTile(left, top, right, bottom, bitmap)
-                    }
-                    left = right
-                }
-                top = bottom
-            }
-            if (tiles.isEmpty()) return null
-            if (sharpenMaxZoom) {
-                val sharpenKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
-                    "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|unsharp"
-                val sharpened = tileCache.get(sharpenKey)?.takeIf { !it.isRecycled }
-                    ?: runCatching {
-                        val compositeWidth = maxOf(1, (visible.width() + sample - 1) / sample)
-                        val compositeHeight = maxOf(1, (visible.height() + sample - 1) / sample)
-                        val composite = Bitmap.createBitmap(
-                            compositeWidth, compositeHeight, Bitmap.Config.ARGB_8888
-                        )
-                        try {
-                            val canvas = Canvas(composite)
-                            val paint = Paint().apply { isFilterBitmap = true }
-                            for (tile in tiles) {
-                                if (tile.bitmap.isRecycled) continue
-                                canvas.drawBitmap(
-                                    tile.bitmap,
-                                    null,
-                                    RectF(
-                                        (tile.left - visible.left).toFloat() / sample,
-                                        (tile.top - visible.top).toFloat() / sample,
-                                        (tile.right - visible.left).toFloat() / sample,
-                                        (tile.bottom - visible.top).toFloat() / sample
-                                    ),
-                                    paint
-                                )
-                            }
-                            composite.setHasAlpha(false)
-                            unsharpMask(composite)
-                        } finally {
-                            if (!composite.isRecycled) composite.recycle()
+        val holder = decoderHolder(context, item) ?: return null
+        var orientedWidth = 0
+        var orientedHeight = 0
+        var visible = Rect()
+        val tiles = mutableListOf<ViewerTile>()
+        synchronized(holder) {
+            val temporary = if (holder.recycled) createRegionDecoder(context, item) else null
+            if (holder.recycled && temporary == null) return null
+            val decoder = temporary ?: holder.decoder
+            try {
+                val storedWidth = decoder.width
+                val storedHeight = decoder.height
+                if (storedWidth <= 0 || storedHeight <= 0) return null
+                val rotated = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                    orientation == ExifInterface.ORIENTATION_ROTATE_270
+                orientedWidth = if (rotated) storedHeight else storedWidth
+                orientedHeight = if (rotated) storedWidth else storedHeight
+                visible = Rect(
+                    visibleRect.left.coerceIn(0, orientedWidth),
+                    visibleRect.top.coerceIn(0, orientedHeight),
+                    visibleRect.right.coerceIn(0, orientedWidth),
+                    visibleRect.bottom.coerceIn(0, orientedHeight)
+                )
+                if (visible.width() <= 0 || visible.height() <= 0) return null
+                var top = (visible.top / TILE_MAX_PX) * TILE_MAX_PX
+                while (top < visible.bottom) {
+                    val bottom = minOf(top + TILE_MAX_PX, orientedHeight)
+                    var left = (visible.left / TILE_MAX_PX) * TILE_MAX_PX
+                    while (left < visible.right) {
+                        val right = minOf(left + TILE_MAX_PX, orientedWidth)
+                        val tileKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+                            "$left,$top,$right,$bottom|$sample|${colorSpace?.name ?: ""}"
+                        val cached = tileCache.get(tileKey)?.takeIf { !it.isRecycled }
+                        val bitmap = cached ?: decodeTile(
+                            decoder, orientation, storedWidth, storedHeight,
+                            Rect(left, top, right, bottom), sample, colorSpace
+                        )?.also { tileCache.put(tileKey, it) }
+                        if (bitmap != null) {
+                            tiles += ViewerTile(left, top, right, bottom, bitmap)
                         }
-                    }.getOrNull()?.also { tileCache.put(sharpenKey, it) }
-                if (sharpened != null && !sharpened.isRecycled) {
-                    tiles += ViewerTile(
-                        visible.left, visible.top, visible.right, visible.bottom,
-                        sharpened, sharpened = true
-                    )
+                        left = right
+                    }
+                    top = bottom
                 }
+            } finally {
+                if (temporary != null) runCatching { temporary.recycle() }
             }
-            return ViewerTiles(tiles, orientedWidth, orientedHeight)
-        } finally {
-            runCatching { decoder.recycle() }
         }
+        if (tiles.isEmpty()) return null
+        if (sharpenMaxZoom) {
+            val sharpenKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+                "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|unsharp"
+            val sharpened = tileCache.get(sharpenKey)?.takeIf { !it.isRecycled }
+                ?: runCatching {
+                    val compositeWidth = maxOf(1, (visible.width() + sample - 1) / sample)
+                    val compositeHeight = maxOf(1, (visible.height() + sample - 1) / sample)
+                    val composite = Bitmap.createBitmap(
+                        compositeWidth, compositeHeight, Bitmap.Config.ARGB_8888
+                    )
+                    try {
+                        val canvas = Canvas(composite)
+                        val paint = Paint().apply { isFilterBitmap = true }
+                        for (tile in tiles) {
+                            if (tile.bitmap.isRecycled) continue
+                            canvas.drawBitmap(
+                                tile.bitmap,
+                                null,
+                                RectF(
+                                    (tile.left - visible.left).toFloat() / sample,
+                                    (tile.top - visible.top).toFloat() / sample,
+                                    (tile.right - visible.left).toFloat() / sample,
+                                    (tile.bottom - visible.top).toFloat() / sample
+                                ),
+                                paint
+                            )
+                        }
+                        composite.setHasAlpha(false)
+                        unsharpMask(composite)
+                    } finally {
+                        if (!composite.isRecycled) composite.recycle()
+                    }
+                }.getOrNull()?.also { tileCache.put(sharpenKey, it) }
+            if (sharpened != null && !sharpened.isRecycled) {
+                tiles += ViewerTile(
+                    visible.left, visible.top, visible.right, visible.bottom,
+                    sharpened, sharpened = true
+                )
+            }
+        }
+        return ViewerTiles(tiles, orientedWidth, orientedHeight)
     }
 
     private fun unsharpMask(source: Bitmap): Bitmap? {

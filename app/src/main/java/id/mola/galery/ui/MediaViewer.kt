@@ -1705,6 +1705,12 @@ fun ZoomableImage(
             onHdrState(gainmap, wideGamut)
         }
     }
+    LaunchedEffect(decoded, isCurrent, boxSize) {
+        val bitmap = decoded
+        if (isCurrent && bitmap != null && boxSize.width > 0 && boxSize.height > 0) {
+            ViewerImageCache.prefetchTiles(context, item, bitmap, boxSize.width, boxSize.height)
+        }
+    }
     val scaleBucket = (scale * 8).toInt()
     val offsetBucketX = (offset.x / 32f).toInt()
     val offsetBucketY = (offset.y / 32f).toInt()
@@ -1762,7 +1768,6 @@ fun ZoomableImage(
         val sharpenMaxZoom = maxZoom && scale == MAX_ZOOM_SCALE && !bitmap.hasAlpha() &&
             bitmap.colorSpace?.isWideGamut != true &&
             !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
-        if (!maxZoom) delay(80)
         currentCoroutineContext().ensureActive()
         val result = ViewerImageCache.loadTiles(
             context, item, rect, sample, bitmap.colorSpace, sharpenMaxZoom
@@ -1778,7 +1783,7 @@ fun ZoomableImage(
     }
     val sharpAlpha by animateFloatAsState(
         targetValue = if (decoded != null) 1f else 0f,
-        animationSpec = tween(180),
+        animationSpec = tween(60),
         label = "viewerSharpAlpha"
     )
     Box(

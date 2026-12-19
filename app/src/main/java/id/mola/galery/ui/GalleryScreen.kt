@@ -1313,6 +1313,34 @@ fun MolaScreen() {
         }
     }
 
+    LaunchedEffect(visibleItems, gridColumns, gridHiddenBehindCollections, searchSegment) {
+        if (visibleItems.isEmpty() || gridHiddenBehindCollections ||
+            (searchMode && searchSegment == 1)
+        ) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) 0 to -1
+            else visible.first().index to visible.last().index
+        }.distinctUntilChanged().collectLatest { (first, last) ->
+            delay(350)
+            while (gridState.isScrollInProgress) delay(120)
+            val start = first.coerceIn(0, visibleItems.size)
+            val endExclusive = if (last < 0) {
+                minOf(36, visibleItems.size)
+            } else {
+                minOf(visibleItems.size, last + 1 + gridColumns * 2)
+            }
+            if (endExclusive > start) {
+                ViewerImageCache.prefetchVisible(
+                    context,
+                    visibleItems.subList(start, endExclusive)
+                )
+            }
+        }
+    }
+
     val openedItemIndex = openedIndex
     val viewerOpen = openedItemIndex != null && openedItems.isNotEmpty()
 
