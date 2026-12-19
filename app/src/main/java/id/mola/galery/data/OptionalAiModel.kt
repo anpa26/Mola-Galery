@@ -504,11 +504,6 @@ private val indexingSpecialistFiles = listOf(
     )
 )
 
-private val viewerImproveFile = ModelFile(
-    "fsrcnn_x2.onnx", 37718L,
-    "https://raw.githubusercontent.com/opencv/opencv_extra/5.x/" +
-        "testdata/cv/dnn_superres/FSRCNN_x2.onnx"
-)
 
 object IndexingModel : OptionalModelPack(
     packKey = "indexing",
@@ -519,7 +514,7 @@ object IndexingModel : OptionalModelPack(
     showCompute = false,
     gateFilePaths = indexingSpecialistFiles.map { it.path }.toSet(),
     tiers = mapOf(
-        ModelTier.LIGHT to indexingSpecialistFiles + viewerImproveFile
+        ModelTier.LIGHT to indexingSpecialistFiles
     )
 )
 

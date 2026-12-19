@@ -1,8 +1,12 @@
 package id.mola.galery.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,11 +24,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -38,6 +45,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +60,7 @@ import androidx.core.view.WindowCompat
 import id.mola.galery.data.MolaAdvanceSecurity
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
+import id.mola.galery.data.MolaIntruderPhoto
 import id.mola.galery.data.MolaVault
 import id.mola.galery.ui.glass.LocalGlassBackdrop
 import id.mola.galery.ui.glass.LiquidSwitch
@@ -226,18 +236,23 @@ private fun MolaCodePad(
                 val actionMode = mode
                 busy = true
                 scope.launch {
-                    val ok = withContext(Dispatchers.IO) {
+                    val verified = withContext(Dispatchers.Default) {
+                        MolaCode.verifyCode(context, code)
+                    }
+                    if (!verified) {
+                        MolaIntruderPhoto.onWrongCode(context)
+                    } else {
+                        MolaIntruderPhoto.onCorrectCode(context)
+                    }
+                    val ok = verified && withContext(Dispatchers.IO) {
                         when (actionMode) {
                             MolaCodeMode.Remove -> MolaCode.removeCode(context, code)
                             MolaCodeMode.DecryptAll ->
-                                MolaCode.verifyCode(context, code) &&
-                                    MolaVault.decryptAllToNormal(context)
+                                MolaVault.decryptAllToNormal(context)
                             MolaCodeMode.DecryptHidden ->
-                                MolaCode.verifyCode(context, code) &&
-                                    MolaVault.decryptKindToNormal(context, "hidden")
+                                MolaVault.decryptKindToNormal(context, "hidden")
                             else ->
-                                MolaCode.verifyCode(context, code) &&
-                                    MolaVault.decryptKindToNormal(context, "trash")
+                                MolaVault.decryptKindToNormal(context, "trash")
                         }
                     }
                     busy = false
@@ -257,14 +272,17 @@ private fun MolaCodePad(
                     }
                     busy = false
                     if (!ok) {
+                        MolaIntruderPhoto.onWrongCode(context)
                         entered = ""
                         error = "Incorrect code. Try again."
                     } else if (mode == MolaCodeMode.CurrentForChange) {
+                        MolaIntruderPhoto.onCorrectCode(context)
                         currentCode = code
                         entered = ""
                         error = null
                         mode = MolaCodeMode.NewForChange
                     } else {
+                        MolaIntruderPhoto.onCorrectCode(context)
                         onDone()
                     }
                 }
@@ -430,11 +448,18 @@ fun MolaCodeSettings() {
     var encrypt by remember {
         mutableStateOf(hasCode && prefs.getBoolean("mola_code_encrypt", true))
     }
-    var autoLockSeconds by remember {
-        mutableStateOf(MolaCode.autoLockSeconds(context))
-    }
-    var autoLockPickerOpen by remember { mutableStateOf(false) }
     var padMode by remember { mutableStateOf<MolaCodeMode?>(null) }
+    val codeGeneration by MolaCode.codeGeneration.collectAsState()
+
+    LaunchedEffect(codeGeneration) {
+        hasCode = MolaCode.hasCode(context)
+        if (hasCode) {
+            appLock = prefs.getBoolean("mola_code_app", false)
+            hiddenLock = prefs.getBoolean("mola_code_hidden", false)
+            trashLock = prefs.getBoolean("mola_code_trash", false)
+            encrypt = prefs.getBoolean("mola_code_encrypt", true)
+        }
+    }
 
     LaunchedEffect(hasCode) {
         if (!hasCode) {
@@ -442,12 +467,12 @@ fun MolaCodeSettings() {
             hiddenLock = false
             trashLock = false
             encrypt = false
-            autoLockSeconds = 0
             prefs.edit()
                 .putBoolean("mola_code_app", false)
                 .putBoolean("mola_code_hidden", false)
                 .putBoolean("mola_code_trash", false)
                 .putBoolean("mola_code_encrypt", false)
+                .putBoolean("mola_code_auto_lock_enabled", false)
                 .putInt("mola_code_auto_lock_seconds", 0)
                 .apply()
         }
@@ -536,40 +561,6 @@ fun MolaCodeSettings() {
         MolaCodeSwitchRow("Encrypt Hidden & Deleted", encrypt, hasCode) {
             toggle("mola_code_encrypt", it)
         }
-        WallpaperDivider()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    enabled = hasCode
-                ) {
-                    autoLockPickerOpen = true
-                }
-                .padding(horizontal = 18.dp, vertical = 15.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Auto Lock",
-                    color = AppTheme.text,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Lock Mola Code after leaving Mola",
-                    color = GrayColor,
-                    fontSize = 13.sp
-                )
-            }
-            Text(
-                text = autoLockLabel(autoLockSeconds),
-                color = GrayColor,
-                fontSize = 15.sp
-            )
-            Text(text = " ›", color = GrayColor, fontSize = 24.sp)
-        }
         if (hasCode) {
             WallpaperDivider()
             Row(
@@ -601,61 +592,6 @@ fun MolaCodeSettings() {
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
     )
-
-    if (autoLockPickerOpen) {
-        Dialog(
-            onDismissRequest = { autoLockPickerOpen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = 28.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(AppTheme.card)
-                    .padding(vertical = 10.dp)
-            ) {
-                Text(
-                    text = "Auto Lock",
-                    color = AppTheme.text,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                )
-                for (seconds in listOf(0, 5, 15, 30, 60, 300, 900, -1)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                autoLockSeconds = seconds
-                                MolaCode.setAutoLockSeconds(context, seconds)
-                                autoLockPickerOpen = false
-                            }
-                            .padding(horizontal = 20.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = autoLockLabel(seconds),
-                            color = AppTheme.text,
-                            fontSize = 16.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (seconds == autoLockSeconds) {
-                            Text(
-                                text = "✓",
-                                color = Color(0xFF409CFF),
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     val activePad = padMode
     if (activePad != null) {
@@ -697,7 +633,40 @@ fun MolaCodeSettings() {
 fun MolaAdvanceSecuritySettings() {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(MolaAdvanceSecurity.enabled(context)) }
-    var codePrompt by remember { mutableStateOf(false) }
+    var hasCode by remember { mutableStateOf(MolaCode.hasCode(context)) }
+    var autoLock by remember { mutableStateOf(MolaCode.autoLockEnabled(context)) }
+    var autoLockSeconds by remember { mutableStateOf(MolaCode.autoLockSeconds(context)) }
+    var autoLockPickerOpen by remember { mutableStateOf(false) }
+    var intruder by remember { mutableStateOf(MolaIntruderPhoto.enabled(context)) }
+    var frontAndBack by remember { mutableStateOf(MolaIntruderPhoto.frontAndBack(context)) }
+    var wrongAttempts by remember { mutableStateOf(MolaIntruderPhoto.wrongAttempts(context)) }
+    var cameraPickerOpen by remember { mutableStateOf(false) }
+    var attemptsPickerOpen by remember { mutableStateOf(false) }
+    var photosOpen by remember { mutableStateOf(false) }
+    var photoCount by remember { mutableStateOf(MolaIntruderPhoto.photos(context).size) }
+    var codePrompt by remember { mutableStateOf(0) }
+    val cameraPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            intruder = true
+            MolaIntruderPhoto.setEnabled(context, true)
+        }
+    }
+    val codeGeneration by MolaCode.codeGeneration.collectAsState()
+
+    LaunchedEffect(codeGeneration) {
+        hasCode = MolaCode.hasCode(context)
+        autoLock = MolaCode.autoLockEnabled(context)
+        autoLockSeconds = MolaCode.autoLockSeconds(context)
+        intruder = MolaIntruderPhoto.enabled(context)
+        photoCount = MolaIntruderPhoto.photos(context).size
+    }
+
+    LaunchedEffect(codePrompt) {
+        photoCount = MolaIntruderPhoto.photos(context).size
+    }
+
     fun setEnabled(value: Boolean) {
         enabled = value
         MolaAdvanceSecurity.setEnabled(context, value)
@@ -707,6 +676,21 @@ fun MolaAdvanceSecuritySettings() {
         }
         MolaAdvanceSecurity.apply((activityContext as? Activity)?.window, value)
     }
+
+    fun setIntruder(value: Boolean) {
+        intruder = value
+        MolaIntruderPhoto.setEnabled(context, value)
+    }
+
+    fun setAutoLock(value: Boolean) {
+        autoLock = value
+        MolaCode.setAutoLockEnabled(context, value)
+        if (value && autoLockSeconds < 0) {
+            autoLockSeconds = 0
+            MolaCode.setAutoLockSeconds(context, 0)
+        }
+    }
+
     Text(
         text = "Mola Advance Security",
         color = GrayColor,
@@ -722,11 +706,179 @@ fun MolaAdvanceSecuritySettings() {
         key(enabled, codePrompt) {
             MolaCodeSwitchRow("Block Screenshots & Recording", enabled, true) { value ->
                 if (!value && MolaCode.hasCode(context)) {
-                    codePrompt = true
+                    codePrompt = 1
                 } else {
                     setEnabled(value)
                 }
             }
+        }
+        WallpaperDivider()
+        key(autoLock, hasCode, codePrompt) {
+            MolaCodeSwitchRow(
+                name = "Auto Lock",
+                checked = autoLock,
+                enabled = hasCode,
+                description = "Lock Mola Code after leaving Mola. Set a Mola Code first to turn this on."
+            ) { value ->
+                if (value) {
+                    setAutoLock(true)
+                } else {
+                    codePrompt = 2
+                }
+            }
+        }
+        WallpaperDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = autoLock
+                ) {
+                    autoLockPickerOpen = true
+                }
+                .padding(horizontal = 18.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Lock After",
+                    color = if (autoLock) AppTheme.text else GrayColor,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "How long after leaving Mola before the code locks again",
+                    color = GrayColor,
+                    fontSize = 13.sp
+                )
+            }
+            Text(
+                text = autoLockLabel(autoLockSeconds),
+                color = GrayColor,
+                fontSize = 15.sp
+            )
+            Text(text = " \u203a", color = GrayColor, fontSize = 24.sp)
+        }
+        WallpaperDivider()
+        key(intruder, hasCode, codePrompt) {
+            MolaCodeSwitchRow(
+                name = "Intruder Photo",
+                checked = intruder,
+                enabled = hasCode,
+                description = "Take a photo when the Mola Code is entered incorrectly. Set a Mola Code first to turn this on."
+            ) { value ->
+                if (!value) {
+                    codePrompt = 3
+                } else if (MolaIntruderPhoto.hasCameraPermission(context)) {
+                    setIntruder(true)
+                } else {
+                    cameraPermission.launch(Manifest.permission.CAMERA)
+                }
+            }
+        }
+        WallpaperDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = intruder
+                ) {
+                    cameraPickerOpen = true
+                }
+                .padding(horizontal = 18.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Camera",
+                    color = if (intruder) AppTheme.text else GrayColor,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Which camera takes the intruder photo",
+                    color = GrayColor,
+                    fontSize = 13.sp
+                )
+            }
+            Text(
+                text = if (frontAndBack) "Front & Back" else "Front",
+                color = GrayColor,
+                fontSize = 15.sp
+            )
+            Text(text = " \u203a", color = GrayColor, fontSize = 24.sp)
+        }
+        WallpaperDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = intruder
+                ) {
+                    attemptsPickerOpen = true
+                }
+                .padding(horizontal = 18.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Wrong Attempts",
+                    color = if (intruder) AppTheme.text else GrayColor,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Take the photo after this many wrong codes",
+                    color = GrayColor,
+                    fontSize = 13.sp
+                )
+            }
+            Text(
+                text = if (wrongAttempts == 1) "1 attempt" else "$wrongAttempts attempts",
+                color = GrayColor,
+                fontSize = 15.sp
+            )
+            Text(text = " \u203a", color = GrayColor, fontSize = 24.sp)
+        }
+        WallpaperDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = photoCount > 0
+                ) {
+                    photosOpen = true
+                }
+                .padding(horizontal = 18.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Intruder Photos",
+                    color = if (photoCount > 0) AppTheme.text else GrayColor,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Photos taken after wrong Mola Code attempts",
+                    color = GrayColor,
+                    fontSize = 13.sp
+                )
+            }
+            Text(
+                text = photoCount.toString(),
+                color = GrayColor,
+                fontSize = 15.sp
+            )
+            Text(text = " \u203a", color = GrayColor, fontSize = 24.sp)
         }
     }
     Text(
@@ -735,25 +887,255 @@ fun MolaAdvanceSecuritySettings() {
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
     )
-    if (codePrompt) {
+    if (autoLockPickerOpen) {
+        Dialog(
+            onDismissRequest = { autoLockPickerOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 28.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AppTheme.card)
+                    .padding(vertical = 10.dp)
+            ) {
+                Text(
+                    text = "Auto Lock",
+                    color = AppTheme.text,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+                for (seconds in listOf(0, 5, 15, 30, 60, 300, 900)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                autoLockSeconds = seconds
+                                MolaCode.setAutoLockSeconds(context, seconds)
+                                autoLockPickerOpen = false
+                            }
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = autoLockLabel(seconds),
+                            color = AppTheme.text,
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (seconds == autoLockSeconds) {
+                            Text(
+                                text = "\u2713",
+                                color = Color(0xFF409CFF),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (cameraPickerOpen) {
+        AdvancePickerDialog(
+            title = "Camera",
+            options = listOf("Front", "Front & Back"),
+            selected = if (frontAndBack) 1 else 0,
+            onDismiss = { cameraPickerOpen = false }
+        ) { index ->
+            frontAndBack = index == 1
+            MolaIntruderPhoto.setFrontAndBack(context, frontAndBack)
+            cameraPickerOpen = false
+        }
+    }
+    if (attemptsPickerOpen) {
+        AdvancePickerDialog(
+            title = "Wrong Attempts",
+            options = listOf("1 attempt", "2 attempts", "3 attempts"),
+            selected = wrongAttempts - 1,
+            onDismiss = { attemptsPickerOpen = false }
+        ) { index ->
+            wrongAttempts = index + 1
+            MolaIntruderPhoto.setWrongAttempts(context, wrongAttempts)
+            attemptsPickerOpen = false
+        }
+    }
+    if (photosOpen) {
+        Dialog(
+            onDismissRequest = { photosOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            val photos = remember(photoCount) { MolaIntruderPhoto.photos(context) }
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 28.dp, vertical = 40.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AppTheme.card)
+                    .padding(vertical = 10.dp)
+            ) {
+                Text(
+                    text = "Intruder Photos",
+                    color = AppTheme.text,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp)
+                ) {
+                    for (photo in photos) {
+                        val bitmap = remember(photo.absolutePath, photo.lastModified()) {
+                            val options = android.graphics.BitmapFactory.Options().apply {
+                                inSampleSize = 2
+                            }
+                            android.graphics.BitmapFactory.decodeFile(
+                                photo.absolutePath,
+                                options
+                            )
+                        }
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                        }
+                        Text(
+                            text = java.text.SimpleDateFormat(
+                                "d MMMM yyyy, HH:mm",
+                                java.util.Locale.US
+                            ).format(java.util.Date(photo.lastModified())) +
+                                if (photo.name.contains("_back")) " \u00b7 Back" else " \u00b7 Front",
+                            color = GrayColor,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            MolaIntruderPhoto.deleteAll(context)
+                            photoCount = 0
+                            photosOpen = false
+                        }
+                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Delete All",
+                        color = Color(0xFFFF453A),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+    if (codePrompt != 0) {
         Dialog(
             onDismissRequest = {
-                codePrompt = false
+                codePrompt = 0
             },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             MolaCodePad(
                 initialMode = MolaCodeMode.Unlock,
                 title = "Mola Code",
-                message = "Enter your Mola Code to turn off Block Screenshots & Recording.",
+                message = when (codePrompt) {
+                    1 -> "Enter your Mola Code to turn off Block Screenshots & Recording."
+                    3 -> "Enter your Mola Code to turn off Intruder Photo."
+                    else -> "Enter your Mola Code to turn off Auto Lock."
+                },
                 onDone = {
-                    codePrompt = false
-                    setEnabled(false)
+                    val action = codePrompt
+                    codePrompt = 0
+                    when (action) {
+                        1 -> setEnabled(false)
+                        3 -> setIntruder(false)
+                        else -> setAutoLock(false)
+                    }
                 },
                 onCancel = {
-                    codePrompt = false
+                    codePrompt = 0
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun AdvancePickerDialog(
+    title: String,
+    options: List<String>,
+    selected: Int,
+    onDismiss: () -> Unit,
+    onPick: (Int) -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 28.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(AppTheme.card)
+                .padding(vertical = 10.dp)
+        ) {
+            Text(
+                text = title,
+                color = AppTheme.text,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+            )
+            for ((index, option) in options.withIndex()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            onPick(index)
+                        }
+                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = option,
+                        color = AppTheme.text,
+                        fontSize = 16.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (index == selected) {
+                        Text(
+                            text = "\u2713",
+                            color = Color(0xFF409CFF),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -763,6 +1145,7 @@ private fun MolaCodeSwitchRow(
     name: String,
     checked: Boolean,
     enabled: Boolean,
+    description: String? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -771,13 +1154,21 @@ private fun MolaCodeSwitchRow(
             .padding(horizontal = 18.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = name,
-            color = AppTheme.text,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = name,
+                color = AppTheme.text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (description != null) {
+                Text(
+                    text = description,
+                    color = GrayColor,
+                    fontSize = 13.sp
+                )
+            }
+        }
         Spacer(modifier = Modifier.width(12.dp))
         LiquidSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }

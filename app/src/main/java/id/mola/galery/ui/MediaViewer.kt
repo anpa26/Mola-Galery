@@ -150,7 +150,6 @@ import id.mola.galery.data.personNameForUri
 import id.mola.galery.data.readMediaLocation
 import id.mola.galery.data.setPersonName
 import id.mola.galery.data.ViewerImageCache
-import id.mola.galery.data.ViewerImprove
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
@@ -1608,9 +1607,6 @@ fun ZoomableImage(
     var decoded by remember(item.uri) {
         mutableStateOf<Bitmap?>(ViewerImageCache.get(item, targetLongPx))
     }
-    var improved by remember(item.uri) {
-        mutableStateOf<Bitmap?>(ViewerImprove.get(item, targetLongPx))
-    }
     var boxSize by remember(item.uri) { mutableStateOf(IntSize.Zero) }
     fun clampOffset(candidate: Offset, forScale: Float): Offset {
         if (forScale <= 1f || boxSize.width <= 0 || boxSize.height <= 0) {
@@ -1686,23 +1682,6 @@ fun ZoomableImage(
             onHdrState(gainmap, wideGamut)
         }
     }
-    LaunchedEffect(item.uri, decoded, isCurrent, targetLongPx) {
-        val bitmap = decoded ?: return@LaunchedEffect
-        if (!isCurrent) return@LaunchedEffect
-        ViewerImprove.get(item, targetLongPx)?.let {
-            improved = it
-            return@LaunchedEffect
-        }
-        if (!ViewerImprove.isAvailable(context)) return@LaunchedEffect
-        if (bitmap.hasAlpha() || bitmap.colorSpace?.isWideGamut == true) {
-            return@LaunchedEffect
-        }
-        if (Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()) {
-            return@LaunchedEffect
-        }
-        val result = ViewerImprove.load(context, item, targetLongPx, bitmap)
-        if (result != null) improved = result
-    }
     val scaleBucket = (scale * 4).toInt()
     val offsetBucketX = (offset.x / 64f).toInt()
     val offsetBucketY = (offset.y / 64f).toInt()
@@ -1765,11 +1744,6 @@ fun ZoomableImage(
         animationSpec = tween(180),
         label = "viewerSharpAlpha"
     )
-    val improveAlpha by animateFloatAsState(
-        targetValue = if (improved != null && scale < 1.1f) 1f else 0f,
-        animationSpec = tween(180),
-        label = "viewerImproveAlpha"
-    )
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1811,20 +1785,6 @@ fun ZoomableImage(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = sharpAlpha }
-                )
-            }
-            val improvedBitmap = improved
-            if (improvedBitmap != null && !improvedBitmap.isRecycled &&
-                improveAlpha > 0.01f
-            ) {
-                Image(
-                    bitmap = improvedBitmap.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    colorFilter = colorFilter,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = improveAlpha }
                 )
             }
             if (scale >= 1.1f && tiles.isNotEmpty() &&

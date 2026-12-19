@@ -70,7 +70,7 @@ object MolaCodeSession {
         pendingLock = null
         val backgroundedAt = backgroundedAtMs
         backgroundedAtMs = 0L
-        if (backgroundedAt <= 0L || !MolaCode.hasCode(context)) return
+        if (backgroundedAt <= 0L || !MolaCode.autoLockEnabled(context)) return
         val delaySeconds = MolaCode.autoLockSeconds(context)
         if (delaySeconds < 0) return
         val elapsedMs = SystemClock.elapsedRealtime() - backgroundedAt
@@ -83,7 +83,7 @@ object MolaCodeSession {
         resumedActivities = (resumedActivities - 1).coerceAtLeast(0)
         if (resumedActivities > 0) return
         backgroundedAtMs = SystemClock.elapsedRealtime()
-        if (!MolaCode.hasCode(context)) return
+        if (!MolaCode.autoLockEnabled(context)) return
         val delaySeconds = MolaCode.autoLockSeconds(context)
         when {
             delaySeconds < 0 -> Unit
@@ -102,6 +102,9 @@ object MolaCodeSession {
 }
 
 object MolaCode {
+    private val mutableCodeGeneration = MutableStateFlow(0)
+    val codeGeneration: StateFlow<Int> = mutableCodeGeneration
+
     private const val ITERATIONS = 210000
     private const val PREF_SALT = "mola_code_salt"
     private const val PREF_WRAPPED_KEY = "mola_code_wrapped_key"
@@ -124,6 +127,18 @@ object MolaCode {
 
     fun encryptionEnabled(context: Context): Boolean =
         hasCode(context) && prefs(context).getBoolean("mola_code_encrypt", true)
+
+    fun autoLockEnabled(context: Context): Boolean =
+        hasCode(context) && prefs(context).getBoolean(
+            "mola_code_auto_lock_enabled",
+            autoLockSeconds(context) >= 0
+        )
+
+    fun setAutoLockEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit()
+            .putBoolean("mola_code_auto_lock_enabled", enabled)
+            .apply()
+    }
 
     fun autoLockSeconds(context: Context): Int =
         prefs(context).getInt("mola_code_auto_lock_seconds", 0)
@@ -184,8 +199,13 @@ object MolaCode {
                     .putString(PREF_WRAPPED_KEY, wrapped)
                     .putInt(PREF_ITERATIONS, ITERATIONS)
                     .putBoolean("mola_code_encrypt", true)
+                    .putBoolean("mola_code_auto_lock_enabled", false)
+                    .putInt("mola_code_auto_lock_seconds", 0)
                     .commit()
-                if (saved) MolaCodeSession.unlock(vaultKey)
+                if (saved) {
+                    MolaCodeSession.unlock(vaultKey)
+                    mutableCodeGeneration.value++
+                }
                 saved
             } finally {
                 kek.fill(0)
@@ -228,9 +248,13 @@ object MolaCode {
             .putBoolean("mola_code_hidden", false)
             .putBoolean("mola_code_trash", false)
             .putBoolean("mola_code_encrypt", false)
+            .putBoolean("mola_code_auto_lock_enabled", false)
             .putInt("mola_code_auto_lock_seconds", 0)
+            .putBoolean("mola_intruder_photo", false)
+            .putInt("mola_intruder_wrong_count", 0)
             .commit()
         if (removed) {
+            mutableCodeGeneration.value++
             MolaVault.clearDecryptedCache(context)
             MolaCodeSession.lock()
         }
