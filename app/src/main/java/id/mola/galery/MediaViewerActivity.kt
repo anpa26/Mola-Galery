@@ -109,8 +109,14 @@ class MediaViewerActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        MolaCodeSession.onActivityResumed(this)
         AppTheme.applyWindowAppearance(this, forceBlack = true)
         MolaAdvanceSecurity.apply(this, window)
+    }
+
+    override fun onStop() {
+        MolaCodeSession.onActivityStopped(this)
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -199,6 +205,18 @@ class MediaViewerActivity : ComponentActivity() {
                             key(normalizedUri(uri)) {
                                 var unlocked by remember {
                                     mutableStateOf(!MolaCode.appLockEnabled(this@MediaViewerActivity))
+                                }
+                                val initialAutoLockGeneration = remember {
+                                    MolaCodeSession.autoLockGeneration.value
+                                }
+                                LaunchedEffect(Unit) {
+                                    MolaCodeSession.autoLockGeneration.collect { generation ->
+                                        if (generation > initialAutoLockGeneration &&
+                                            MolaCode.appLockEnabled(this@MediaViewerActivity)
+                                        ) {
+                                            unlocked = false
+                                        }
+                                    }
                                 }
                                 if (!unlocked) {
                                     MolaCodeLockScreen(

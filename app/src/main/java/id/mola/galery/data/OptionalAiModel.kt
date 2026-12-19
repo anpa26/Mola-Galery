@@ -72,7 +72,8 @@ abstract class OptionalModelPack(
     val tiers: Map<ModelTier, List<ModelFile>>,
     val displayName: String,
     val notificationId: Int,
-    val showCompute: Boolean = true
+    val showCompute: Boolean = true,
+    private val gateFilePaths: Set<String>? = null
 ) {
     val uniqueWorkName: String get() = "mola-model-download-$packKey"
 
@@ -115,10 +116,22 @@ abstract class OptionalModelPack(
         }
     }
 
+    private fun isGateDownloaded(context: Context, tier: ModelTier): Boolean {
+        val gatePaths = gateFilePaths ?: return isTierDownloaded(context, tier)
+        ensureIndexingSplitMigration(context)
+        return filesFor(tier)
+            .filter { it.path in gatePaths }
+            .all { modelFile ->
+                file(context, modelFile.path).let { f ->
+                    f.isFile && f.length() == modelFile.size
+                }
+            }
+    }
+
     fun downloadedTier(context: Context): ModelTier? =
         listOf(ModelTier.ULTRA, ModelTier.SMART, ModelTier.BALANCED, ModelTier.LIGHT)
             .filter { it in tiers }
-            .firstOrNull { isTierDownloaded(context, it) }
+            .firstOrNull { isGateDownloaded(context, it) }
 
     fun downloadedTiers(context: Context): List<ModelTier> =
         listOf(ModelTier.LIGHT, ModelTier.BALANCED, ModelTier.SMART, ModelTier.ULTRA)
@@ -491,6 +504,12 @@ private val indexingSpecialistFiles = listOf(
     )
 )
 
+private val viewerImproveFile = ModelFile(
+    "fsrcnn_x2.onnx", 37718L,
+    "https://raw.githubusercontent.com/opencv/opencv_extra/5.x/" +
+        "testdata/cv/dnn_superres/FSRCNN_x2.onnx"
+)
+
 object IndexingModel : OptionalModelPack(
     packKey = "indexing",
     dirName = "indexing",
@@ -498,8 +517,9 @@ object IndexingModel : OptionalModelPack(
     displayName = "Mola Indexing Feature",
     notificationId = MolaNotifications.INDEXING_DOWNLOAD_ID,
     showCompute = false,
+    gateFilePaths = indexingSpecialistFiles.map { it.path }.toSet(),
     tiers = mapOf(
-        ModelTier.LIGHT to indexingSpecialistFiles
+        ModelTier.LIGHT to indexingSpecialistFiles + viewerImproveFile
     )
 )
 

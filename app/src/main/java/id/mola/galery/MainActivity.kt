@@ -40,6 +40,7 @@ import id.mola.galery.ui.MolaScreen
 import id.mola.galery.ui.MolaCodeLockScreen
 import id.mola.galery.data.MolaAdvanceSecurity
 import id.mola.galery.data.MolaCode
+import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
 import id.mola.galery.util.crashFile
 import id.mola.galery.util.installCrashHandler
@@ -67,8 +68,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        MolaCodeSession.onActivityResumed(this)
         AppTheme.applyWindowAppearance(this)
         MolaAdvanceSecurity.apply(this, window)
+    }
+
+    override fun onStop() {
+        MolaCodeSession.onActivityStopped(this)
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -170,6 +177,18 @@ class MainActivity : ComponentActivity() {
                     var crashText by remember { mutableStateOf(initialCrashText) }
                     var appUnlocked by remember {
                         mutableStateOf(!MolaCode.appLockEnabled(this@MainActivity))
+                    }
+                    val initialAutoLockGeneration = remember {
+                        MolaCodeSession.autoLockGeneration.value
+                    }
+                    LaunchedEffect(Unit) {
+                        MolaCodeSession.autoLockGeneration.collect { generation ->
+                            if (generation > initialAutoLockGeneration &&
+                                MolaCode.appLockEnabled(this@MainActivity)
+                            ) {
+                                appUnlocked = false
+                            }
+                        }
                     }
                     val currentCrash = crashText
                     if (currentCrash != null) {

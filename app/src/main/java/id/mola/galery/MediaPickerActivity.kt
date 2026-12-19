@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import id.mola.galery.data.MolaAdvanceSecurity
 import id.mola.galery.data.MolaCode
+import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.isMolaHideName
 import id.mola.galery.data.loadMedia
@@ -170,8 +171,14 @@ private fun mimeTypeOf(item: MediaItem): String {
 class MediaPickerActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
+        MolaCodeSession.onActivityResumed(this)
         AppTheme.applyWindowAppearance(this)
         MolaAdvanceSecurity.apply(this, window)
+    }
+
+    override fun onStop() {
+        MolaCodeSession.onActivityStopped(this)
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -239,6 +246,18 @@ class MediaPickerActivity : ComponentActivity() {
                     Surface(modifier = Modifier.fillMaxSize(), color = AppTheme.bg) {
                         var unlocked by remember {
                             mutableStateOf(!MolaCode.appLockEnabled(this@MediaPickerActivity))
+                        }
+                        val initialAutoLockGeneration = remember {
+                            MolaCodeSession.autoLockGeneration.value
+                        }
+                        LaunchedEffect(Unit) {
+                            MolaCodeSession.autoLockGeneration.collect { generation ->
+                                if (generation > initialAutoLockGeneration &&
+                                    MolaCode.appLockEnabled(this@MediaPickerActivity)
+                                ) {
+                                    unlocked = false
+                                }
+                            }
                         }
                         if (!unlocked) {
                             MolaCodeLockScreen(

@@ -4,6 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
 import androidx.core.content.FileProvider
@@ -24,6 +27,8 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 object MolaCodeSession {
     @Volatile
@@ -31,6 +36,14 @@ object MolaCodeSession {
         private set
 
     val unlocked: Boolean get() = vaultKey != null
+
+    private val mutableAutoLockGeneration = MutableStateFlow(0)
+    val autoLockGeneration: StateFlow<Int> = mutableAutoLockGeneration
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var resumedActivities = 0
+    private var backgroundedAtMs = 0L
+    private var pendingLock: Runnable? = null
 
     fun unlock(key: ByteArray) {
         lock()
@@ -40,6 +53,51 @@ object MolaCodeSession {
     fun lock() {
         vaultKey?.fill(0)
         vaultKey = null
+    }
+
+    private fun autoLock(context: Context) {
+        lock()
+        mutableAutoLockGeneration.value++
+        val appContext = context.applicationContext
+        Thread {
+            runCatching { MolaVault.clearDecryptedCache(appContext) }
+        }.start()
+    }
+
+    fun onActivityResumed(context: Context) {
+        resumedActivities++
+        pendingLock?.let { handler.removeCallbacks(it) }
+        pendingLock = null
+        val backgroundedAt = backgroundedAtMs
+        backgroundedAtMs = 0L
+        if (backgroundedAt <= 0L || !MolaCode.hasCode(context)) return
+        val delaySeconds = MolaCode.autoLockSeconds(context)
+        if (delaySeconds < 0) return
+        val elapsedMs = SystemClock.elapsedRealtime() - backgroundedAt
+        if (elapsedMs >= delaySeconds * 1000L) {
+            autoLock(context)
+        }
+    }
+
+    fun onActivityStopped(context: Context) {
+        resumedActivities = (resumedActivities - 1).coerceAtLeast(0)
+        if (resumedActivities > 0) return
+        backgroundedAtMs = SystemClock.elapsedRealtime()
+        if (!MolaCode.hasCode(context)) return
+        val delaySeconds = MolaCode.autoLockSeconds(context)
+        when {
+            delaySeconds < 0 -> Unit
+            delaySeconds == 0 -> autoLock(context)
+            else -> {
+                val appContext = context.applicationContext
+                val runnable = Runnable {
+                    pendingLock = null
+                    if (resumedActivities == 0) autoLock(appContext)
+                }
+                pendingLock = runnable
+                handler.postDelayed(runnable, delaySeconds * 1000L)
+            }
+        }
     }
 }
 
@@ -66,6 +124,15 @@ object MolaCode {
 
     fun encryptionEnabled(context: Context): Boolean =
         hasCode(context) && prefs(context).getBoolean("mola_code_encrypt", true)
+
+    fun autoLockSeconds(context: Context): Int =
+        prefs(context).getInt("mola_code_auto_lock_seconds", 0)
+
+    fun setAutoLockSeconds(context: Context, seconds: Int) {
+        prefs(context).edit()
+            .putInt("mola_code_auto_lock_seconds", seconds)
+            .apply()
+    }
 
     private fun deriveKek(code: String, salt: ByteArray, iterations: Int): ByteArray {
         val spec = PBEKeySpec(code.toCharArray(), salt, iterations, 256)
@@ -161,6 +228,7 @@ object MolaCode {
             .putBoolean("mola_code_hidden", false)
             .putBoolean("mola_code_trash", false)
             .putBoolean("mola_code_encrypt", false)
+            .putInt("mola_code_auto_lock_seconds", 0)
             .commit()
         if (removed) {
             MolaVault.clearDecryptedCache(context)

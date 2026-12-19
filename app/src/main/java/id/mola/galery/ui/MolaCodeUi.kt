@@ -403,6 +403,14 @@ private fun MolaCodePad(
     }
 }
 
+private fun autoLockLabel(seconds: Int): String = when {
+    seconds < 0 -> "Never"
+    seconds == 0 -> "Immediately"
+    seconds < 60 -> "$seconds seconds"
+    seconds == 60 -> "1 minute"
+    else -> "${seconds / 60} minutes"
+}
+
 @Composable
 fun MolaCodeSettings() {
     val context = LocalContext.current
@@ -422,6 +430,10 @@ fun MolaCodeSettings() {
     var encrypt by remember {
         mutableStateOf(hasCode && prefs.getBoolean("mola_code_encrypt", true))
     }
+    var autoLockSeconds by remember {
+        mutableStateOf(MolaCode.autoLockSeconds(context))
+    }
+    var autoLockPickerOpen by remember { mutableStateOf(false) }
     var padMode by remember { mutableStateOf<MolaCodeMode?>(null) }
 
     LaunchedEffect(hasCode) {
@@ -430,11 +442,13 @@ fun MolaCodeSettings() {
             hiddenLock = false
             trashLock = false
             encrypt = false
+            autoLockSeconds = 0
             prefs.edit()
                 .putBoolean("mola_code_app", false)
                 .putBoolean("mola_code_hidden", false)
                 .putBoolean("mola_code_trash", false)
                 .putBoolean("mola_code_encrypt", false)
+                .putInt("mola_code_auto_lock_seconds", 0)
                 .apply()
         }
     }
@@ -522,6 +536,40 @@ fun MolaCodeSettings() {
         MolaCodeSwitchRow("Encrypt Hidden & Deleted", encrypt, hasCode) {
             toggle("mola_code_encrypt", it)
         }
+        WallpaperDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = hasCode
+                ) {
+                    autoLockPickerOpen = true
+                }
+                .padding(horizontal = 18.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Auto Lock",
+                    color = AppTheme.text,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Lock Mola Code after leaving Mola",
+                    color = GrayColor,
+                    fontSize = 13.sp
+                )
+            }
+            Text(
+                text = autoLockLabel(autoLockSeconds),
+                color = GrayColor,
+                fontSize = 15.sp
+            )
+            Text(text = " ›", color = GrayColor, fontSize = 24.sp)
+        }
         if (hasCode) {
             WallpaperDivider()
             Row(
@@ -553,6 +601,61 @@ fun MolaCodeSettings() {
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
     )
+
+    if (autoLockPickerOpen) {
+        Dialog(
+            onDismissRequest = { autoLockPickerOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 28.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AppTheme.card)
+                    .padding(vertical = 10.dp)
+            ) {
+                Text(
+                    text = "Auto Lock",
+                    color = AppTheme.text,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+                for (seconds in listOf(0, 5, 15, 30, 60, 300, 900, -1)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                autoLockSeconds = seconds
+                                MolaCode.setAutoLockSeconds(context, seconds)
+                                autoLockPickerOpen = false
+                            }
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = autoLockLabel(seconds),
+                            color = AppTheme.text,
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (seconds == autoLockSeconds) {
+                            Text(
+                                text = "✓",
+                                color = Color(0xFF409CFF),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val activePad = padMode
     if (activePad != null) {

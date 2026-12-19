@@ -882,6 +882,17 @@ fun MolaScreen() {
             if (vaultLoaded != vaultHiddenItems) vaultHiddenItems = vaultLoaded
         }
     }
+    val initialAutoLockGeneration = remember {
+        MolaCodeSession.autoLockGeneration.value
+    }
+    LaunchedEffect(Unit) {
+        MolaCodeSession.autoLockGeneration.collect { generation ->
+            if (generation > initialAutoLockGeneration) {
+                showHidden = false
+                showTrash = false
+            }
+        }
+    }
     var wasVaultAreaOpen by remember { mutableStateOf(false) }
     LaunchedEffect(showHidden, showTrash) {
         if (showHidden || showTrash) {
