@@ -507,9 +507,9 @@ private val indexingSpecialistFiles = listOf(
         "https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/yolo11n.onnx"
     ),
     ModelFile(
-        "face.onnx", 14805514L,
+        "face.onnx", 7277264L,
         "https://huggingface.co/yakhyo/uniface-weights/resolve/main/" +
-            "edgeface_s_gamma_05.onnx"
+            "edgeface_xs_gamma_06.onnx"
     ),
     ModelFile(
         "screenshot.onnx", 17432378L,

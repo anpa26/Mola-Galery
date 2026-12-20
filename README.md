@@ -130,7 +130,7 @@ Hold your profile picture at the top of Collections to open the hidden settings 
 - **Font** — pick the lettering used across the whole app, from the built-in choices, or import your own font file with the + button. Imported fonts can be deleted again at any time.
 - **People & Pets** — reset the face groups stored on your phone and scan again. Your photos and videos are not deleted.
 - **Optional Model** — download only the smart features you want, and delete them again to free up space. Downloads can be paused and resumed, and deleting removes only the size you selected:
-  - **Mola Indexing Feature** (about 66 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded.
+  - **Mola Indexing Feature** (about 59 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded.
   - **Mola Enhance Feature** — Light (about 2 MB), Balanced (about 5 MB), or Smart (about 6 MB) for clearer, bigger photos. Bigger sizes are smarter but heavier.
   - **Mola Stabilizer Feature** — Light (about 6 MB), Balanced (about 16 MB), or Smart (about 30 MB) for steadier videos.
   - **Mola Eraser Feature** — Light (about 61 MB), Balanced (about 170 MB), Smart (about 208 MB), or Ultra (about 309 MB) for removing objects from photos.

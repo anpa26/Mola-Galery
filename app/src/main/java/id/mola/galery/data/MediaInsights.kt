@@ -218,7 +218,7 @@ fun reverseGeocodePlace(context: Context, lat: Double, lng: Double): String? {
 
 private fun embeddingsFile(context: Context): File = File(context.filesDir, "face_embeddings.txt")
 
-private const val FACE_MODEL_MARKER = "edgeface-s-v19"
+private const val FACE_MODEL_MARKER = "edgeface-xs-v20"
 
 private fun faceModelMarker(context: Context, key: String): String? =
     context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
@@ -293,7 +293,7 @@ fun loadProfileFaceEmbedding(context: Context): FloatArray? {
 }
 
 private fun profileFaceModelKey(context: Context): String =
-    "indexing-v19-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
+    "indexing-v20-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
 
 fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
     val file = profileFaceFile(context)
@@ -2571,13 +2571,13 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v19:" + key) in faceScanned
+        val faceCached = ("v20:" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v19:" + key &&
+            it.endsWith(":" + key) && it != "v20:" + key &&
                 it != "analysis-v16:" + key &&
-                (it.startsWith("v18") || it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
+                (it.startsWith("v19") || it.startsWith("v18") || it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
                     it.startsWith("v10") || it.startsWith("v11") || it.startsWith("v15") || it.startsWith("v16") ||
                     it.startsWith("analysis-v10") || it.startsWith("analysis-v11") ||
                     it.startsWith("analysis-v15"))
@@ -2796,7 +2796,7 @@ private suspend fun scanMediaInsightsLocked(
                             embeddings.remove(uri)
                         }
                     }
-                    faceScanned.add("v19:" + work.key)
+                    faceScanned.add("v20:" + work.key)
                     if (vision.analysis != null) {
                         photoAnalysis[uri] = vision.analysis
                         analysisFailed.remove(work.key)
@@ -3068,7 +3068,7 @@ suspend fun fastFaceIndex(
                     }
                 }
                 faceScanned.remove("fastface-v1:" + scanKey(item))
-                faceScanned.add("v19:" + scanKey(item))
+                faceScanned.add("v20:" + scanKey(item))
                 done++
                 val percent = done * 100 / pending.size
                 if (percent != lastPercent) {
