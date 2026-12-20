@@ -4,7 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -178,6 +180,7 @@ class MainActivity : ComponentActivity() {
                     var appUnlocked by remember {
                         mutableStateOf(!MolaCode.appLockEnabled(this@MainActivity))
                     }
+                    var everUnlocked by remember { mutableStateOf(appUnlocked) }
                     val initialAutoLockGeneration = remember {
                         MolaCodeSession.autoLockGeneration.value
                     }
@@ -196,21 +199,30 @@ class MainActivity : ComponentActivity() {
                             crashFile(this@MainActivity).delete()
                             crashText = null
                         }
-                    } else if (!appUnlocked) {
-                        MolaCodeLockScreen(
-                            title = "Mola Code",
-                            message = "Enter your Mola Code to open Mola Galery.",
-                            onUnlocked = { appUnlocked = true }
-                        )
                     } else {
-                        LaunchedEffect(Unit) {
-                            Log.d(
-                                "MolaStartup",
-                                "first composition +" +
-                                    (android.os.SystemClock.elapsedRealtime() - startMs) + "ms"
-                            )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (everUnlocked) {
+                                LaunchedEffect(Unit) {
+                                    Log.d(
+                                        "MolaStartup",
+                                        "first composition +" +
+                                            (android.os.SystemClock.elapsedRealtime() - startMs) + "ms"
+                                    )
+                                }
+                                MolaScreen()
+                            }
+                            if (!appUnlocked) {
+                                BackHandler { }
+                                MolaCodeLockScreen(
+                                    title = "Mola Code",
+                                    message = "Enter your Mola Code to open Mola Galery.",
+                                    onUnlocked = {
+                                        appUnlocked = true
+                                        everUnlocked = true
+                                    }
+                                )
+                            }
                         }
-                        MolaScreen()
                     }
                 }
                 }

@@ -59,17 +59,18 @@ class IndexingWorker(
         var foregroundJob: Job? = null
         var foregroundStarted = false
         var scanStartedAtMs = 0L
-        var latestPercent = 0
+        var latestPercent = 0f
+        var scanComplete = false
         MolaProgressService.registerCancel(MolaNotifications.INDEXING_ID) {
             WorkManager.getInstance(applicationContext).cancelUniqueWork("mola-indexing")
         }
         try {
-            scanMediaInsights(
+            val result = scanMediaInsights(
                 applicationContext,
                 visible,
                 onScanActive = { scanning, progress ->
                     if (scanning) {
-                        latestPercent = (progress * 100).toInt().coerceIn(0, 100)
+                        latestPercent = (progress * 100f).coerceIn(0f, 100f)
                         if (scanStartedAtMs == 0L) {
                             scanStartedAtMs = System.currentTimeMillis()
                             foregroundJob = scope.launch {
@@ -87,14 +88,28 @@ class IndexingWorker(
                 setProgressAsync(
                     workDataOf(
                         "scanning" to updated.scanning,
-                        "progress" to (updated.progress * 100).toInt()
+                        "progress" to (updated.progress * 100f).coerceIn(0f, 100f)
                     )
                 )
             }
+            scanComplete = result.complete && scanStartedAtMs > 0L
+            if (!result.complete) {
+                Log.d("MolaInsights", "worker incomplete, will retry")
+                return Result.retry()
+            }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            Log.d("MolaInsights", "worker cancelled")
+            throw error
+        } catch (error: Throwable) {
+            Log.d(
+                "MolaInsights",
+                "worker failed " + error.javaClass.simpleName + ": " + error.message
+            )
+            return Result.retry()
         } finally {
             foregroundJob?.cancel()
             MolaProgressService.unregisterCancel(MolaNotifications.INDEXING_ID)
-            if (foregroundStarted && scanStartedAtMs > 0L &&
+            if (scanComplete && foregroundStarted &&
                 System.currentTimeMillis() - scanStartedAtMs >= 15000
             ) {
                 MolaNotifications.showCompletion(
@@ -103,13 +118,18 @@ class IndexingWorker(
                     "Indexing complete",
                     "People, pets, places, and search are up to date"
                 )
+            } else if (foregroundStarted) {
+                MolaNotifications.cancel(
+                    applicationContext,
+                    MolaNotifications.INDEXING_ID
+                )
             }
         }
         Log.d("MolaInsights", "worker done")
         return Result.success()
     }
 
-    private fun notifyProgress(percent: Int) {
+    private fun notifyProgress(percent: Float) {
         MolaNotifications.notifyProgress(
             applicationContext,
             MolaNotifications.INDEXING_ID,

@@ -40,12 +40,29 @@ object MolaNotifications {
         channelEnsured = true
     }
 
+    fun percentLabel(percent: Float): String {
+        val clamped = percent.coerceIn(0f, 100f)
+        return if (clamped < 10f) {
+            String.format(java.util.Locale.US, "%.1f%%", clamped)
+        } else {
+            "${clamped.toInt()}%"
+        }
+    }
+
     fun buildProgress(
         context: Context,
         id: Int,
         title: String,
         text: String,
         percent: Int
+    ): Notification = buildProgress(context, id, title, text, percent.toFloat())
+
+    fun buildProgress(
+        context: Context,
+        id: Int,
+        title: String,
+        text: String,
+        percent: Float
     ): Notification {
         ensureChannel(context)
         val openIntent = PendingIntent.getActivity(
@@ -70,8 +87,8 @@ object MolaNotifications {
             .setContentTitle(title)
         if (text.isNotBlank()) builder.setContentText(text)
         return builder
-            .setSubText("$percent%")
-            .setProgress(100, percent.coerceIn(0, 100), false)
+            .setSubText(percentLabel(percent))
+            .setProgress(1000, (percent.coerceIn(0f, 100f) * 10).toInt(), false)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -81,7 +98,10 @@ object MolaNotifications {
             .build()
     }
 
-    fun notifyProgress(context: Context, id: Int, title: String, text: String, percent: Int) {
+    fun notifyProgress(context: Context, id: Int, title: String, text: String, percent: Int) =
+        notifyProgress(context, id, title, text, percent.toFloat())
+
+    fun notifyProgress(context: Context, id: Int, title: String, text: String, percent: Float) {
         runCatching {
             context.getSystemService(NotificationManager::class.java)?.notify(
                 id,

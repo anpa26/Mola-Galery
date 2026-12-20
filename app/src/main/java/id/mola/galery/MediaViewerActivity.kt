@@ -206,6 +206,7 @@ class MediaViewerActivity : ComponentActivity() {
                                 var unlocked by remember {
                                     mutableStateOf(!MolaCode.appLockEnabled(this@MediaViewerActivity))
                                 }
+                                var everUnlocked by remember { mutableStateOf(unlocked) }
                                 val initialAutoLockGeneration = remember {
                                     MolaCodeSession.autoLockGeneration.value
                                 }
@@ -218,19 +219,26 @@ class MediaViewerActivity : ComponentActivity() {
                                         }
                                     }
                                 }
-                                if (!unlocked) {
-                                    MolaCodeLockScreen(
-                                        title = "Mola Code",
-                                        message = "Enter your Mola Code to open Mola Viewer.",
-                                        onUnlocked = { unlocked = true },
-                                        onCancel = { finish() }
-                                    )
-                                } else {
-                                    ViewerScreen(
-                                        intent = currentIntent,
-                                        uri = uri,
-                                        onClose = { finish() }
-                                    )
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    if (everUnlocked) {
+                                        ViewerScreen(
+                                            intent = currentIntent,
+                                            uri = uri,
+                                            onClose = { finish() }
+                                        )
+                                    }
+                                    if (!unlocked) {
+                                        BackHandler { finish() }
+                                        MolaCodeLockScreen(
+                                            title = "Mola Code",
+                                            message = "Enter your Mola Code to open Mola Viewer.",
+                                            onUnlocked = {
+                                                unlocked = true
+                                                everUnlocked = true
+                                            },
+                                            onCancel = { finish() }
+                                        )
+                                    }
                                 }
                             }
                         }

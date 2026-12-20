@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -247,6 +248,7 @@ class MediaPickerActivity : ComponentActivity() {
                         var unlocked by remember {
                             mutableStateOf(!MolaCode.appLockEnabled(this@MediaPickerActivity))
                         }
+                        var everUnlocked by remember { mutableStateOf(unlocked) }
                         val initialAutoLockGeneration = remember {
                             MolaCodeSession.autoLockGeneration.value
                         }
@@ -259,20 +261,27 @@ class MediaPickerActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        if (!unlocked) {
-                            MolaCodeLockScreen(
-                                title = "Mola Code",
-                                message = "Enter your Mola Code to pick media.",
-                                onUnlocked = { unlocked = true },
-                                onCancel = { finish() }
-                            )
-                        } else {
-                            MediaPickerScreen(
-                                request = request,
-                                columns = columns,
-                                onCancel = { finish() },
-                                onPicked = { picked -> deliverResult(picked) }
-                            )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (everUnlocked) {
+                                MediaPickerScreen(
+                                    request = request,
+                                    columns = columns,
+                                    onCancel = { finish() },
+                                    onPicked = { picked -> deliverResult(picked) }
+                                )
+                            }
+                            if (!unlocked) {
+                                BackHandler { finish() }
+                                MolaCodeLockScreen(
+                                    title = "Mola Code",
+                                    message = "Enter your Mola Code to pick media.",
+                                    onUnlocked = {
+                                        unlocked = true
+                                        everUnlocked = true
+                                    },
+                                    onCancel = { finish() }
+                                )
+                            }
                         }
                     }
                 }

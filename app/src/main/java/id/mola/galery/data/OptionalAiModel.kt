@@ -502,8 +502,8 @@ private val spanFile = ModelFile(
 
 private val indexingSpecialistFiles = listOf(
     ModelFile(
-        "people_animal.onnx", 5362440L,
-        ModelCdn.EXPORTED_BASE_URL + "people_animal_fp16.onnx"
+        "people_animal.onnx", 4983528L,
+        ModelCdn.EXPORTED_BASE_URL + "people_animal_yolo26n_fp16.onnx"
     ),
     ModelFile(
         "face.onnx", 5133128L,
@@ -619,6 +619,16 @@ fun ensureIndexingSplitMigration(context: Context) {
                     .cancelUniqueWork("mola-fast-face-index")
             }
             editor.putBoolean("nerve_replaces_omnisr_v1", true)
+        }
+        if (!prefs.getBoolean("yolo26_people_animal_v1", false)) {
+            val indexingDir = File(appContext.filesDir, "models/indexing")
+            val peopleAnimal = File(indexingDir, "people_animal.onnx")
+            if (peopleAnimal.isFile && peopleAnimal.length() == 5362440L) {
+                runCatching { peopleAnimal.delete() }
+            }
+            val part = File(indexingDir, "people_animal.onnx.part")
+            if (part.exists()) runCatching { part.delete() }
+            editor.putBoolean("yolo26_people_animal_v1", true)
         }
         if (!prefs.getBoolean("stabilizer_split_migrated", false)) {
             if (!prefs.contains("model_tier_stabilizer")) {

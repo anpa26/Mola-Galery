@@ -294,20 +294,27 @@ fun analyzeBitmap(
     val aesthetic = nima?.let { runCatching { it.score(bitmap) }.getOrDefault(0f) } ?: 0f
     val embedding = precomputedEmbedding
         ?: embedder?.let { runCatching { it.embed(bitmap) }.getOrNull() }
-    val gray = grayPixels(bitmap, 128, 128)
+    val longSide = 160
+    val scale = longSide.toFloat() / max(1, max(bitmap.width, bitmap.height))
+    val grayWidth = max(16, (bitmap.width * scale).toInt())
+    val grayHeight = max(16, (bitmap.height * scale).toInt())
+    val gray = grayPixels(bitmap, grayWidth, grayHeight)
     var laplacianSum = 0.0
     var laplacianSquare = 0.0
     var laplacianCount = 0
+    var gradientSum = 0.0
     var brightnessSum = 0.0
     var clipped = 0
-    for (y in 1 until 127) {
-        for (x in 1 until 127) {
-            val index = y * 128 + x
+    for (y in 1 until grayHeight - 1) {
+        for (x in 1 until grayWidth - 1) {
+            val index = y * grayWidth + x
             val value = gray[index]
             val laplacian = 4f * value - gray[index - 1] - gray[index + 1] -
-                gray[index - 128] - gray[index + 128]
+                gray[index - grayWidth] - gray[index + grayWidth]
             laplacianSum += laplacian
             laplacianSquare += laplacian.toDouble() * laplacian
+            gradientSum += abs(gray[index + 1] - gray[index - 1]) +
+                abs(gray[index + grayWidth] - gray[index - grayWidth])
             laplacianCount++
         }
     }
@@ -317,29 +324,43 @@ fun analyzeBitmap(
     }
     val mean = laplacianSum / max(1, laplacianCount)
     val variance = max(0.0, laplacianSquare / max(1, laplacianCount) - mean * mean)
-    val sharpness = (sqrt(variance) / 60.0).toFloat().coerceIn(0f, 1f)
+    val laplacianSharpness = (sqrt(variance) / 60.0).toFloat()
+    val gradientSharpness =
+        (gradientSum / max(1, laplacianCount) / 72.0).toFloat()
+    val sharpness = (laplacianSharpness * 0.72f + gradientSharpness * 0.28f)
+        .coerceIn(0f, 1f)
     val averageBrightness = (brightnessSum / gray.size).toFloat() / 255f
     val clippedRatio = clipped.toFloat() / gray.size
     val exposure = (1f - abs(averageBrightness - 0.46f) * 1.6f - clippedRatio * 0.8f)
         .coerceIn(0f, 1f)
     var topEdge = 0.0
     var topCount = 0
-    for (y in 1 until 32) {
-        for (x in 1 until 127) {
-            val index = y * 128 + x
-            topEdge += abs(gray[index] - gray[index - 1]) + abs(gray[index] - gray[index - 128])
+    val topRows = max(2, grayHeight / 4)
+    for (y in 1 until topRows) {
+        for (x in 1 until grayWidth - 1) {
+            val index = y * grayWidth + x
+            topEdge += abs(gray[index] - gray[index - 1]) +
+                abs(gray[index] - gray[index - grayWidth])
             topCount++
         }
     }
     val topCalm = (1f - (topEdge / max(1, topCount) / 36.0).toFloat()).coerceIn(0f, 1f)
-    val small = grayPixels(bitmap, 9, 8)
+    val small = grayPixels(bitmap, 36, 32)
     var hash = 0L
     var bit = 0
     for (y in 0 until 8) {
-        for (x in 0 until 8) {
-            if (small[y * 9 + x] > small[y * 9 + x + 1]) {
-                hash = hash or (1L shl bit)
+        val row = FloatArray(9)
+        for (cellX in 0 until 9) {
+            var total = 0f
+            for (dy in 0 until 4) {
+                for (dx in 0 until 4) {
+                    total += small[(y * 4 + dy) * 36 + cellX * 4 + dx]
+                }
             }
+            row[cellX] = total / 16f
+        }
+        for (x in 0 until 8) {
+            if (row[x] > row[x + 1]) hash = hash or (1L shl bit)
             bit++
         }
     }
@@ -365,11 +386,43 @@ fun analyzeBitmap(
 fun exactFileHash(context: Context, item: MediaItem): String {
     return runCatching {
         val digest = MessageDigest.getInstance("SHA-256")
+        digest.update("mola-sampled-v2:".toByteArray())
         digest.update(item.sizeBytes.toString().toByteArray())
-        context.contentResolver.openInputStream(item.uri)?.use { stream ->
-            val buffer = ByteArray(65536)
-            val read = stream.read(buffer)
-            if (read > 0) digest.update(buffer, 0, read)
+        val descriptor = context.contentResolver.openFileDescriptor(item.uri, "r")
+        if (descriptor != null) {
+            descriptor.use { parcel ->
+                java.io.FileInputStream(parcel.fileDescriptor).channel.use { channel ->
+                    val size = channel.size()
+                    digest.update(size.toString().toByteArray())
+                    val chunk = 65536L
+                    val positions = listOf(
+                        0L,
+                        max(0L, size / 2L - chunk / 2L),
+                        max(0L, size - chunk)
+                    ).distinct()
+                    val buffer = java.nio.ByteBuffer.allocate(chunk.toInt())
+                    for (position in positions) {
+                        digest.update(position.toString().toByteArray())
+                        buffer.clear()
+                        var offset = position
+                        while (buffer.hasRemaining()) {
+                            val read = channel.read(buffer, offset)
+                            if (read < 0) break
+                            offset += read
+                        }
+                        buffer.flip()
+                        val bytes = ByteArray(buffer.remaining())
+                        buffer.get(bytes)
+                        digest.update(bytes)
+                    }
+                }
+            }
+        } else {
+            context.contentResolver.openInputStream(item.uri)?.use { stream ->
+                val buffer = ByteArray(65536)
+                val read = stream.read(buffer)
+                if (read > 0) digest.update(buffer, 0, read)
+            }
         }
         digest.digest().joinToString("") { "%02x".format(it) }.take(24)
     }.getOrDefault("")
@@ -420,15 +473,21 @@ fun groupDuplicates(
             val distance = hammingDistance(
                 firstAnalysis.perceptualHash, secondAnalysis.perceptualHash
             )
-            if (distance <= 5) {
-                union(i, j)
-                continue
+            val secondEmbedding = embeddings[second.uriString]
+            val cosine = if (firstEmbedding != null && secondEmbedding != null) {
+                embeddingCosine(firstEmbedding, secondEmbedding)
+            } else {
+                -1f
             }
-            if (distance <= 14 && firstEmbedding != null) {
-                val secondEmbedding = embeddings[second.uriString] ?: continue
-                if (embeddingCosine(firstEmbedding, secondEmbedding) >= 0.985f) {
-                    union(i, j)
-                }
+            val sameAspect = abs(
+                first.widthPx.toFloat() / max(1, first.heightPx) -
+                    second.widthPx.toFloat() / max(1, second.heightPx)
+            ) < 0.03f
+            if ((distance <= 2 && sameAspect && (cosine < 0f || cosine >= 0.94f)) ||
+                (distance <= 8 && cosine >= 0.975f) ||
+                (distance <= 16 && cosine >= 0.992f)
+            ) {
+                union(i, j)
             }
         }
     }
@@ -622,21 +681,43 @@ fun groupTrips(items: List<MediaItem>, insights: MediaInsights): List<TripGroup>
 fun isLowQualityMedia(item: MediaItem, analysis: PhotoAnalysis?): Boolean {
     val shortSide = min(item.widthPx, item.heightPx)
     val longSide = max(item.widthPx, item.heightPx)
+    if (shortSide <= 0 || longSide <= 0) return false
+    val pixels = shortSide.toLong() * longSide.toLong()
     if (item.video) {
-        if (shortSide in 1..360) return true
-        if (item.durationMs > 0 && item.sizeBytes > 0) {
-            val bitrateKbps = item.sizeBytes * 8 / item.durationMs
-            if (shortSide in 1..480 && bitrateKbps < 600) return true
-            if (shortSide in 1..720 && bitrateKbps < 250) return true
+        if (shortSide <= 240 && longSide <= 480) return true
+        val bitrateKbps = if (item.durationMs >= 3000 && item.sizeBytes > 0) {
+            item.sizeBytes * 8.0 / item.durationMs
+        } else {
+            null
         }
+        val bitsPerPixelFrame = bitrateKbps?.let { it * 1000.0 / (pixels * 30.0) }
+        if (shortSide <= 360 && longSide <= 640 &&
+            (bitsPerPixelFrame == null || bitsPerPixelFrame < 0.05)
+        ) return true
+        if (bitsPerPixelFrame == null) return false
+        val starvedLimit = when {
+            shortSide <= 480 -> 0.012
+            shortSide <= 720 -> 0.0085
+            shortSide <= 1080 -> 0.0065
+            else -> 0.0045
+        }
+        return bitsPerPixelFrame < starvedLimit
+    }
+    if (analysis != null && (analysis.screenScore >= 0.6f || analysis.textScore >= 0.55f)) {
         return false
     }
-    if (longSide in 1..640 && shortSide in 1..480) return true
-    if (analysis == null || analysis.screenScore >= 0.6f) return false
-    if (analysis.aesthetic in 0.1f..3.6f) return true
-    if (analysis.sharpness < 0.05f && analysis.aesthetic in 0.1f..4.4f &&
-        analysis.exposure < 0.55f
-    ) return true
-    if (analysis.exposure < 0.12f && analysis.aesthetic in 0.1f..4.2f) return true
+    if (longSide <= 640 && shortSide <= 480) return true
+    if (analysis == null || analysis.aesthetic <= 0f) return false
+    val weakAesthetic = analysis.aesthetic <= 3.6f
+    val veryWeakAesthetic = analysis.aesthetic <= 3.25f
+    val blurry = analysis.sharpness < 0.05f
+    val veryBlurry = analysis.sharpness < 0.028f
+    val poorExposure = analysis.exposure < 0.32f
+    val extremeExposure = analysis.exposure < 0.12f
+    if (analysis.faceCenterY >= 0f && analysis.sharpness >= 0.06f) return false
+    if (veryWeakAesthetic && (blurry || poorExposure)) return true
+    if (weakAesthetic && veryBlurry && analysis.exposure < 0.55f) return true
+    if (weakAesthetic && extremeExposure && analysis.sharpness < 0.12f) return true
+    if (veryBlurry && analysis.aesthetic <= 4.3f && poorExposure) return true
     return false
 }

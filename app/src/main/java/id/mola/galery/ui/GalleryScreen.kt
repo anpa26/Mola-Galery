@@ -439,7 +439,7 @@ fun MolaScreen() {
             insightsFromScan = true
         }
     }
-    var workerIndexingPercent by remember { mutableStateOf<Int?>(null) }
+    var workerIndexingPercent by remember { mutableStateOf<Float?>(null) }
     LaunchedEffect(collectionsOpened) {
         if (!collectionsOpened) return@LaunchedEffect
         WorkManager.getInstance(context)
@@ -448,7 +448,7 @@ fun MolaScreen() {
                 val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
                 val scanning = running?.progress?.getBoolean("scanning", false) == true
                 workerIndexingPercent = if (scanning) {
-                    running.progress.getInt("progress", 0).coerceIn(0, 100)
+                    running.progress.getFloat("progress", 0f).coerceIn(0f, 100f)
                 } else {
                     null
                 }
@@ -1688,7 +1688,7 @@ fun MolaScreen() {
                                         insights = insights,
                                         insightsScanning = insights.scanning,
                                         indexingPercent = if (insights.scanning) {
-                                            (insights.progress * 100).toInt().coerceIn(0, 100)
+                                            (insights.progress * 100f).coerceIn(0f, 100f)
                                         } else {
                                             workerIndexingPercent
                                         },
@@ -3260,7 +3260,7 @@ private fun selectMemories(
 }
 
 @Composable
-fun IndexingCard(percent: Int) {
+fun IndexingCard(percent: Float) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(20.dp)
     Column(
@@ -3350,7 +3350,7 @@ fun IndexingCard(percent: Int) {
             }
             Spacer(modifier = Modifier.weight(1f))
             Text(
-                text = "$percent%",
+                text = id.mola.galery.data.MolaNotifications.percentLabel(percent),
                 color = AppTheme.text,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
@@ -3424,7 +3424,7 @@ fun CollectionsScreen(
     wallpaperItems: List<MediaItem> = emptyList(),
     insights: MediaInsights = MediaInsights(),
     insightsScanning: Boolean,
-    indexingPercent: Int?,
+    indexingPercent: Float?,
     onSpecialClick: (String) -> Unit,
     onShareClick: () -> Unit,
     openSections: Map<String, Boolean>,

@@ -312,9 +312,19 @@ private fun resultText(result: Text): String = result.textBlocks
 
 private fun resultScore(text: String): Int {
     val alphanumeric = text.count { it.isLetterOrDigit() }
-    val words = text.split(Regex("\\s+")).count { word -> word.any { it.isLetterOrDigit() } }
+    val words = text.split(Regex("\\s+")).count { word ->
+        word.count { it.isLetterOrDigit() } >= 2
+    }
     val lines = text.count { it == '\n' } + if (text.isEmpty()) 0 else 1
-    return alphanumeric + words * 4 + lines * 2
+    val symbols = text.count {
+        !it.isLetterOrDigit() && !it.isWhitespace() &&
+            it !in ".,:;!?@#%&*()[]{}+-_/\\'\""
+    }
+    val singleLetters = text.split(Regex("\\s+")).count { word ->
+        word.count { it.isLetterOrDigit() } == 1
+    }
+    return (alphanumeric + words * 4 + lines * 2 - symbols * 3 - singleLetters * 2)
+        .coerceAtLeast(0)
 }
 
 suspend fun recognizeBitmapText(
@@ -329,19 +339,44 @@ suspend fun recognizeBitmapText(
         scaled = Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
         candidate = scaled
     }
-    var contrast: Bitmap? = null
+    val variants = mutableListOf<Bitmap>()
     try {
-        val first = runCatching {
-            recognizer.process(InputImage.fromBitmap(candidate, 0)).awaitTask()
-        }.getOrNull()?.let { resultText(it) }.orEmpty()
-        if (resultScore(first) >= 60) return first
-        contrast = contrastVariant(candidate)
-        val second = runCatching {
-            recognizer.process(InputImage.fromBitmap(contrast, 0)).awaitTask()
-        }.getOrNull()?.let { resultText(it) }.orEmpty()
-        return if (resultScore(second) > resultScore(first)) second else first
+        val candidates = mutableListOf<Pair<String, Int>>()
+        suspend fun pass(image: Bitmap) {
+            val text = runCatching {
+                recognizer.process(InputImage.fromBitmap(image, 0)).awaitTask()
+            }.getOrNull()?.let { resultText(it) }.orEmpty()
+            if (text.isNotBlank()) candidates += text to resultScore(text)
+        }
+        pass(candidate)
+        var bestScore = candidates.maxOfOrNull { it.second } ?: 0
+        if (bestScore >= 90) {
+            return candidates.maxByOrNull { it.second }?.first.orEmpty()
+        }
+        val contrast = contrastVariant(candidate).also { variants += it }
+        pass(contrast)
+        bestScore = candidates.maxOfOrNull { it.second } ?: 0
+        if (bestScore < 70) {
+            val sharp = sharpenVariant(contrast).also { variants += it }
+            pass(sharp)
+            bestScore = candidates.maxOfOrNull { it.second } ?: 0
+        }
+        if (bestScore < 45) {
+            val grayscale = grayscaleVariant(candidate).also { variants += it }
+            pass(grayscale)
+            bestScore = candidates.maxOfOrNull { it.second } ?: 0
+        }
+        if (candidates.isEmpty()) return ""
+        val ranked = candidates.sortedByDescending { it.second }
+        var merged = ranked.first().first
+        for ((text, score) in ranked.drop(1)) {
+            if (score >= max(12, bestScore * 45 / 100)) {
+                merged = mergeOcrText(merged, text)
+            }
+        }
+        return merged
     } finally {
-        contrast?.recycle()
+        variants.forEach { if (!it.isRecycled) it.recycle() }
         scaled?.recycle()
     }
 }
