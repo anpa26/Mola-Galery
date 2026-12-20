@@ -1616,6 +1616,7 @@ fun ZoomableImage(
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var multiTouch by remember { mutableStateOf(false) }
+    var touchCentroid by remember { mutableStateOf<Offset?>(null) }
     val zoomed = scale > 1.01f
     LaunchedEffect(zoomed, multiTouch, isCurrent) {
         if (isCurrent) onPagerLockChange(zoomed || multiTouch)
@@ -1665,8 +1666,18 @@ fun ZoomableImage(
         )
     }
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        scale = (scale * zoomChange).coerceIn(1f, MAX_ZOOM_SCALE)
-        offset = clampOffset(offset + panChange, scale)
+        val oldScale = scale
+        val newScale = (oldScale * zoomChange).coerceIn(1f, MAX_ZOOM_SCALE)
+        val ratio = if (oldScale > 0f) newScale / oldScale else 1f
+        val centroid = touchCentroid
+        val anchored = if (centroid != null && boxSize.width > 0 && boxSize.height > 0) {
+            val center = Offset(boxSize.width / 2f, boxSize.height / 2f)
+            centroid - center - (centroid - panChange - center - offset) * ratio
+        } else {
+            offset + panChange
+        }
+        scale = newScale
+        offset = clampOffset(anchored, newScale)
     }
     LaunchedEffect(scale, boxSize, decoded, editState.rotation) {
         offset = clampOffset(offset, scale)
@@ -1717,14 +1728,14 @@ fun ZoomableImage(
     val offsetBucketX = (offset.x / 32f).toInt()
     val offsetBucketY = (offset.y / 32f).toInt()
     val decodedReady = decoded != null
-    val denoiseZoom = scale >= 10f
+    val highZoom = scale >= 10f
     LaunchedEffect(
         item.uri, scaleBucket, offsetBucketX, offsetBucketY, boxSize, decodedReady,
-        denoiseZoom
+        highZoom
     ) {
         val bitmap = decoded ?: return@LaunchedEffect
         if (scale < 1.05f || boxSize.width <= 0 || boxSize.height <= 0) return@LaunchedEffect
-        val maxZoom = denoiseZoom
+        val maxZoom = highZoom
         val originalLong = maxOf(item.widthPx, item.heightPx)
         if (originalLong <= 0) return@LaunchedEffect
         if (originalLong <= targetLongPx && !maxZoom) return@LaunchedEffect
@@ -1767,28 +1778,17 @@ fun ZoomableImage(
         while (sample < 8 && sample * 2 <= 1f / effectivePxPerOriginal) {
             sample *= 2
         }
-        val denoiseZoomLayer = maxZoom && scale >= 10f && !bitmap.hasAlpha() &&
-            bitmap.colorSpace?.isWideGamut != true &&
-            !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
         currentCoroutineContext().ensureActive()
         val result = ViewerImageCache.loadTiles(
-            context, item, rect, sample, bitmap.colorSpace, denoiseZoomLayer,
+            context, item, rect, sample, bitmap.colorSpace,
             onProgress = { progress ->
-                tiles = if (scale >= 10f) {
-                    progress.tiles
-                } else {
-                    progress.tiles.filterNot { it.denoised }
-                }
+                tiles = progress.tiles
                 tileOrientedWidth = progress.orientedWidth
                 tileOrientedHeight = progress.orientedHeight
             }
         ) ?: return@LaunchedEffect
         currentCoroutineContext().ensureActive()
-        tiles = if (scale >= 10f) {
-            result.tiles
-        } else {
-            result.tiles.filterNot { it.denoised }
-        }
+        tiles = result.tiles
         tileOrientedWidth = result.orientedWidth
         tileOrientedHeight = result.orientedHeight
     }
@@ -1806,7 +1806,16 @@ fun ZoomableImage(
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        multiTouch = event.changes.count { it.pressed } >= 2
+                        val pressed = event.changes.filter { it.pressed }
+                        multiTouch = pressed.size >= 2
+                        if (pressed.isNotEmpty()) {
+                            touchCentroid = Offset(
+                                pressed.sumOf { it.position.x.toDouble() }.toFloat() /
+                                    pressed.size,
+                                pressed.sumOf { it.position.y.toDouble() }.toFloat() /
+                                    pressed.size
+                            )
+                        }
                     }
                 }
             }
@@ -1876,7 +1885,6 @@ fun ZoomableImage(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     for (tile in tiles) {
                         if (tile.bitmap.isRecycled) continue
-                        if (tile.denoised && scale < 10f) continue
                         val tileLeftPx = (imageLeft + tile.left * fitScale).roundToInt()
                         val tileTopPx = (imageTop + tile.top * fitScale).roundToInt()
                         val tileRightPx = (imageLeft + tile.right * fitScale).roundToInt()
