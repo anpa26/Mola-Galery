@@ -44,7 +44,11 @@ class ViewerTile(
     val top: Int,
     val right: Int,
     val bottom: Int,
-    val bitmap: Bitmap
+    val bitmap: Bitmap,
+    val clipLeft: Int = left,
+    val clipTop: Int = top,
+    val clipRight: Int = right,
+    val clipBottom: Int = bottom
 )
 
 class ViewerTiles(
@@ -589,10 +593,17 @@ object ViewerImageCache {
                 onProgress?.invoke(ViewerTiles(snapshot, orientedWidth, orientedHeight))
             }
         }
+        val overlap = maxOf(16, sample * 4)
         coroutineScope {
-            val jobs = rects.map { rect ->
+            val jobs = rects.map { coreRect ->
                 async(decodeDispatcher) {
                     if (isStale() || !isActive) return@async
+                    val rect = Rect(
+                        (coreRect.left - overlap).coerceAtLeast(0),
+                        (coreRect.top - overlap).coerceAtLeast(0),
+                        (coreRect.right + overlap).coerceAtMost(orientedWidth),
+                        (coreRect.bottom + overlap).coerceAtMost(orientedHeight)
+                    )
                     val tileKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
                         "${rect.left},${rect.top},${rect.right},${rect.bottom}|$sample|${colorSpace?.name ?: ""}"
                     val cached = tileCache.get(tileKey)?.takeIf { !it.isRecycled }
@@ -615,7 +626,10 @@ object ViewerImageCache {
                         }
                     }?.also { tileCache.put(tileKey, it) }
                     if (bitmap != null && !isStale()) {
-                        tiles += ViewerTile(rect.left, rect.top, rect.right, rect.bottom, bitmap)
+                        tiles += ViewerTile(
+                            rect.left, rect.top, rect.right, rect.bottom, bitmap,
+                            coreRect.left, coreRect.top, coreRect.right, coreRect.bottom
+                        )
                         emit()
                     }
                 }

@@ -118,6 +118,7 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -170,6 +171,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun MediaViewer(
@@ -1624,7 +1626,6 @@ fun ZoomableImage(
         }
     }
     val context = LocalContext.current
-    val density = LocalDensity.current
     val targetLongPx = remember(item.uri, item.widthPx, item.heightPx) {
         ViewerImageCache.targetLongPx(context, item)
     }
@@ -1858,26 +1859,39 @@ fun ZoomableImage(
                 )
                 val imageLeft = (boxSize.width - tileOrientedWidth * fitScale) / 2f
                 val imageTop = (boxSize.height - tileOrientedHeight * fitScale) / 2f
-                for (tile in tiles) {
-                    if (tile.bitmap.isRecycled) continue
-                    val tileLeftPx = (imageLeft + tile.left * fitScale).toInt()
-                    val tileTopPx = (imageTop + tile.top * fitScale).toInt()
-                    val tileWidthPx = ((tile.right - tile.left) * fitScale).toInt().coerceAtLeast(1)
-                    val tileHeightPx = ((tile.bottom - tile.top) * fitScale).toInt().coerceAtLeast(1)
-                    key(tile.left, tile.top, tile.right, tile.bottom) {
-                        Image(
-                            bitmap = tile.bitmap.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.FillBounds,
-                            filterQuality = FilterQuality.High,
-                            colorFilter = colorFilter,
-                            modifier = Modifier
-                                .offset { IntOffset(tileLeftPx, tileTopPx) }
-                                .size(
-                                    with(density) { tileWidthPx.toDp() },
-                                    with(density) { tileHeightPx.toDp() }
-                                )
-                        )
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    for (tile in tiles) {
+                        if (tile.bitmap.isRecycled) continue
+                        val tileLeftPx = (imageLeft + tile.left * fitScale).roundToInt()
+                        val tileTopPx = (imageTop + tile.top * fitScale).roundToInt()
+                        val tileRightPx = (imageLeft + tile.right * fitScale).roundToInt()
+                        val tileBottomPx = (imageTop + tile.bottom * fitScale).roundToInt()
+                        val clipLeftPx = (imageLeft + tile.clipLeft * fitScale).roundToInt()
+                        val clipTopPx = (imageTop + tile.clipTop * fitScale).roundToInt()
+                        val clipRightPx = (imageLeft + tile.clipRight * fitScale).roundToInt()
+                        val clipBottomPx = (imageTop + tile.clipBottom * fitScale).roundToInt()
+                        if (tileRightPx <= tileLeftPx || tileBottomPx <= tileTopPx ||
+                            clipRightPx <= clipLeftPx || clipBottomPx <= clipTopPx
+                        ) {
+                            continue
+                        }
+                        clipRect(
+                            left = clipLeftPx.toFloat(),
+                            top = clipTopPx.toFloat(),
+                            right = clipRightPx.toFloat(),
+                            bottom = clipBottomPx.toFloat()
+                        ) {
+                            drawImage(
+                                image = tile.bitmap.asImageBitmap(),
+                                dstOffset = IntOffset(tileLeftPx, tileTopPx),
+                                dstSize = IntSize(
+                                    tileRightPx - tileLeftPx,
+                                    tileBottomPx - tileTopPx
+                                ),
+                                colorFilter = colorFilter,
+                                filterQuality = FilterQuality.High
+                            )
+                        }
                     }
                 }
             }
