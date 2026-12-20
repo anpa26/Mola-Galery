@@ -14,6 +14,8 @@ import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -84,6 +86,60 @@ object AiEnhance {
         if (prepared != source && !prepared.isRecycled) prepared.recycle()
         if (!source.isRecycled) source.recycle()
         return finalBitmap
+    }
+
+    private val maxZoomMutex = Mutex()
+    private val maxZoomGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+
+    suspend fun improveMaxZoom(context: Context, source: Bitmap): Bitmap? {
+        if (!IndexingModel.hasSpan(context)) return null
+        if (source.isRecycled || source.hasAlpha()) return null
+        if (source.width < 32 || source.height < 32) return null
+        val generation = maxZoomGeneration.incrementAndGet()
+        return maxZoomMutex.withLock {
+            if (generation != maxZoomGeneration.get()) return@withLock null
+            val longSide = max(source.width, source.height)
+            val inputScale = min(1f, 640f / longSide)
+            val inputWidth = max(1, (source.width * inputScale).roundToInt())
+            val inputHeight = max(1, (source.height * inputScale).roundToInt())
+            val input = if (inputWidth == source.width && inputHeight == source.height) {
+                source
+            } else {
+                Bitmap.createScaledBitmap(source, inputWidth, inputHeight, true)
+            }
+            try {
+                val enhanced = runOnnxModel(
+                    context,
+                    input,
+                    "span.onnx",
+                    IndexingModel.file(context, "span.onnx").absolutePath,
+                    IndexingModel
+                ) { }
+                try {
+                    val base = Bitmap.createScaledBitmap(
+                        source, enhanced.width, enhanced.height, true
+                    )
+                    try {
+                        val result = Bitmap.createBitmap(
+                            enhanced.width, enhanced.height, Bitmap.Config.ARGB_8888
+                        )
+                        val canvas = Canvas(result)
+                        canvas.drawBitmap(base, 0f, 0f, null)
+                        canvas.drawBitmap(
+                            enhanced, 0f, 0f,
+                            Paint().apply { alpha = 20 }
+                        )
+                        result
+                    } finally {
+                        if (!base.isRecycled) base.recycle()
+                    }
+                } finally {
+                    if (!enhanced.isRecycled) enhanced.recycle()
+                }
+            } finally {
+                if (input != source && !input.isRecycled) input.recycle()
+            }
+        }
     }
 
     private fun decodeCapped(context: Context, uri: Uri, outScale: Int): Bitmap {
