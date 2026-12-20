@@ -66,9 +66,10 @@ fun createTfliteModel(
     context: Context,
     pack: OptionalModelPack,
     model: ByteBuffer,
-    threads: Int
+    threads: Int,
+    exactThreads: Boolean = false
 ): TfliteModel {
-    val threads = maxAiThreads(threads)
+    val threads = if (exactThreads) threads.coerceIn(1, 8) else maxAiThreads(threads)
     val attempts: List<() -> List<Delegate>> = when (pack.selectedCompute(context)) {
         ComputeBackend.CPU -> listOf({ emptyList() })
         ComputeBackend.GPU -> listOf(
@@ -188,10 +189,11 @@ fun createOrtSession(
     model: ByteArray,
     threads: Int,
     lowMemory: Boolean = false,
-    forcePlainCpu: Boolean = false
+    forcePlainCpu: Boolean = false,
+    exactThreads: Boolean = false
 ): OrtSession {
     val backend = pack.selectedCompute(context)
-    val threads = maxAiThreads(threads)
+    val threads = if (exactThreads) threads.coerceIn(1, 8) else maxAiThreads(threads)
     var lastError: Throwable? = null
     val attempts = if (forcePlainCpu) 1 else ortAttemptCount(backend)
     for (attempt in 0 until attempts) {
@@ -218,10 +220,11 @@ fun createOrtSession(
     modelPath: String,
     threads: Int,
     lowMemory: Boolean = false,
-    forcePlainCpu: Boolean = false
+    forcePlainCpu: Boolean = false,
+    exactThreads: Boolean = false
 ): OrtSession {
     val backend = pack.selectedCompute(context)
-    val threads = maxAiThreads(threads)
+    val threads = if (exactThreads) threads.coerceIn(1, 8) else maxAiThreads(threads)
     var lastError: Throwable? = null
     val attempts = if (forcePlainCpu) 1 else ortAttemptCount(backend)
     for (attempt in 0 until attempts) {

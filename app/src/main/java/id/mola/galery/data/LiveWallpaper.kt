@@ -32,7 +32,18 @@ import android.os.HandlerThread
 import android.os.Looper
 
 object StaticWallpaper {
-    fun set(context: Context, uri: Uri, lockScreen: Boolean): Boolean {
+    fun set(context: Context, uri: Uri, lockScreen: Boolean): Boolean =
+        setInternal(context, uri, lockScreen, markStaticMode = true)
+
+    fun setFallback(context: Context, uri: Uri): Boolean =
+        setInternal(context, uri, lockScreen = false, markStaticMode = false)
+
+    private fun setInternal(
+        context: Context,
+        uri: Uri,
+        lockScreen: Boolean,
+        markStaticMode: Boolean
+    ): Boolean {
         return runCatching {
             val manager = WallpaperManager.getInstance(context)
             val targetWidth = manager.desiredMinimumWidth.coerceAtLeast(720)
@@ -96,18 +107,37 @@ object StaticWallpaper {
                 WallpaperManager.FLAG_SYSTEM
             }
             if (android.os.Build.VERSION.SDK_INT >= 24) {
-                if (which == WallpaperManager.FLAG_SYSTEM && manager.wallpaperInfo != null) {
+                val activeInfo = manager.wallpaperInfo
+                if (!markStaticMode && activeInfo != null &&
+                    activeInfo.packageName != context.packageName
+                ) {
+                    error("another live wallpaper is active")
+                }
+                if (which == WallpaperManager.FLAG_SYSTEM && activeInfo != null) {
                     manager.clear(WallpaperManager.FLAG_SYSTEM)
                 }
                 manager.setBitmap(cropped, null, true, which)
-                if (which == WallpaperManager.FLAG_SYSTEM && manager.wallpaperInfo != null) {
+                if (markStaticMode && which == WallpaperManager.FLAG_SYSTEM &&
+                    manager.wallpaperInfo != null
+                ) {
                     error("live wallpaper still active")
                 }
             } else {
                 @Suppress("DEPRECATION")
                 manager.setBitmap(cropped)
             }
-            if (which == WallpaperManager.FLAG_SYSTEM) {
+            if (which == WallpaperManager.FLAG_SYSTEM && !markStaticMode) {
+                val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+                val editor = prefs.edit()
+                if (android.os.Build.VERSION.SDK_INT >= 24) {
+                    editor.putInt(
+                        "wallpaper_fallback_id",
+                        manager.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
+                    )
+                }
+                editor.commit()
+            }
+            if (which == WallpaperManager.FLAG_SYSTEM && markStaticMode) {
                 context.getSharedPreferences("mola", Context.MODE_PRIVATE).edit()
                     .putString("wallpaper_mode", "static")
                     .putLong(
@@ -155,8 +185,33 @@ object LiveWallpaper {
                         prefs.getLong("wallpaper_generation", 0L) + 1L
                     )
                 ).commit()
+            setVideoFallback(context, target)
             true
         }.getOrDefault(false)
+    }
+
+    private fun setVideoFallback(context: Context, videoFile: File) {
+        runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            val frame = try {
+                retriever.setDataSource(videoFile.absolutePath)
+                retriever.getFrameAtTime(
+                    1000000L,
+                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                ) ?: retriever.getFrameAtTime(
+                    0L,
+                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                )
+            } finally {
+                runCatching { retriever.release() }
+            } ?: return
+            val poster = File(videoFile.parentFile, "poster.jpg")
+            poster.outputStream().use { output ->
+                frame.compress(Bitmap.CompressFormat.JPEG, 92, output)
+            }
+            frame.recycle()
+            StaticWallpaper.setFallback(context, Uri.fromFile(poster))
+        }
     }
 
     fun preparePhoto(context: Context, uris: List<Uri>): Boolean {
@@ -182,6 +237,7 @@ object LiveWallpaper {
                         prefs.getLong("wallpaper_generation", 0L) + 1L
                     )
                 ).commit()
+            StaticWallpaper.setFallback(context, Uri.fromFile(File(dir, "photo_0.bin")))
             true
         }.getOrDefault(false)
     }

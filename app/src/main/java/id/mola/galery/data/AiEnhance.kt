@@ -161,7 +161,7 @@ object AiEnhance {
         val fileName = when (FeatureModel.effectiveTier(context)) {
             ModelTier.LIGHT -> "span.onnx"
             ModelTier.BALANCED -> "compact.onnx"
-            else -> "omnisr.onnx"
+            else -> "nerve.onnx"
         }
         return runOnnxModel(
             context, source, fileName,
@@ -261,6 +261,13 @@ object AiEnhance {
                                 } else {
                                     outputTensor.floatBuffer.get(tileOutput)
                                 }
+                                for (value in tileOutput) {
+                                    if (!value.isFinite()) {
+                                        throw ai.onnxruntime.OrtException(
+                                            "Enhance model returned non-finite output"
+                                        )
+                                    }
+                                }
                                 return tileOutput
                             } finally {
                                 result.close()
@@ -272,17 +279,28 @@ object AiEnhance {
                     val output = try {
                         runTile()
                     } catch (error: ai.onnxruntime.OrtException) {
-                        if (plainCpu) throw error
-                        plainCpu = true
-                        runCatching { session.close() }
-                        session = createOrtSession(
-                            context, pack, modelPath,
-                            threads = 6,
-                            forcePlainCpu = true
-                        )
-                        cached.session = session
-                        cached.plainCpu = true
-                        runTile()
+                        if (plainCpu) {
+                            if (error.message?.contains("non-finite") != true) throw error
+                            sanitizeTileOutput(tileOutput)
+                        } else {
+                            plainCpu = true
+                            runCatching { session.close() }
+                            session = createOrtSession(
+                                context, pack, modelPath,
+                                threads = 6,
+                                forcePlainCpu = true
+                            )
+                            cached.session = session
+                            cached.plainCpu = true
+                            try {
+                                runTile()
+                            } catch (retryError: ai.onnxruntime.OrtException) {
+                                if (retryError.message?.contains("non-finite") != true) {
+                                    throw retryError
+                                }
+                                sanitizeTileOutput(tileOutput)
+                            }
+                        }
                     }
                     val outTile = tileSize * SCALE
                     val outPlane = outTile * outTile
@@ -295,11 +313,9 @@ object AiEnhance {
                         val outRow = (validY * SCALE + y) * outWidth + validX * SCALE
                         for (x in 0 until validWidth * SCALE) {
                             val index = tileRow + OVERLAP * SCALE + x
-                            val red = (output[index] * 255f).roundToInt().coerceIn(0, 255)
-                            val green = (output[outPlane + index] * 255f)
-                                .roundToInt().coerceIn(0, 255)
-                            val blue = (output[outPlane * 2 + index] * 255f)
-                                .roundToInt().coerceIn(0, 255)
+                            val red = channelToByte(output[index])
+                            val green = channelToByte(output[outPlane + index])
+                            val blue = channelToByte(output[outPlane * 2 + index])
                             outPixels[outRow + x] =
                                 (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
                         }
@@ -320,6 +336,22 @@ object AiEnhance {
             }
             throw error
         }
+    }
+
+    private fun sanitizeTileOutput(values: FloatArray): FloatArray {
+        for (index in values.indices) {
+            val value = values[index]
+            if (!value.isFinite()) {
+                values[index] = if (value == Float.POSITIVE_INFINITY) 1f else 0f
+            }
+        }
+        return values
+    }
+
+    private fun channelToByte(value: Float): Int = when {
+        value.isNaN() || value <= 0f -> 0
+        value >= 1f -> 255
+        else -> (value * 255f).roundToInt()
     }
 
     private fun floatToHalf(value: Float): Int {

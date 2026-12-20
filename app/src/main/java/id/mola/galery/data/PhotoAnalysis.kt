@@ -36,8 +36,8 @@ data class TripGroup(
     val endSeconds: Long
 )
 
-class PhotoEmbedder(context: Context) {
-    private val engine = IndexingEngine(context)
+class PhotoEmbedder(context: Context, threads: Int = maxAiThreads(4)) {
+    private val engine = IndexingEngine(context, threads)
     private var cachedBitmapId = 0
     private var cachedVerdict: IndexingVerdict? = null
     private var cachedEmbedding: FloatArray? = null

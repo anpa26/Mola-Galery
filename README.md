@@ -36,7 +36,7 @@ You do not need an account. Your photos and videos are not uploaded to the inter
   - **Memories** brings back photos from this date in past years and old favorites.
   - **Pinned** keeps Favorites, Recently Saved, and Map at the top. You can choose what is pinned with Edit Pinned.
   - **Albums** shows the albums and folders already on your phone. You can also create a new album and choose which photos go in it.
-  - **People & Pets** groups photos of real people and real animals, such as cats, dogs, and birds. Drawings, characters, toys, statues, and app screenshots are kept out. You can name a person from a photo, find that name in Search, and remove photos from a group without deleting the files.
+  - **People & Pets** groups photos of real people and real animals, such as cats, dogs, and birds. Drawings, characters, toys, statues, and app screenshots are kept out. You can name a person from a photo, find that name in Search, remove photos from a group without deleting the files, and hold a photo to add it to People or Pets yourself or move it to another person.
   - **Featured Photos** shows your best-looking photos first.
   - **Shared Albums** lets you pick photos and share them.
   - **Recent Days** shows the last 7 days.
@@ -130,10 +130,10 @@ Hold your profile picture at the top of Collections to open the hidden settings 
 - **Font** — pick the lettering used across the whole app, from the built-in choices, or import your own font file with the + button. Imported fonts can be deleted again at any time.
 - **People & Pets** — reset the face groups stored on your phone and scan again. Your photos and videos are not deleted.
 - **Optional Model** — download only the smart features you want, and delete them again to free up space. Downloads can be paused and resumed, and deleting removes only the size you selected:
-  - **Mola Indexing Feature** (about 59 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded.
-  - **Mola Enhance Feature** — Light (about 2 MB), Balanced (about 5 MB), or Smart (about 6 MB) for clearer, bigger photos. Bigger sizes are smarter but heavier.
-  - **Mola Stabilizer Feature** — Light (about 6 MB), Balanced (about 16 MB), or Smart (about 30 MB) for steadier videos.
-  - **Mola Eraser Feature** — Light (about 61 MB), Balanced (about 170 MB), Smart (about 208 MB), or Ultra (about 309 MB) for removing objects from photos.
+  - **Mola Indexing Feature** (about 35 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded.
+  - **Mola Enhance Feature** — Light (about 1 MB), Balanced (about 2 MB), or Smart (about 4 MB) for clearer, bigger photos. Bigger sizes are smarter but heavier.
+  - **Mola Stabilizer Feature** — Light (about 3 MB), Balanced (about 8 MB), or Smart (about 16 MB) for steadier videos.
+  - **Mola Eraser Feature** — Light (about 30 MB), Balanced (about 106 MB), Smart (about 170 MB), or Ultra (about 185 MB) for removing objects from photos.
 - **Wallpaper Engine** — turn Gyro Parallax or Panorama Parallax on or off for live photo wallpapers, and adjust how far and how strongly the image moves.
 - **Mola Code** — set a 6-digit code and choose when it is asked: when the app opens, when opening Hidden, and when opening Recently Deleted. You can also turn on encryption so newly hidden or deleted files are locked with your code. Only someone who knows the code can open them.
 - **Mola Advance Security** — extra protection below Mola Code:

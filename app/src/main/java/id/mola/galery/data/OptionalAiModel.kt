@@ -496,30 +496,27 @@ abstract class OptionalModelPack(
 }
 
 private val spanFile = ModelFile(
-    "span.onnx", 1725161L,
-    "https://huggingface.co/Tomoali/4xNomosUni_span_multijpg-onnx/resolve/main/" +
-        "purephoto_nchw_256x256_fp32.onnx"
+    "span.onnx", 872982L,
+    ModelCdn.EXPORTED_BASE_URL + "span_fp16.onnx"
 )
 
 private val indexingSpecialistFiles = listOf(
     ModelFile(
-        "people_animal.onnx", 10699288L,
-        "https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/yolo11n.onnx"
+        "people_animal.onnx", 5362440L,
+        ModelCdn.EXPORTED_BASE_URL + "people_animal_fp16.onnx"
     ),
     ModelFile(
-        "face.onnx", 7277264L,
+        "face.onnx", 5133128L,
         "https://huggingface.co/yakhyo/uniface-weights/resolve/main/" +
-            "edgeface_xs_gamma_06.onnx"
+            "edgeface_xxs.onnx"
     ),
     ModelFile(
-        "screenshot.onnx", 17432378L,
-        "https://huggingface.co/yapwithai/phone-screen-classifier/resolve/main/" +
-            "onnx/model.fp16.onnx"
+        "screenshot.onnx", 9208937L,
+        ModelCdn.EXPORTED_BASE_URL + "screenshot_int8.onnx"
     ),
     ModelFile(
-        "anime_tagger.onnx", 16821153L,
-        "https://huggingface.co/deepghs/anime_real_cls/resolve/main/" +
-            "mobilenetv3_v1.4_dist/model.onnx"
+        "anime_tagger.onnx", 8424177L,
+        ModelCdn.EXPORTED_BASE_URL + "anime_tagger_fp16.onnx"
     ),
     ModelFile(
         "nima_aesthetic.tflite", 6448632L,
@@ -542,33 +539,33 @@ object IndexingModel : OptionalModelPack(
     )
 )
 
-private const val FLOW_FASTFLOWNET_SIZE = 5700949L
-private const val FLOW_NEUFLOW_SIZE = 15534964L
-private const val FLOW_GMFLOW_SIZE = 30137908L
+private const val FLOW_FASTFLOWNET_SIZE = 2903885L
+private const val FLOW_NEUFLOW_SIZE = 7818623L
+private const val FLOW_GMFLOW_SIZE = 15579263L
 
 private val compactFile = ModelFile(
-    "compact.onnx", 4866428L,
-    "https://huggingface.co/skillsafe-ai/realesr-general-x4v3/resolve/main/model.onnx"
+    "compact.onnx", 2445360L,
+    ModelCdn.EXPORTED_BASE_URL + "compact_fp16.onnx"
 )
 
-private val omniSrFile = ModelFile(
-    "omnisr.onnx", 5460840L,
-    ModelCdn.EXPORTED_BASE_URL + "omnisr.onnx"
+private val nerveFile = ModelFile(
+    "nerve.onnx", 3617191L,
+    ModelCdn.EXPORTED_BASE_URL + "nerve_fp16.onnx"
 )
 
 private val fastFlowNetFile = ModelFile(
     "fastflownet.onnx", FLOW_FASTFLOWNET_SIZE,
-    ModelCdn.EXPORTED_BASE_URL + "fastflownet.onnx"
+    ModelCdn.EXPORTED_BASE_URL + "fastflownet_fp16.onnx"
 )
 
 private val neuFlowFile = ModelFile(
     "neuflow.onnx", FLOW_NEUFLOW_SIZE,
-    ModelCdn.EXPORTED_BASE_URL + "neuflow.onnx"
+    ModelCdn.EXPORTED_BASE_URL + "neuflow_fp16.onnx"
 )
 
 private val gmflowFile = ModelFile(
     "gmflow.onnx", FLOW_GMFLOW_SIZE,
-    ModelCdn.EXPORTED_BASE_URL + "gmflow.onnx"
+    ModelCdn.EXPORTED_BASE_URL + "gmflow_fp16.onnx"
 )
 
 
@@ -582,7 +579,7 @@ object FeatureModel : OptionalModelPack(
     tiers = mapOf(
         ModelTier.LIGHT to listOf(spanFile),
         ModelTier.BALANCED to listOf(compactFile),
-        ModelTier.SMART to listOf(omniSrFile)
+        ModelTier.SMART to listOf(nerveFile)
     )
 )
 
@@ -611,6 +608,18 @@ fun ensureIndexingSplitMigration(context: Context) {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences("mola", Context.MODE_PRIVATE)
         val editor = prefs.edit()
+        if (!prefs.getBoolean("nerve_replaces_omnisr_v1", false)) {
+            val featureDir = File(appContext.filesDir, "models/feature")
+            for (name in listOf("omnisr.onnx", "omnisr.onnx.part")) {
+                val file = File(featureDir, name)
+                if (file.exists()) runCatching { file.delete() }
+            }
+            runCatching {
+                WorkManager.getInstance(appContext)
+                    .cancelUniqueWork("mola-fast-face-index")
+            }
+            editor.putBoolean("nerve_replaces_omnisr_v1", true)
+        }
         if (!prefs.getBoolean("stabilizer_split_migrated", false)) {
             if (!prefs.contains("model_tier_stabilizer")) {
                 prefs.getString("model_tier_feature", null)?.let {
@@ -791,19 +800,19 @@ fun ensureIndexingSplitMigration(context: Context) {
 
 private val eraserLightFiles = listOf(
     ModelFile(
-        "aot.onnx", 60879109L,
-        "https://huggingface.co/benote93/mon-lama-int8/resolve/main/aot_gan_full.onnx"
-    )
-)
-
-private val eraserSmartFiles = listOf(
-    ModelFile(
-        "lama.onnx", 208044816L,
-        "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx"
+        "aot.onnx", 30498025L,
+        ModelCdn.EXPORTED_BASE_URL + "aot_fp16.onnx"
     )
 )
 
 private val eraserBalancedFiles = listOf(
+    ModelFile(
+        "lama.onnx", 106292082L,
+        ModelCdn.EXPORTED_BASE_URL + "lama_fp16.onnx"
+    )
+)
+
+private val eraserSmartFiles = listOf(
     ModelFile(
         "madf.onnx", 170376000L,
         ModelCdn.EXPORTED_BASE_URL + "madf.onnx"
@@ -812,8 +821,8 @@ private val eraserBalancedFiles = listOf(
 
 private val eraserUltraFiles = listOf(
     ModelFile(
-        "mat.onnx", 309342964L,
-        ModelCdn.EXPORTED_BASE_URL + "mat.onnx"
+        "mat.onnx", 184681682L,
+        ModelCdn.EXPORTED_BASE_URL + "mat_fp16.onnx"
     )
 )
 

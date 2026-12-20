@@ -98,7 +98,8 @@ object VideoStabilize {
             val captureFps = retriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
             )?.toFloatOrNull()
-            val fps = (captureFps ?: 30f).coerceIn(12f, 120f)
+            val fps = (trackFrameRate(context, uri) ?: captureFps ?: 30f)
+                .coerceIn(12f, 120f)
             val frameCount = min(
                 MAX_FRAMES,
                 max(2, (durationMs / 1000.0 * fps).roundToInt())
@@ -117,6 +118,30 @@ object VideoStabilize {
         }
     }
 
+    private fun trackFrameRate(context: Context, uri: Uri): Float? {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, uri, null)
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (!mime.startsWith("video/")) continue
+                if (!format.containsKey(MediaFormat.KEY_FRAME_RATE)) return null
+                val rate = runCatching {
+                    format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat()
+                }.getOrNull() ?: runCatching {
+                    format.getFloat(MediaFormat.KEY_FRAME_RATE)
+                }.getOrNull()
+                return rate?.takeIf { it.isFinite() && it > 0f }
+            }
+            return null
+        } catch (error: Throwable) {
+            return null
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
     private suspend fun analyze(
         context: Context,
         retriever: MediaMetadataRetriever,
@@ -129,8 +154,13 @@ object VideoStabilize {
         onProgress: (Float) -> Unit
     ): List<Pair<Float, Float>> {
         val q = quality.coerceIn(10f, 100f) / 100f
-        val sampleFps = 1.5f + q * 4.5f
-        val maxSamples = (45f + q * 135f).roundToInt()
+        val tierScale = when (StabilizerModel.effectiveTier(context)) {
+            ModelTier.SMART -> 0.55f
+            ModelTier.BALANCED -> 0.75f
+            else -> 1f
+        }
+        val sampleFps = (1.5f + q * 4.5f) * tierScale
+        val maxSamples = ((45f + q * 135f) * tierScale).roundToInt().coerceAtLeast(12)
         val analysisWidth = 480
         val analysisHeight = 360
         val step = max(
@@ -151,9 +181,78 @@ object VideoStabilize {
         var previousGray: IntArray? = null
         var sumX = 0f
         var sumY = 0f
+        suspend fun handleSample(position: Int, scaled: Bitmap) {
+            currentCoroutineContext().ensureActive()
+            val previous = previousBitmap
+            if (previous != null) {
+                var motion: Pair<Float, Float>? = null
+                val engine = raft
+                if (engine != null) {
+                    motion = runCatching { engine.medianMotion(previous, scaled) }
+                        .getOrElse {
+                            evictFlow(engine)
+                            raft = null
+                            null
+                        }
+                }
+                if (motion == null) {
+                    val gray = grayscale(scaled)
+                    val prevGray = previousGray ?: grayscale(previous)
+                    motion = estimateMotion(prevGray, gray, analysisWidth, analysisHeight)
+                    previousGray = gray
+                } else {
+                    previousGray = null
+                }
+                if (motion.first.isFinite()) sumX += motion.first
+                if (motion.second.isFinite()) sumY += motion.second
+            }
+            sampleX[position] = sumX
+            sampleY[position] = sumY
+            previousBitmap?.let { if (it != scaled && !it.isRecycled) it.recycle() }
+            previousBitmap = scaled
+            onProgress((position + 1).toFloat() / sampleIndices.size)
+        }
         try {
-            for ((position, frameIndex) in sampleIndices.withIndex()) {
+            var position = 0
+            if (frameCount <= 240) {
+                val frameBytes = max(1L, width.toLong() * height.toLong() * 4L)
+                val batchSize = (32L * 1024L * 1024L / frameBytes).toInt().coerceIn(1, 6)
+                var index = 0
+                while (position < sampleIndices.size && index < frameCount) {
+                    currentCoroutineContext().ensureActive()
+                    val batch = min(batchSize, frameCount - index)
+                    val frames = runCatching { retriever.getFramesAtIndex(index, batch) }
+                        .getOrNull()
+                    if (frames.isNullOrEmpty()) break
+                    try {
+                        for (frame in frames) {
+                            if (position < sampleIndices.size &&
+                                index == sampleIndices[position]
+                            ) {
+                                val scaled = Bitmap.createScaledBitmap(
+                                    frame, analysisWidth, analysisHeight, true
+                                ).let {
+                                    if (it === frame) {
+                                        frame.copy(Bitmap.Config.ARGB_8888, false)
+                                    } else {
+                                        it
+                                    }
+                                }
+                                handleSample(position, scaled)
+                                position++
+                            }
+                            index++
+                            if (index >= frameCount) break
+                        }
+                    } finally {
+                        frames.forEach { if (!it.isRecycled) it.recycle() }
+                    }
+                    if (frames.size < batch && index < frameCount) break
+                }
+            }
+            while (position < sampleIndices.size) {
                 currentCoroutineContext().ensureActive()
+                val frameIndex = sampleIndices[position]
                 val timeUs = (frameIndex * 1_000_000.0 / fps).toLong()
                 val scaled = runCatching {
                     retriever.getScaledFrameAtTime(
@@ -165,36 +264,15 @@ object VideoStabilize {
                         Bitmap.createScaledBitmap(frame, analysisWidth, analysisHeight, true)
                             .also { if (it != frame && !frame.isRecycled) frame.recycle() }
                     }
-                }.getOrNull() ?: continue
-                currentCoroutineContext().ensureActive()
-                val previous = previousBitmap
-                if (previous != null) {
-                    var motion: Pair<Float, Float>? = null
-                    val engine = raft
-                    if (engine != null) {
-                        motion = runCatching { engine.medianMotion(previous, scaled) }
-                            .getOrElse {
-                                evictFlow(engine)
-                                raft = null
-                                null
-                            }
-                    }
-                    if (motion == null) {
-                        val gray = grayscale(scaled)
-                        val prevGray = previousGray ?: grayscale(previous)
-                        motion = estimateMotion(prevGray, gray, analysisWidth, analysisHeight)
-                        previousGray = gray
-                    } else {
-                        previousGray = null
-                    }
-                    sumX += motion.first
-                    sumY += motion.second
+                }.getOrNull()
+                if (scaled != null) {
+                    handleSample(position, scaled)
+                } else {
+                    sampleX[position] = sumX
+                    sampleY[position] = sumY
+                    onProgress((position + 1).toFloat() / sampleIndices.size)
                 }
-                sampleX[position] = sumX
-                sampleY[position] = sumY
-                previousBitmap?.let { if (it != scaled && !it.isRecycled) it.recycle() }
-                previousBitmap = scaled
-                onProgress((position + 1).toFloat() / sampleIndices.size)
+                position++
             }
         } finally {
             previousBitmap?.let { if (!it.isRecycled) it.recycle() }
@@ -344,6 +422,8 @@ object VideoStabilize {
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
         format.setInteger(MediaFormat.KEY_FRAME_RATE, fps.roundToInt())
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
         format.setInteger(
             MediaFormat.KEY_COLOR_FORMAT,
             MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -401,7 +481,6 @@ object VideoStabilize {
                             val done = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             encoder.releaseOutputBuffer(index, false)
                             if (done) return
-                            if (!endOfStream) return
                         }
                         else -> if (!endOfStream) return
                     }
@@ -409,10 +488,13 @@ object VideoStabilize {
             }
             val renderer = SurfaceRenderer(inputSurface, outWidth, outHeight)
             try {
+                val frameBytes = max(1L, outWidth.toLong() * outHeight.toLong() * 4L)
+                val batchSize = (64L * 1024L * 1024L / frameBytes).toInt().coerceIn(2, 8)
+                var lastProgress = -1f
                 var index = 0
                 while (index < frameCount) {
                     currentCoroutineContext().ensureActive()
-                    val batch = min(2, frameCount - index)
+                    val batch = min(batchSize, frameCount - index)
                     val frames = runCatching { retriever.getFramesAtIndex(index, batch) }
                         .getOrNull() ?: emptyList()
                     if (frames.isEmpty()) break
@@ -426,7 +508,11 @@ object VideoStabilize {
                             if (!frame.isRecycled) frame.recycle()
                             drain(false)
                             index++
-                            onProgress(index.toFloat() / frameCount * 0.92f)
+                            val progress = index.toFloat() / frameCount * 0.92f
+                            if (progress - lastProgress >= 0.01f || index == frameCount) {
+                                lastProgress = progress
+                                onProgress(progress)
+                            }
                         }
                     } finally {
                         frames.forEach { if (!it.isRecycled) it.recycle() }

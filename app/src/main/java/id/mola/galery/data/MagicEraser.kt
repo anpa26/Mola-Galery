@@ -55,8 +55,8 @@ object MagicEraser {
             cached?.close()
             val pipeline: EraserPipeline = when (tier) {
                 ModelTier.ULTRA -> MatPipeline(context)
-                ModelTier.SMART -> LamaPipeline(context)
-                ModelTier.BALANCED -> MadfPipeline(context)
+                ModelTier.SMART -> MadfPipeline(context)
+                ModelTier.BALANCED -> LamaPipeline(context)
                 else -> AotPipeline(context)
             }
             cachedTier = tier
@@ -593,19 +593,56 @@ private class OrtInpaintSession(
     )
 
     fun run(inputs: Map<String, Pair<FloatBuffer, LongArray>>): List<FloatBuffer> {
-        try {
-            return runOnce(inputs)
+        val outputs = try {
+            runOnce(inputs)
         } catch (error: ai.onnxruntime.OrtException) {
             if (plainCpu) throw error
-            plainCpu = true
-            runCatching { session.close() }
-            session = createOrtSession(
-                context, AiEraserModel,
-                AiEraserModel.file(context, fileName).absolutePath, threads = 6,
-                forcePlainCpu = true
-            )
+            switchToPlainCpu()
             inputs.values.forEach { it.first.rewind() }
-            return runOnce(inputs)
+            runOnce(inputs)
+        }
+        if (!hasNonFinite(outputs)) return outputs
+        if (plainCpu) {
+            sanitize(outputs)
+            return outputs
+        }
+        switchToPlainCpu()
+        inputs.values.forEach { it.first.rewind() }
+        val retryOutputs = runOnce(inputs)
+        if (hasNonFinite(retryOutputs)) sanitize(retryOutputs)
+        return retryOutputs
+    }
+
+    private fun switchToPlainCpu() {
+        plainCpu = true
+        runCatching { session.close() }
+        session = createOrtSession(
+            context, AiEraserModel,
+            AiEraserModel.file(context, fileName).absolutePath, threads = 6,
+            forcePlainCpu = true
+        )
+    }
+
+    private fun hasNonFinite(outputs: List<FloatBuffer>): Boolean {
+        for (buffer in outputs) {
+            val duplicate = buffer.duplicate()
+            duplicate.rewind()
+            while (duplicate.hasRemaining()) {
+                if (!duplicate.get().isFinite()) return true
+            }
+        }
+        return false
+    }
+
+    private fun sanitize(outputs: List<FloatBuffer>) {
+        for (buffer in outputs) {
+            for (index in 0 until buffer.capacity()) {
+                val value = buffer.get(index)
+                if (!value.isFinite()) {
+                    buffer.put(index, if (value == Float.POSITIVE_INFINITY) 1f else 0f)
+                }
+            }
+            buffer.rewind()
         }
     }
 
@@ -675,16 +712,32 @@ private fun maskToBuffer(mask: Bitmap, invert: Boolean): FloatBuffer {
     return buffer
 }
 
-private fun chwToBitmap(buffer: FloatBuffer, size: Int, scale: Float, offset: Float): Bitmap {
+private fun chwToBitmap(
+    buffer: FloatBuffer,
+    size: Int,
+    scale: Float,
+    offset: Float,
+    fallback: Bitmap? = null
+): Bitmap {
     val plane = size * size
     val values = FloatArray(3 * plane)
     buffer.rewind()
     buffer.get(values)
+    val fallbackPixels = fallback?.let {
+        IntArray(plane).also { pixels ->
+            it.getPixels(pixels, 0, size, 0, 0, size, size)
+        }
+    }
+    fun channel(value: Float, fallbackValue: Int): Int {
+        val scaled = value * scale + offset
+        return if (scaled.isNaN()) fallbackValue else scaled.coerceIn(0f, 255f).roundToInt()
+    }
     val pixels = IntArray(plane)
     for (i in 0 until plane) {
-        val red = (values[i] * scale + offset).roundToInt().coerceIn(0, 255)
-        val green = (values[plane + i] * scale + offset).roundToInt().coerceIn(0, 255)
-        val blue = (values[2 * plane + i] * scale + offset).roundToInt().coerceIn(0, 255)
+        val fallbackPixel = fallbackPixels?.get(i) ?: 0
+        val red = channel(values[i], (fallbackPixel shr 16) and 0xFF)
+        val green = channel(values[plane + i], (fallbackPixel shr 8) and 0xFF)
+        val blue = channel(values[2 * plane + i], fallbackPixel and 0xFF)
         pixels[i] = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
     }
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -711,7 +764,7 @@ private class AotPipeline(context: Context) : EraserPipeline {
             )
         )[0]
         onProgress(0.95f)
-        return chwToBitmap(output, size, 255f, 0f)
+        return chwToBitmap(output, size, 255f, 0f, crop)
     }
 
     override fun close() = model.close()
@@ -736,7 +789,7 @@ private class MadfPipeline(context: Context) : EraserPipeline {
             )
         )[0]
         onProgress(0.95f)
-        return chwToBitmap(output, size, 255f, 0f)
+        return chwToBitmap(output, size, 255f, 0f, crop)
     }
 
     override fun close() = model.close()
@@ -761,7 +814,7 @@ private class LamaPipeline(context: Context) : EraserPipeline {
             )
         )[0]
         onProgress(0.95f)
-        return chwToBitmap(output, size, 1f, 0f)
+        return chwToBitmap(output, size, 1f, 0f, crop)
     }
 
     override fun close() = model.close()
@@ -786,7 +839,7 @@ private class MatPipeline(context: Context) : EraserPipeline {
             )
         )[0]
         onProgress(0.95f)
-        return chwToBitmap(output, size, 127.5f, 127.5f)
+        return chwToBitmap(output, size, 127.5f, 127.5f, crop)
     }
 
     override fun close() = model.close()

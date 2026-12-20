@@ -192,6 +192,9 @@ import id.mola.galery.data.resetPeoplePetsData
 import id.mola.galery.data.excludeFromPeople
 import id.mola.galery.data.excludeFromPets
 import id.mola.galery.data.excludeFromPersonGroup
+import id.mola.galery.data.addToPeopleManual
+import id.mola.galery.data.addToPetsManual
+import id.mola.galery.data.moveToPersonGroup
 import id.mola.galery.data.PersonGroup
 import id.mola.galery.data.profileImageFile
 import id.mola.galery.data.extractProfileFaceEmbedding
@@ -337,6 +340,8 @@ fun MolaScreen() {
     var openedItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var contextItem by remember { mutableStateOf<MediaItem?>(null) }
     var contextWallpaperOpen by remember { mutableStateOf(false) }
+    var contextPeopleOpen by remember { mutableStateOf(false) }
+    var contextMovePersonOpen by remember { mutableStateOf(false) }
     var inCollections by remember { mutableStateOf(false) }
     var collectionsDetail by remember { mutableStateOf(false) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
@@ -2428,7 +2433,7 @@ fun MolaScreen() {
             val menuItem = contextItem
             if (menuItem != null) {
                 BackHandler { contextItem = null }
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.55f))
@@ -2437,21 +2442,21 @@ fun MolaScreen() {
                         },
                     contentAlignment = Alignment.Center
                 ) {
+                    val peekMaxHeight = maxHeight
+                    val previewSize = minOf(
+                        320.dp,
+                        maxWidth - 56.dp,
+                        (maxHeight - 440.dp).coerceAtLeast(180.dp)
+                    )
                     Column(
                         modifier = Modifier
-                            .padding(horizontal = 28.dp)
+                            .padding(horizontal = 28.dp, vertical = 24.dp)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        val previewRatio = if (menuItem.widthPx > 0 && menuItem.heightPx > 0) {
-                            (menuItem.widthPx.toFloat() / menuItem.heightPx.toFloat()).coerceIn(0.62f, 1.5f)
-                        } else {
-                            0.85f
-                        }
                         Box(
                             modifier = Modifier
-                                .width(320.dp)
-                                .aspectRatio(previewRatio)
+                                .size(previewSize)
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(AppTheme.card2)
                         ) {
@@ -2481,6 +2486,11 @@ fun MolaScreen() {
                             modifier = Modifier
                                 .align(Alignment.Start)
                                 .width(270.dp)
+                                .heightIn(
+                                    max = (peekMaxHeight - previewSize - 62.dp)
+                                        .coerceAtLeast(160.dp)
+                                )
+                                .verticalScroll(rememberScrollState())
                                 .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
                                 .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                         ) {
@@ -2559,6 +2569,96 @@ fun MolaScreen() {
                             ) {
                                 toggleHide(menuItem)
                                 contextItem = null
+                            }
+                            if (!menuItem.video) {
+                                ContextMenuDivider()
+                                ContextMenuRow("Add to People & Pets", false, { PersonIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                    contextPeopleOpen = !contextPeopleOpen
+                                    if (!contextPeopleOpen) contextMovePersonOpen = false
+                                }
+                                if (contextPeopleOpen) {
+                                    if (menuItem.uriString !in insights.peopleUris) {
+                                        ContextMenuDivider()
+                                        ContextMenuRow("Add to People", false, { PersonIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                            contextPeopleOpen = false
+                                            contextMovePersonOpen = false
+                                            contextItem = null
+                                            val targetUri = menuItem.uriString
+                                            refreshScope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    addToPeopleManual(context, targetUri)
+                                                    MediaInsightsState.publish(
+                                                        loadCachedInsights(context)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (menuItem.uriString !in insights.petUris) {
+                                        ContextMenuDivider()
+                                        ContextMenuRow("Add to Pets", false, { CheckIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                            contextPeopleOpen = false
+                                            contextMovePersonOpen = false
+                                            contextItem = null
+                                            val targetUri = menuItem.uriString
+                                            refreshScope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    addToPetsManual(context, targetUri)
+                                                    MediaInsightsState.publish(
+                                                        loadCachedInsights(context)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    val currentGroup = insights.personGroups.firstOrNull {
+                                        menuItem.uriString in it.uris
+                                    }
+                                    val targetGroups = insights.personGroups.filter {
+                                        it.id != currentGroup?.id
+                                    }
+                                    if (targetGroups.isNotEmpty()) {
+                                        ContextMenuDivider()
+                                        ContextMenuRow(
+                                            if (currentGroup != null) {
+                                                "Move to Person"
+                                            } else {
+                                                "Add to Person"
+                                            },
+                                            false,
+                                            { PersonIcon(AppTheme.text, Modifier.size(20.dp)) }
+                                        ) {
+                                            contextMovePersonOpen = !contextMovePersonOpen
+                                        }
+                                        if (contextMovePersonOpen) {
+                                            targetGroups.forEach { group ->
+                                                ContextMenuDivider()
+                                                ContextMenuRow(
+                                                    (group.name
+                                                        ?: ("Person " + (group.id + 1))) +
+                                                        " \u00b7 " + group.uris.size,
+                                                    false,
+                                                    { CheckIcon(AppTheme.text, Modifier.size(20.dp)) }
+                                                ) {
+                                                    contextPeopleOpen = false
+                                                    contextMovePersonOpen = false
+                                                    contextItem = null
+                                                    val targetUri = menuItem.uriString
+                                                    refreshScope.launch {
+                                                        withContext(Dispatchers.IO) {
+                                                            moveToPersonGroup(
+                                                                context, targetUri, group
+                                                            )
+                                                            MediaInsightsState.publish(
+                                                                loadCachedInsights(context)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if (!menuItem.video) {
                                 ContextMenuDivider()

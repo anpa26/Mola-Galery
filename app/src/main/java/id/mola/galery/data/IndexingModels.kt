@@ -66,7 +66,7 @@ private class SafeSession(
 ) {
     private var session: OrtSession = createOrtSession(
         context, IndexingModel, path, threads = threads,
-        forcePlainCpu = forcePlainCpu
+        forcePlainCpu = forcePlainCpu, exactThreads = true
     )
     private var plainCpu = forcePlainCpu
 
@@ -80,7 +80,8 @@ private class SafeSession(
             plainCpu = true
             runCatching { session.close() }
             session = createOrtSession(
-                context, IndexingModel, path, threads = threads, forcePlainCpu = true
+                context, IndexingModel, path, threads = threads,
+                forcePlainCpu = true, exactThreads = true
             )
             val retry = build()
             try {
@@ -157,7 +158,10 @@ private val SCREEN_LABELS = listOf(
     "profile", "reading", "shopping", "streaming", "weather"
 )
 
-class IndexingEngine(private val context: Context) {
+class IndexingEngine(
+    private val context: Context,
+    private val threads: Int = maxAiThreads(4)
+) {
     init {
         if (!IndexingModel.isDownloaded(context)) {
             throw IllegalStateException("Indexing model not downloaded")
@@ -165,13 +169,16 @@ class IndexingEngine(private val context: Context) {
     }
 
     private val peopleAnimal = SafeSession(
-        context, IndexingModel.file(context, "people_animal.onnx").absolutePath
+        context, IndexingModel.file(context, "people_animal.onnx").absolutePath,
+        threads = threads
     )
     private val screenshot = SafeSession(
-        context, IndexingModel.file(context, "screenshot.onnx").absolutePath
+        context, IndexingModel.file(context, "screenshot.onnx").absolutePath,
+        threads = threads
     )
     private val anime = SafeSession(
-        context, IndexingModel.file(context, "anime_tagger.onnx").absolutePath
+        context, IndexingModel.file(context, "anime_tagger.onnx").absolutePath,
+        threads = threads
     )
     private var face: SafeSession? = null
     private var nima: TfliteModel? = null
@@ -187,7 +194,7 @@ class IndexingEngine(private val context: Context) {
                         FileChannel.MapMode.READ_ONLY, 0, file.length()
                     )
                 }
-                createTfliteModel(context, IndexingModel, buffer, 4)
+                createTfliteModel(context, IndexingModel, buffer, threads, exactThreads = true)
                     .also { nima = it }
             }
             val scaled = Bitmap.createScaledBitmap(source, 224, 224, true)
@@ -401,7 +408,7 @@ class IndexingEngine(private val context: Context) {
         try {
             val session = face ?: SafeSession(
                 context, IndexingModel.file(context, "face.onnx").absolutePath,
-                forcePlainCpu = true
+                threads = threads, forcePlainCpu = true
             ).also { face = it }
             val pixels = bitmapPixels(
                 aligned, 112, 112,
