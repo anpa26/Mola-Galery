@@ -88,18 +88,18 @@ object AiEnhance {
         return finalBitmap
     }
 
-    private val maxZoomMutex = Mutex()
-    private val maxZoomGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    private val denoiseMutex = Mutex()
+    private val denoiseGeneration = java.util.concurrent.atomic.AtomicInteger(0)
 
-    suspend fun improveMaxZoom(context: Context, source: Bitmap): Bitmap? {
-        if (!IndexingModel.hasSpan(context)) return null
+    suspend fun denoiseZoom(context: Context, source: Bitmap): Bitmap? {
+        if (!IndexingModel.hasDenoise(context)) return null
         if (source.isRecycled || source.hasAlpha()) return null
         if (source.width < 32 || source.height < 32) return null
-        val generation = maxZoomGeneration.incrementAndGet()
-        return maxZoomMutex.withLock {
-            if (generation != maxZoomGeneration.get()) return@withLock null
+        val generation = denoiseGeneration.incrementAndGet()
+        return denoiseMutex.withLock {
+            if (generation != denoiseGeneration.get()) return@withLock null
             val longSide = max(source.width, source.height)
-            val inputScale = min(1f, 640f / longSide)
+            val inputScale = min(1f, 512f / longSide)
             val inputWidth = max(1, (source.width * inputScale).roundToInt())
             val inputHeight = max(1, (source.height * inputScale).roundToInt())
             val input = if (inputWidth == source.width && inputHeight == source.height) {
@@ -108,37 +108,189 @@ object AiEnhance {
                 Bitmap.createScaledBitmap(source, inputWidth, inputHeight, true)
             }
             try {
-                val enhanced = runOnnxModel(
-                    context,
-                    input,
-                    "span.onnx",
-                    IndexingModel.file(context, "span.onnx").absolutePath,
-                    IndexingModel
-                ) { }
-                try {
-                    val base = Bitmap.createScaledBitmap(
-                        source, enhanced.width, enhanced.height, true
-                    )
-                    try {
-                        val result = Bitmap.createBitmap(
-                            enhanced.width, enhanced.height, Bitmap.Config.ARGB_8888
-                        )
-                        val canvas = Canvas(result)
-                        canvas.drawBitmap(base, 0f, 0f, null)
-                        canvas.drawBitmap(
-                            enhanced, 0f, 0f,
-                            Paint().apply { alpha = 46 }
-                        )
-                        result
-                    } finally {
-                        if (!base.isRecycled) base.recycle()
+                val residual = runDenoiseModel(context, input)
+                val sourcePixels = IntArray(source.width * source.height)
+                source.getPixels(
+                    sourcePixels, 0, source.width, 0, 0, source.width, source.height
+                )
+                val plane = inputWidth * inputHeight
+                val resultPixels = IntArray(sourcePixels.size)
+                for (y in 0 until source.height) {
+                    val inputY = if (source.height == 1) 0f else {
+                        y.toFloat() * (inputHeight - 1) / (source.height - 1)
                     }
-                } finally {
-                    if (!enhanced.isRecycled) enhanced.recycle()
+                    val y0 = inputY.toInt().coerceIn(0, inputHeight - 1)
+                    val y1 = min(y0 + 1, inputHeight - 1)
+                    val yFraction = inputY - y0
+                    for (x in 0 until source.width) {
+                        val inputX = if (source.width == 1) 0f else {
+                            x.toFloat() * (inputWidth - 1) / (source.width - 1)
+                        }
+                        val x0 = inputX.toInt().coerceIn(0, inputWidth - 1)
+                        val x1 = min(x0 + 1, inputWidth - 1)
+                        val xFraction = inputX - x0
+                        val pixel = sourcePixels[y * source.width + x]
+                        var result = 0xFF shl 24
+                        for (channel in 0 until 3) {
+                            val base = channel * plane
+                            val top = residual[base + y0 * inputWidth + x0] +
+                                (residual[base + y0 * inputWidth + x1] -
+                                    residual[base + y0 * inputWidth + x0]) * xFraction
+                            val bottom = residual[base + y1 * inputWidth + x0] +
+                                (residual[base + y1 * inputWidth + x1] -
+                                    residual[base + y1 * inputWidth + x0]) * xFraction
+                            val noise = top + (bottom - top) * yFraction
+                            val shift = 16 - channel * 8
+                            val value = (((pixel shr shift) and 0xFF) - noise * 255f)
+                                .roundToInt().coerceIn(0, 255)
+                            result = result or (value shl shift)
+                        }
+                        resultPixels[y * source.width + x] = result
+                    }
                 }
+                Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+                    .also {
+                        it.setPixels(
+                            resultPixels, 0, source.width, 0, 0, source.width, source.height
+                        )
+                    }
             } finally {
                 if (input != source && !input.isRecycled) input.recycle()
             }
+        }
+    }
+
+    private suspend fun runDenoiseModel(context: Context, source: Bitmap): FloatArray {
+        val fileName = "dncnn-color-blind.onnx"
+        val modelPath = IndexingModel.file(context, fileName).absolutePath
+        val environment = OrtEnvironment.getEnvironment()
+        val cached = obtainSession(context, fileName, modelPath, IndexingModel)
+        var session = cached.session
+        var plainCpu = cached.plainCpu
+        try {
+            val inputInfo = session.inputInfo.values.first().info as ai.onnxruntime.TensorInfo
+            val fp16 = inputInfo.type == ai.onnxruntime.OnnxJavaType.FLOAT16
+            val fixedTile = inputInfo.shape.getOrNull(2)?.toInt() ?: 0
+            val tileSize = if (fixedTile > 48) fixedTile else 256
+            val overlap = 24
+            val step = tileSize - overlap * 2
+            val tilesX = max(1, ceil(source.width.toFloat() / step).toInt())
+            val tilesY = max(1, ceil(source.height.toFloat() / step).toInt())
+            val sourcePixels = IntArray(source.width * source.height)
+            source.getPixels(sourcePixels, 0, source.width, 0, 0, source.width, source.height)
+            val plane = tileSize * tileSize
+            val values = FloatArray(3 * plane)
+            val tileOutput = FloatArray(3 * plane)
+            val residual = FloatArray(3 * source.width * source.height)
+            val inputBuffer = ByteBuffer.allocateDirect(values.size * 4)
+                .order(ByteOrder.nativeOrder())
+            for (tileY in 0 until tilesY) {
+                for (tileX in 0 until tilesX) {
+                    currentCoroutineContext().ensureActive()
+                    val startX = tileX * step - overlap
+                    val startY = tileY * step - overlap
+                    for (y in 0 until tileSize) {
+                        val sourceY = (startY + y).coerceIn(0, source.height - 1)
+                        for (x in 0 until tileSize) {
+                            val sourceX = (startX + x).coerceIn(0, source.width - 1)
+                            val pixel = sourcePixels[sourceY * source.width + sourceX]
+                            val index = y * tileSize + x
+                            values[index] = ((pixel shr 16) and 0xFF) / 255f
+                            values[plane + index] = ((pixel shr 8) and 0xFF) / 255f
+                            values[2 * plane + index] = (pixel and 0xFF) / 255f
+                        }
+                    }
+                    fun runTile(): FloatArray {
+                        val shape = longArrayOf(1, 3, tileSize.toLong(), tileSize.toLong())
+                        val tensor = if (fp16) {
+                            inputBuffer.clear()
+                            for (value in values) {
+                                inputBuffer.putShort(floatToHalf(value).toShort())
+                            }
+                            inputBuffer.flip()
+                            OnnxTensor.createTensor(
+                                environment, inputBuffer, shape,
+                                ai.onnxruntime.OnnxJavaType.FLOAT16
+                            )
+                        } else {
+                            inputBuffer.clear()
+                            inputBuffer.asFloatBuffer().put(values)
+                            inputBuffer.rewind()
+                            OnnxTensor.createTensor(
+                                environment, inputBuffer.asFloatBuffer(), shape
+                            )
+                        }
+                        try {
+                            val result = session.run(mapOf(session.inputNames.first() to tensor))
+                            try {
+                                val outputTensor = result[0] as OnnxTensor
+                                val outShape = outputTensor.info.shape
+                                if (outShape.size == 4 &&
+                                    (outShape[1] != 3L || outShape[2] != tileSize.toLong() ||
+                                        outShape[3] != tileSize.toLong())
+                                ) {
+                                    throw ai.onnxruntime.OrtException(
+                                        "Unexpected Denoise output shape " +
+                                            outShape.joinToString("x")
+                                    )
+                                }
+                                if (fp16) {
+                                    val buffer = outputTensor.byteBuffer
+                                        .order(ByteOrder.nativeOrder())
+                                    for (i in tileOutput.indices) {
+                                        tileOutput[i] =
+                                            halfToFloat(buffer.getShort(i * 2).toInt() and 0xFFFF)
+                                    }
+                                } else {
+                                    outputTensor.floatBuffer.get(tileOutput)
+                                }
+                                return tileOutput
+                            } finally {
+                                result.close()
+                            }
+                        } finally {
+                            tensor.close()
+                        }
+                    }
+                    val output = try {
+                        runTile()
+                    } catch (error: ai.onnxruntime.OrtException) {
+                        if (plainCpu) throw error
+                        plainCpu = true
+                        runCatching { session.close() }
+                        session = createOrtSession(
+                            context, IndexingModel, modelPath,
+                            threads = 6,
+                            forcePlainCpu = true
+                        )
+                        cached.session = session
+                        cached.plainCpu = true
+                        runTile()
+                    }
+                    val validX = tileX * step
+                    val validY = tileY * step
+                    val validWidth = min(step, source.width - validX)
+                    val validHeight = min(step, source.height - validY)
+                    val sourcePlane = source.width * source.height
+                    for (channel in 0 until 3) {
+                        for (y in 0 until validHeight) {
+                            val tileRow = channel * plane + (overlap + y) * tileSize + overlap
+                            val outRow = channel * sourcePlane +
+                                (validY + y) * source.width + validX
+                            System.arraycopy(output, tileRow, residual, outRow, validWidth)
+                        }
+                    }
+                }
+            }
+            return residual
+        } catch (error: Throwable) {
+            if (error !is CancellationException) {
+                synchronized(this) {
+                    if (cachedSession === cached) cachedSession = null
+                }
+                runCatching { session.close() }
+            }
+            throw error
         }
     }
 

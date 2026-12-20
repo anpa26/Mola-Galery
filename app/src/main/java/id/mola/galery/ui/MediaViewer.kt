@@ -1717,14 +1717,14 @@ fun ZoomableImage(
     val offsetBucketX = (offset.x / 32f).toInt()
     val offsetBucketY = (offset.y / 32f).toInt()
     val decodedReady = decoded != null
-    val sharpenZoom = scale >= 10f
+    val denoiseZoom = scale >= 10f
     LaunchedEffect(
         item.uri, scaleBucket, offsetBucketX, offsetBucketY, boxSize, decodedReady,
-        sharpenZoom
+        denoiseZoom
     ) {
         val bitmap = decoded ?: return@LaunchedEffect
         if (scale < 1.05f || boxSize.width <= 0 || boxSize.height <= 0) return@LaunchedEffect
-        val maxZoom = sharpenZoom
+        val maxZoom = denoiseZoom
         val originalLong = maxOf(item.widthPx, item.heightPx)
         if (originalLong <= 0) return@LaunchedEffect
         if (originalLong <= targetLongPx && !maxZoom) return@LaunchedEffect
@@ -1767,17 +1767,17 @@ fun ZoomableImage(
         while (sample < 8 && sample * 2 <= 1f / effectivePxPerOriginal) {
             sample *= 2
         }
-        val sharpenMaxZoom = maxZoom && scale >= 10f && !bitmap.hasAlpha() &&
+        val denoiseZoomLayer = maxZoom && scale >= 10f && !bitmap.hasAlpha() &&
             bitmap.colorSpace?.isWideGamut != true &&
             !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
         currentCoroutineContext().ensureActive()
         val result = ViewerImageCache.loadTiles(
-            context, item, rect, sample, bitmap.colorSpace, sharpenMaxZoom,
+            context, item, rect, sample, bitmap.colorSpace, denoiseZoomLayer,
             onProgress = { progress ->
                 tiles = if (scale >= 10f) {
                     progress.tiles
                 } else {
-                    progress.tiles.filterNot { it.sharpened }
+                    progress.tiles.filterNot { it.denoised }
                 }
                 tileOrientedWidth = progress.orientedWidth
                 tileOrientedHeight = progress.orientedHeight
@@ -1787,7 +1787,7 @@ fun ZoomableImage(
         tiles = if (scale >= 10f) {
             result.tiles
         } else {
-            result.tiles.filterNot { it.sharpened }
+            result.tiles.filterNot { it.denoised }
         }
         tileOrientedWidth = result.orientedWidth
         tileOrientedHeight = result.orientedHeight
@@ -1876,7 +1876,7 @@ fun ZoomableImage(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     for (tile in tiles) {
                         if (tile.bitmap.isRecycled) continue
-                        if (tile.sharpened && scale < 10f) continue
+                        if (tile.denoised && scale < 10f) continue
                         val tileLeftPx = (imageLeft + tile.left * fitScale).roundToInt()
                         val tileTopPx = (imageTop + tile.top * fitScale).roundToInt()
                         val tileRightPx = (imageLeft + tile.right * fitScale).roundToInt()

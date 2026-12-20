@@ -48,7 +48,7 @@ class ViewerTile(
     val right: Int,
     val bottom: Int,
     val bitmap: Bitmap,
-    val sharpened: Boolean = false,
+    val denoised: Boolean = false,
     val clipLeft: Int = left,
     val clipTop: Int = top,
     val clipRight: Int = right,
@@ -223,7 +223,7 @@ object ViewerImageCache {
             )
             val imageLeft = (boxWidth - orientedWidth * fitScale) / 2f
             val imageTop = (boxHeight - orientedHeight * fitScale) / 2f
-            val sharpen = !bitmap.hasAlpha() && bitmap.colorSpace?.isWideGamut != true &&
+            val denoise = !bitmap.hasAlpha() && bitmap.colorSpace?.isWideGamut != true &&
                 !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
             for (scale in listOf(2.5f, 5f, 10f, 15f)) {
                 if (scale < 10f && originalLong <= targetLongPx(appContext, item)) continue
@@ -251,7 +251,7 @@ object ViewerImageCache {
                 runCatching {
                     loadTiles(
                         appContext, item, rect, sample, bitmap.colorSpace,
-                        sharpenMaxZoom = scale >= 10f && sharpen,
+                        denoiseZoom = scale >= 10f && denoise,
                         priority = PRIORITY_PREFETCH
                     )
                 }
@@ -442,14 +442,14 @@ object ViewerImageCache {
         visibleRect: Rect,
         sampleSize: Int,
         colorSpace: ColorSpace? = null,
-        sharpenMaxZoom: Boolean = false,
+        denoiseZoom: Boolean = false,
         priority: Int = PRIORITY_CURRENT,
         onProgress: ((ViewerTiles) -> Unit)? = null
     ): ViewerTiles? {
         val sample = sampleSize.coerceIn(1, 8)
         val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
             "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample|" +
-            (colorSpace?.name ?: "") + if (sharpenMaxZoom) "|span18" else ""
+            (colorSpace?.name ?: "") + if (denoiseZoom) "|dncnn" else ""
         if (priority == PRIORITY_CURRENT) latestTileKey = key
         val deferred = CompletableDeferred<ViewerTiles?>()
         val existing = tileInFlight.putIfAbsent(key, deferred)
@@ -461,7 +461,7 @@ object ViewerImageCache {
                 } else {
                     decodeTiles(
                         context.applicationContext, item, visibleRect,
-                        sample, colorSpace, sharpenMaxZoom,
+                        sample, colorSpace, denoiseZoom,
                         isStale = { priority == PRIORITY_CURRENT && latestTileKey != key },
                         onProgress = onProgress
                     )
@@ -544,7 +544,7 @@ object ViewerImageCache {
         visibleRect: Rect,
         sample: Int,
         colorSpace: ColorSpace?,
-        sharpenMaxZoom: Boolean = false,
+        denoiseZoom: Boolean = false,
         isStale: () -> Boolean = { false },
         onProgress: ((ViewerTiles) -> Unit)? = null
     ): ViewerTiles? {
@@ -648,11 +648,11 @@ object ViewerImageCache {
         }
         currentCoroutineContext().ensureActive()
         if (tiles.isEmpty() || isStale()) return null
-        if (sharpenMaxZoom) {
+        if (denoiseZoom) {
             val plain = synchronized(tiles) { tiles.toList() }
-            val sharpenKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
-                "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|span18"
-            val sharpened = tileCache.get(sharpenKey)?.takeIf { !it.isRecycled }
+            val denoiseKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+                "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|dncnn"
+            val denoised = tileCache.get(denoiseKey)?.takeIf { !it.isRecycled }
                 ?: runCatching {
                     val compositeWidth = maxOf(1, (visible.width() + sample - 1) / sample)
                     val compositeHeight = maxOf(1, (visible.height() + sample - 1) / sample)
@@ -677,15 +677,15 @@ object ViewerImageCache {
                             )
                         }
                         composite.setHasAlpha(false)
-                        AiEnhance.improveMaxZoom(context, composite)
+                        AiEnhance.denoiseZoom(context, composite)
                     } finally {
                         if (!composite.isRecycled) composite.recycle()
                     }
-                }.getOrNull()?.also { tileCache.put(sharpenKey, it) }
-            if (sharpened != null && !sharpened.isRecycled && !isStale()) {
+                }.getOrNull()?.also { tileCache.put(denoiseKey, it) }
+            if (denoised != null && !denoised.isRecycled && !isStale()) {
                 tiles += ViewerTile(
                     visible.left, visible.top, visible.right, visible.bottom,
-                    sharpened, sharpened = true
+                    denoised, denoised = true
                 )
                 emit()
             }

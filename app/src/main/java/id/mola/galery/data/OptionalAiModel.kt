@@ -501,6 +501,19 @@ private val spanFile = ModelFile(
         "purephoto_nchw_256x256_fp32.onnx"
 )
 
+private val denoiseFiles = listOf(
+    ModelFile(
+        "dncnn-color-blind.onnx", 69685L,
+        "https://huggingface.co/hugglyberry/upscale-and-refine-models/resolve/main/" +
+            "dncnn-color-blind.onnx"
+    ),
+    ModelFile(
+        "dncnn-color-blind.onnx.data", 2668032L,
+        "https://huggingface.co/hugglyberry/upscale-and-refine-models/resolve/main/" +
+            "dncnn-color-blind.onnx.data"
+    )
+)
+
 private val indexingSpecialistFiles = listOf(
     ModelFile(
         "people_animal.onnx", 10699288L,
@@ -537,10 +550,11 @@ object IndexingModel : OptionalModelPack(
     showCompute = false,
     gateFilePaths = indexingSpecialistFiles.map { it.path }.toSet(),
     tiers = mapOf(
-        ModelTier.LIGHT to indexingSpecialistFiles + spanFile
+        ModelTier.LIGHT to indexingSpecialistFiles + denoiseFiles
     )
 ) {
-    fun hasSpan(context: Context): Boolean = hasFile(context, spanFile.path)
+    fun hasDenoise(context: Context): Boolean =
+        denoiseFiles.all { hasFile(context, it.path) }
 }
 
 private const val FLOW_FASTFLOWNET_SIZE = 5700949L
@@ -714,6 +728,22 @@ fun ensureIndexingSplitMigration(context: Context) {
                 runCatching { indexingSpan.copyTo(featureSpan, overwrite = true) }
             }
             editor.putBoolean("span_restored_to_indexing_v2", true)
+        }
+        if (!prefs.getBoolean("denoise_replaces_span_zoom_v1", false)) {
+            val featureSpan = File(appContext.filesDir, "models/feature/" + spanFile.path)
+            val indexingSpan = File(appContext.filesDir, "models/indexing/" + spanFile.path)
+            val featureOk = featureSpan.isFile && featureSpan.length() == spanFile.size
+            val indexingOk = indexingSpan.isFile && indexingSpan.length() == spanFile.size
+            if (indexingOk && !featureOk) {
+                featureSpan.parentFile?.mkdirs()
+                runCatching { indexingSpan.copyTo(featureSpan, overwrite = true) }
+            }
+            val indexingDir = File(appContext.filesDir, "models/indexing")
+            for (name in listOf("span.onnx", "span.onnx.part", "pulse.onnx", "pulse.onnx.part")) {
+                val file = File(indexingDir, name)
+                if (file.exists()) runCatching { file.delete() }
+            }
+            editor.putBoolean("denoise_replaces_span_zoom_v1", true)
         }
         if (prefs.getBoolean("indexing_split_migrated", false)) {
             editor.apply()
