@@ -1600,7 +1600,7 @@ fun dateTitle(timestampSeconds: Long): String {
     return SimpleDateFormat("d MMMM yyyy", Locale.US).format(Date(timestampSeconds * 1000))
 }
 
-private const val MAX_ZOOM_SCALE = 10f
+private const val MAX_ZOOM_SCALE = 15f
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -1717,14 +1717,14 @@ fun ZoomableImage(
     val offsetBucketX = (offset.x / 32f).toInt()
     val offsetBucketY = (offset.y / 32f).toInt()
     val decodedReady = decoded != null
-    val atMaximumZoom = scale == MAX_ZOOM_SCALE
+    val sharpenZoom = scale >= 10f
     LaunchedEffect(
         item.uri, scaleBucket, offsetBucketX, offsetBucketY, boxSize, decodedReady,
-        atMaximumZoom
+        sharpenZoom
     ) {
         val bitmap = decoded ?: return@LaunchedEffect
         if (scale < 1.05f || boxSize.width <= 0 || boxSize.height <= 0) return@LaunchedEffect
-        val maxZoom = atMaximumZoom
+        val maxZoom = sharpenZoom
         val originalLong = maxOf(item.widthPx, item.heightPx)
         if (originalLong <= 0) return@LaunchedEffect
         if (originalLong <= targetLongPx && !maxZoom) return@LaunchedEffect
@@ -1767,14 +1767,14 @@ fun ZoomableImage(
         while (sample < 8 && sample * 2 <= 1f / effectivePxPerOriginal) {
             sample *= 2
         }
-        val sharpenMaxZoom = maxZoom && scale == MAX_ZOOM_SCALE && !bitmap.hasAlpha() &&
+        val sharpenMaxZoom = maxZoom && scale >= 10f && !bitmap.hasAlpha() &&
             bitmap.colorSpace?.isWideGamut != true &&
             !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
         currentCoroutineContext().ensureActive()
         val result = ViewerImageCache.loadTiles(
             context, item, rect, sample, bitmap.colorSpace, sharpenMaxZoom,
             onProgress = { progress ->
-                tiles = if (scale == MAX_ZOOM_SCALE) {
+                tiles = if (scale >= 10f) {
                     progress.tiles
                 } else {
                     progress.tiles.filterNot { it.sharpened }
@@ -1784,7 +1784,7 @@ fun ZoomableImage(
             }
         ) ?: return@LaunchedEffect
         currentCoroutineContext().ensureActive()
-        tiles = if (scale == MAX_ZOOM_SCALE) {
+        tiles = if (scale >= 10f) {
             result.tiles
         } else {
             result.tiles.filterNot { it.sharpened }
@@ -1876,7 +1876,7 @@ fun ZoomableImage(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     for (tile in tiles) {
                         if (tile.bitmap.isRecycled) continue
-                        if (tile.sharpened && scale != MAX_ZOOM_SCALE) continue
+                        if (tile.sharpened && scale < 10f) continue
                         val tileLeftPx = (imageLeft + tile.left * fitScale).roundToInt()
                         val tileTopPx = (imageTop + tile.top * fitScale).roundToInt()
                         val tileRightPx = (imageLeft + tile.right * fitScale).roundToInt()

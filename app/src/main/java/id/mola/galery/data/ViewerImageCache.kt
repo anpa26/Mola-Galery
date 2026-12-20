@@ -225,7 +225,7 @@ object ViewerImageCache {
             val imageTop = (boxHeight - orientedHeight * fitScale) / 2f
             val sharpen = !bitmap.hasAlpha() && bitmap.colorSpace?.isWideGamut != true &&
                 !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
-            for (scale in listOf(2.5f, 5f, 10f)) {
+            for (scale in listOf(2.5f, 5f, 10f, 15f)) {
                 if (scale < 10f && originalLong <= targetLongPx(appContext, item)) continue
                 val visibleWidth = boxWidth / scale
                 val visibleHeight = boxHeight / scale
@@ -251,7 +251,7 @@ object ViewerImageCache {
                 runCatching {
                     loadTiles(
                         appContext, item, rect, sample, bitmap.colorSpace,
-                        sharpenMaxZoom = scale == 10f && sharpen,
+                        sharpenMaxZoom = scale >= 10f && sharpen,
                         priority = PRIORITY_PREFETCH
                     )
                 }
@@ -449,7 +449,7 @@ object ViewerImageCache {
         val sample = sampleSize.coerceIn(1, 8)
         val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
             "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample|" +
-            (colorSpace?.name ?: "") + if (sharpenMaxZoom) "|span12" else ""
+            (colorSpace?.name ?: "") + if (sharpenMaxZoom) "|span18" else ""
         if (priority == PRIORITY_CURRENT) latestTileKey = key
         val deferred = CompletableDeferred<ViewerTiles?>()
         val existing = tileInFlight.putIfAbsent(key, deferred)
@@ -651,7 +651,7 @@ object ViewerImageCache {
         if (sharpenMaxZoom) {
             val plain = synchronized(tiles) { tiles.toList() }
             val sharpenKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
-                "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|span12"
+                "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|span18"
             val sharpened = tileCache.get(sharpenKey)?.takeIf { !it.isRecycled }
                 ?: runCatching {
                     val compositeWidth = maxOf(1, (visible.width() + sample - 1) / sample)
