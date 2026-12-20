@@ -127,7 +127,7 @@ object AiEnhance {
                         canvas.drawBitmap(base, 0f, 0f, null)
                         canvas.drawBitmap(
                             enhanced, 0f, 0f,
-                            Paint().apply { alpha = 20 }
+                            Paint().apply { alpha = 31 }
                         )
                         result
                     } finally {

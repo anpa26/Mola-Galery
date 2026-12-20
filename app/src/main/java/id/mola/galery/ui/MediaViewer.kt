@@ -1600,7 +1600,7 @@ fun dateTitle(timestampSeconds: Long): String {
     return SimpleDateFormat("d MMMM yyyy", Locale.US).format(Date(timestampSeconds * 1000))
 }
 
-private const val MAX_ZOOM_SCALE = 5f
+private const val MAX_ZOOM_SCALE = 10f
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
