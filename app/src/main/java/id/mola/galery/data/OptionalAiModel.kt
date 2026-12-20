@@ -537,9 +537,11 @@ object IndexingModel : OptionalModelPack(
     showCompute = false,
     gateFilePaths = indexingSpecialistFiles.map { it.path }.toSet(),
     tiers = mapOf(
-        ModelTier.LIGHT to indexingSpecialistFiles
+        ModelTier.LIGHT to indexingSpecialistFiles + spanFile
     )
-)
+) {
+    fun hasSpan(context: Context): Boolean = hasFile(context, spanFile.path)
+}
 
 private const val FLOW_FASTFLOWNET_SIZE = 5700949L
 private const val FLOW_NEUFLOW_SIZE = 15534964L
@@ -698,6 +700,20 @@ fun ensureIndexingSplitMigration(context: Context) {
                 if (file.exists()) runCatching { file.delete() }
             }
             editor.putBoolean("zoom_model_removed_from_indexing", true)
+        }
+        if (!prefs.getBoolean("span_restored_to_indexing_v2", false)) {
+            val featureSpan = File(appContext.filesDir, "models/feature/" + spanFile.path)
+            val indexingSpan = File(appContext.filesDir, "models/indexing/" + spanFile.path)
+            val featureOk = featureSpan.isFile && featureSpan.length() == spanFile.size
+            val indexingOk = indexingSpan.isFile && indexingSpan.length() == spanFile.size
+            if (featureOk && !indexingOk) {
+                indexingSpan.parentFile?.mkdirs()
+                runCatching { featureSpan.copyTo(indexingSpan, overwrite = true) }
+            } else if (indexingOk && !featureOk) {
+                featureSpan.parentFile?.mkdirs()
+                runCatching { indexingSpan.copyTo(featureSpan, overwrite = true) }
+            }
+            editor.putBoolean("span_restored_to_indexing_v2", true)
         }
         if (prefs.getBoolean("indexing_split_migrated", false)) {
             editor.apply()

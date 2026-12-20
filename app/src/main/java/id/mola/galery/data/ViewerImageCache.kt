@@ -4,6 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.ImageDecoder
 import android.graphics.ColorSpace
 import android.graphics.Matrix
@@ -45,6 +48,7 @@ class ViewerTile(
     val right: Int,
     val bottom: Int,
     val bitmap: Bitmap,
+    val sharpened: Boolean = false,
     val clipLeft: Int = left,
     val clipTop: Int = top,
     val clipRight: Int = right,
@@ -219,8 +223,10 @@ object ViewerImageCache {
             )
             val imageLeft = (boxWidth - orientedWidth * fitScale) / 2f
             val imageTop = (boxHeight - orientedHeight * fitScale) / 2f
-            if (originalLong <= targetLongPx(appContext, item)) return@launch
+            val sharpen = !bitmap.hasAlpha() && bitmap.colorSpace?.isWideGamut != true &&
+                !(Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap())
             for (scale in listOf(2.5f, 5f)) {
+                if (scale < 5f && originalLong <= targetLongPx(appContext, item)) continue
                 val visibleWidth = boxWidth / scale
                 val visibleHeight = boxHeight / scale
                 val visibleLeft = (boxWidth - visibleWidth) / 2f
@@ -245,6 +251,7 @@ object ViewerImageCache {
                 runCatching {
                     loadTiles(
                         appContext, item, rect, sample, bitmap.colorSpace,
+                        sharpenMaxZoom = scale == 5f && sharpen,
                         priority = PRIORITY_PREFETCH
                     )
                 }
@@ -435,13 +442,14 @@ object ViewerImageCache {
         visibleRect: Rect,
         sampleSize: Int,
         colorSpace: ColorSpace? = null,
+        sharpenMaxZoom: Boolean = false,
         priority: Int = PRIORITY_CURRENT,
         onProgress: ((ViewerTiles) -> Unit)? = null
     ): ViewerTiles? {
         val sample = sampleSize.coerceIn(1, 8)
         val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
             "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample|" +
-            (colorSpace?.name ?: "")
+            (colorSpace?.name ?: "") + if (sharpenMaxZoom) "|span8" else ""
         if (priority == PRIORITY_CURRENT) latestTileKey = key
         val deferred = CompletableDeferred<ViewerTiles?>()
         val existing = tileInFlight.putIfAbsent(key, deferred)
@@ -453,7 +461,7 @@ object ViewerImageCache {
                 } else {
                     decodeTiles(
                         context.applicationContext, item, visibleRect,
-                        sample, colorSpace,
+                        sample, colorSpace, sharpenMaxZoom,
                         isStale = { priority == PRIORITY_CURRENT && latestTileKey != key },
                         onProgress = onProgress
                     )
@@ -536,6 +544,7 @@ object ViewerImageCache {
         visibleRect: Rect,
         sample: Int,
         colorSpace: ColorSpace?,
+        sharpenMaxZoom: Boolean = false,
         isStale: () -> Boolean = { false },
         onProgress: ((ViewerTiles) -> Unit)? = null
     ): ViewerTiles? {
@@ -628,7 +637,8 @@ object ViewerImageCache {
                     if (bitmap != null && !isStale()) {
                         tiles += ViewerTile(
                             rect.left, rect.top, rect.right, rect.bottom, bitmap,
-                            coreRect.left, coreRect.top, coreRect.right, coreRect.bottom
+                            clipLeft = coreRect.left, clipTop = coreRect.top,
+                            clipRight = coreRect.right, clipBottom = coreRect.bottom
                         )
                         emit()
                     }
@@ -638,6 +648,48 @@ object ViewerImageCache {
         }
         currentCoroutineContext().ensureActive()
         if (tiles.isEmpty() || isStale()) return null
+        if (sharpenMaxZoom) {
+            val plain = synchronized(tiles) { tiles.toList() }
+            val sharpenKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+                "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|span8"
+            val sharpened = tileCache.get(sharpenKey)?.takeIf { !it.isRecycled }
+                ?: runCatching {
+                    val compositeWidth = maxOf(1, (visible.width() + sample - 1) / sample)
+                    val compositeHeight = maxOf(1, (visible.height() + sample - 1) / sample)
+                    val composite = Bitmap.createBitmap(
+                        compositeWidth, compositeHeight, Bitmap.Config.ARGB_8888
+                    )
+                    try {
+                        val canvas = Canvas(composite)
+                        val paint = Paint().apply { isFilterBitmap = true }
+                        for (tile in plain) {
+                            if (tile.bitmap.isRecycled) continue
+                            canvas.drawBitmap(
+                                tile.bitmap,
+                                null,
+                                RectF(
+                                    (tile.left - visible.left).toFloat() / sample,
+                                    (tile.top - visible.top).toFloat() / sample,
+                                    (tile.right - visible.left).toFloat() / sample,
+                                    (tile.bottom - visible.top).toFloat() / sample
+                                ),
+                                paint
+                            )
+                        }
+                        composite.setHasAlpha(false)
+                        AiEnhance.improveMaxZoom(context, composite)
+                    } finally {
+                        if (!composite.isRecycled) composite.recycle()
+                    }
+                }.getOrNull()?.also { tileCache.put(sharpenKey, it) }
+            if (sharpened != null && !sharpened.isRecycled && !isStale()) {
+                tiles += ViewerTile(
+                    visible.left, visible.top, visible.right, visible.bottom,
+                    sharpened, sharpened = true
+                )
+                emit()
+            }
+        }
         if (isStale()) return null
         return ViewerTiles(synchronized(tiles) { tiles.toList() }, orientedWidth, orientedHeight)
     }
