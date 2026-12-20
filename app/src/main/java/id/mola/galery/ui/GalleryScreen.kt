@@ -174,6 +174,7 @@ import id.mola.galery.data.unhideMedia
 import id.mola.galery.data.isMolaHideName
 import id.mola.galery.data.displayMolaName
 import id.mola.galery.data.loadCachedInsights
+import id.mola.galery.data.hasIndexedMediaItems
 import id.mola.galery.data.loadSearchIndex
 import id.mola.galery.data.loadDamagedUris
 import id.mola.galery.data.loadPhotoAnalysis
@@ -233,7 +234,8 @@ private data class CollectionsData(
     val tripItems: List<MediaItem>,
     val featuredRanked: List<MediaItem>,
     val wallpaperRanked: List<MediaItem>,
-    val memorySelection: Pair<String, List<MediaItem>>
+    val memorySelection: Pair<String, List<MediaItem>>,
+    val peopleByUri: Map<String, MediaItem> = emptyMap()
 )
 
 private val CardColor: Color get() = AppTheme.card
@@ -339,6 +341,10 @@ fun MolaScreen() {
     var openedIndex by remember { mutableStateOf<Int?>(null) }
     var openedItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var contextItem by remember { mutableStateOf<MediaItem?>(null) }
+    var albumMenuName by remember { mutableStateOf<String?>(null) }
+    var albumMenuCover by remember { mutableStateOf<MediaItem?>(null) }
+    var albumMenuCount by remember { mutableIntStateOf(0) }
+    var albumMenuCanReindex by remember { mutableStateOf(false) }
     var contextWallpaperOpen by remember { mutableStateOf(false) }
     var contextPeopleOpen by remember { mutableStateOf(false) }
     var contextMovePersonOpen by remember { mutableStateOf(false) }
@@ -371,6 +377,8 @@ fun MolaScreen() {
     var mediaTypeFilter by remember { mutableIntStateOf(0) }
     var filterMenuOpen by remember { mutableStateOf(false) }
     var selectMenuOpen by remember { mutableStateOf(false) }
+    var selectPeopleOpen by remember { mutableStateOf(false) }
+    var selectMovePersonOpen by remember { mutableStateOf(false) }
     val preferences = remember { context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE) }
     var collectionsCardSize by remember { mutableIntStateOf(preferences.getInt("collections_size", 1)) }
     var fullHdr by remember { mutableStateOf(preferences.getBoolean("hdr", true)) }
@@ -422,6 +430,7 @@ fun MolaScreen() {
     var showTrash by remember { mutableStateOf(false) }
     var trashItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var insights by remember { mutableStateOf(id.mola.galery.data.MediaInsights()) }
+    var peopleInsightsLoaded by remember { mutableStateOf(false) }
     var collectionsOpened by remember { mutableStateOf(false) }
     LaunchedEffect(collectionsOpened) {
         if (!collectionsOpened) return@LaunchedEffect
@@ -431,12 +440,29 @@ fun MolaScreen() {
         ) {
             insights = cached
         }
+        peopleInsightsLoaded = true
+    }
+    LaunchedEffect(selectMenuOpen) {
+        if (!selectMenuOpen) {
+            selectPeopleOpen = false
+            selectMovePersonOpen = false
+            return@LaunchedEffect
+        }
+        if (peopleInsightsLoaded) return@LaunchedEffect
+        val cached = withContext(Dispatchers.IO) { loadCachedInsights(context) }
+        if (insights.peopleUris.isEmpty() && insights.petUris.isEmpty() &&
+            insights.personGroups.isEmpty() && !insights.scanning
+        ) {
+            insights = cached
+        }
+        peopleInsightsLoaded = true
     }
     val sharedInsights by MediaInsightsState.state.collectAsState()
     LaunchedEffect(sharedInsights) {
         sharedInsights?.let {
             insights = it
             insightsFromScan = true
+            peopleInsightsLoaded = true
         }
     }
     var workerIndexingPercent by remember { mutableStateOf<Float?>(null) }
@@ -1025,10 +1051,11 @@ fun MolaScreen() {
                 (!hideLowQualityMedia || item.uriString !in lowQualityUris)
         }
     }
-    val visiblePersonGroups = remember(baseItems, insights.personGroups) {
-        val visibleUris = baseItems.map { it.uriString }.toSet()
+    val baseItemUris = remember(baseItems) { baseItems.map { it.uriString }.toSet() }
+    val visiblePersonGroups = remember(baseItemUris, insights.personGroups) {
+        val visibleUris = baseItemUris
         insights.personGroups.mapNotNull { group ->
-            val keptUris = group.uris.intersect(visibleUris)
+            val keptUris = group.uris.filterTo(mutableSetOf()) { it in visibleUris }
             when {
                 keptUris.isEmpty() -> null
                 group.name == null && keptUris.size < 2 -> null
@@ -1061,7 +1088,9 @@ fun MolaScreen() {
         val items = baseItems
         val favoriteSet = favorites
         val currentInsights = insights
-        collectionsData = withContext(Dispatchers.Default) {
+        val previousData = collectionsData
+        val fastData = withContext(Dispatchers.Default) {
+            val peopleItems = items.filter { it.uriString in currentInsights.peopleUris }
             val tripGroups = groupTrips(items, currentInsights)
             val tripItems = if (tripGroups.isNotEmpty()) {
                 val byUri = items.associateBy { it.uriString }
@@ -1072,11 +1101,18 @@ fun MolaScreen() {
                     it.album.contains("Travel", true) || it.album.contains("Trips", true) ||
                     it.album.contains("Trip", true)
             }
-            val profileGroup = currentInsights.personGroups.firstOrNull { it.profile }
-            CollectionsData(
-                peopleItems = items.filter { it.uriString in currentInsights.peopleUris },
+            previousData.copy(
+                peopleItems = peopleItems,
                 petItems = items.filter { it.uriString in currentInsights.petUris },
                 tripItems = tripItems,
+                peopleByUri = peopleItems.associateBy { it.uriString }
+            )
+        }
+        collectionsData = fastData
+        collectionsComputedOnce = true
+        collectionsData = withContext(Dispatchers.Default) {
+            val profileGroup = currentInsights.personGroups.firstOrNull { it.profile }
+            fastData.copy(
                 featuredRanked = rankFeatured(items, favoriteSet, currentInsights),
                 wallpaperRanked = rankWallpaper(items, currentInsights),
                 memorySelection = selectMemories(
@@ -1088,7 +1124,6 @@ fun MolaScreen() {
                 )
             )
         }
-        collectionsComputedOnce = true
     }
     val peopleItems = collectionsData.peopleItems
     val petItems = collectionsData.petItems
@@ -1553,13 +1588,30 @@ fun MolaScreen() {
                                                     .aspectRatio(1f)
                                                     .clip(RoundedCornerShape(16.dp))
                                                     .background(CardColor)
-                                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                                        selectedAlbum = albumName
-                                                        collectionsDetail = false
-                                                        inCollections = false
-                                                        searchMode = false
-                                                        searchQuery = ""
-                                                    }
+                                                    .combinedClickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null,
+                                                        onClick = {
+                                                            selectedAlbum = albumName
+                                                            collectionsDetail = false
+                                                            inCollections = false
+                                                            searchMode = false
+                                                            searchQuery = ""
+                                                        },
+                                                        onLongClick = {
+                                                            albumMenuCanReindex =
+                                                                IndexingModel.isDownloaded(context) &&
+                                                                    hasIndexedMediaItems(
+                                                                        context,
+                                                                        albumItems
+                                                                    )
+                                                            albumMenuName = albumName
+                                                            albumMenuCover =
+                                                                albumItems.firstOrNull()
+                                                            albumMenuCount =
+                                                                albumItems.size
+                                                        }
+                                                    )
                                             ) {
                                                 ThumbImage(
                                                     item = albumItems.first(),
@@ -1680,6 +1732,7 @@ fun MolaScreen() {
                                         memoryItems = memoryItems,
                                         memoryLabel = memorySelection.first,
                                         peopleItems = peopleItems,
+                                        peopleByUri = collectionsData.peopleByUri,
                                         petItems = petItems,
                                         personGroups = visiblePersonGroups,
                                         tripItems = tripItems,
@@ -1742,6 +1795,17 @@ fun MolaScreen() {
                                             selectedAlbum = it
                                             showHidden = false; showDuplicates = false; showTrash = false; specialFilter = null
                                             collectionsDetail = true
+                                        },
+                                        onAlbumLongClick = { name, cover, count ->
+                                            albumMenuCanReindex =
+                                                IndexingModel.isDownloaded(context) &&
+                                                    hasIndexedMediaItems(
+                                                        context,
+                                                        albumsByName[name].orEmpty()
+                                                    )
+                                            albumMenuName = name
+                                            albumMenuCover = cover
+                                            albumMenuCount = count
                                         },
                                         onMediaTypeClick = {
                                             mediaTypeFilter = it
@@ -1959,9 +2023,11 @@ fun MolaScreen() {
             ) {
                 Column(
                     modifier = Modifier
-                        .width(220.dp)
+                        .width(262.dp)
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState())
                         .padding(10.dp)
                 ) {
                     MenuRow("Select All", false, icon = {
@@ -1999,6 +2065,139 @@ fun MolaScreen() {
                         }) {
                             selectMenuOpen = false
                             confirmRemoveFromCollection(selectedUris)
+                        }
+                    }
+                    val selectedPhotoUris = visibleItems
+                        .filter { it.uri in selectedUris && !it.video }
+                        .map { it.uriString }
+                        .toSet()
+                    if (!showTrash && selectedPhotoUris.isNotEmpty()) {
+                        val canAddToPeople = selectedPhotoUris.any {
+                            it !in insights.peopleUris
+                        }
+                        val canAddToPets = selectedPhotoUris.any {
+                            it !in insights.petUris
+                        }
+                        val targetGroups = insights.personGroups.filter { group ->
+                            !selectedPhotoUris.all { it in group.uris }
+                        }
+                        if (canAddToPeople || canAddToPets || targetGroups.isNotEmpty()) {
+                            fun finishPeopleAction(action: () -> Unit) {
+                                selectMenuOpen = false
+                                selectPeopleOpen = false
+                                selectMovePersonOpen = false
+                                refreshScope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        action()
+                                        MediaInsightsState.publish(
+                                            loadCachedInsights(context)
+                                        )
+                                    }
+                                    selectMode = false
+                                    selectedUris = emptySet()
+                                }
+                            }
+                            MenuRow(
+                                "Add to People & Pets",
+                                false,
+                                panah = true,
+                                icon = {
+                                    PersonIcon(AppTheme.text, Modifier.size(17.dp))
+                                }
+                            ) {
+                                selectPeopleOpen = !selectPeopleOpen
+                                if (!selectPeopleOpen) selectMovePersonOpen = false
+                            }
+                            if (selectPeopleOpen) {
+                                if (canAddToPeople) {
+                                    Box(modifier = Modifier.padding(start = 18.dp)) {
+                                        MenuRow("Add to People", false, icon = {
+                                            PersonIcon(
+                                                AppTheme.text,
+                                                Modifier.size(17.dp)
+                                            )
+                                        }) {
+                                            finishPeopleAction {
+                                                addToPeopleManual(
+                                                    context, selectedPhotoUris
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (canAddToPets) {
+                                    Box(modifier = Modifier.padding(start = 18.dp)) {
+                                        MenuRow("Add to Pets", false, icon = {
+                                            CheckIcon(
+                                                AppTheme.text,
+                                                Modifier.size(17.dp)
+                                            )
+                                        }) {
+                                            finishPeopleAction {
+                                                addToPetsManual(
+                                                    context, selectedPhotoUris
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (targetGroups.isNotEmpty()) {
+                                    val anyInGroup = selectedPhotoUris.any { uri ->
+                                        insights.personGroups.any { uri in it.uris }
+                                    }
+                                    Box(modifier = Modifier.padding(start = 18.dp)) {
+                                        MenuRow(
+                                            if (anyInGroup) {
+                                                "Move to Person"
+                                            } else {
+                                                "Add to Person"
+                                            },
+                                            false,
+                                            panah = true,
+                                            icon = {
+                                                PersonIcon(
+                                                    AppTheme.text,
+                                                    Modifier.size(17.dp)
+                                                )
+                                            }
+                                        ) {
+                                            selectMovePersonOpen =
+                                                !selectMovePersonOpen
+                                        }
+                                    }
+                                    if (selectMovePersonOpen) {
+                                        targetGroups.forEach { group ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(start = 36.dp)
+                                            ) {
+                                                MenuRow(
+                                                    (group.name
+                                                        ?: ("Person " +
+                                                            (group.id + 1))) +
+                                                        " \u00b7 " +
+                                                        group.uris.size,
+                                                    false,
+                                                    icon = {
+                                                        CheckIcon(
+                                                            AppTheme.text,
+                                                            Modifier.size(17.dp)
+                                                        )
+                                                    }
+                                                ) {
+                                                    finishPeopleAction {
+                                                        moveToPersonGroup(
+                                                            context,
+                                                            selectedPhotoUris,
+                                                            group
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     MenuRow("Deselect All", false, icon = {
@@ -2425,6 +2624,128 @@ fun MolaScreen() {
                             contentAlignment = Alignment.Center
                         ) {
                             SearchIcon(if (dateFilter != 0) CyanColor else AppTheme.text, Modifier.size(23.dp))
+                        }
+                    }
+                }
+            }
+
+            val albumMenu = albumMenuName
+            if (albumMenu != null) {
+                BackHandler { albumMenuName = null }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { albumMenuName = null },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val previewSize = minOf(
+                        320.dp,
+                        maxWidth - 56.dp,
+                        (maxHeight - 300.dp).coerceAtLeast(180.dp)
+                    )
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 28.dp, vertical = 24.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {},
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(previewSize)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(AppTheme.card2)
+                        ) {
+                            val cover = albumMenuCover
+                            if (cover != null) {
+                                ThumbImage(
+                                    item = cover,
+                                    sizePx = 720,
+                                    contentDescription = albumMenu,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CollectionsIcon(
+                                        AppTheme.secondary,
+                                        Modifier.size(48.dp)
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .height(72.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = 0.38f),
+                                                Color.Black.copy(alpha = 0.74f)
+                                            )
+                                        )
+                                    )
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 16.dp, bottom = 12.dp, end = 16.dp)
+                            ) {
+                                Text(
+                                    text = albumMenu,
+                                    color = Color.White,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = albumMenuCount.toString() +
+                                        if (albumMenuCount == 1) " Item" else " Items",
+                                    color = Color.White.copy(alpha = 0.82f),
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                        if (albumMenuCanReindex && albumMenuCount > 0) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Column(
+                                modifier = Modifier
+                                    .width(270.dp)
+                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
+                                    .border(
+                                        0.5.dp,
+                                        AppTheme.overlay.copy(alpha = 0.22f),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                            ) {
+                                ContextMenuRow(
+                                    "Reindex This Album",
+                                    false,
+                                    { RotateIcon(AppTheme.text, Modifier.size(20.dp)) }
+                                ) {
+                                    albumMenuName = null
+                                    if (IndexingModel.isDownloaded(context)) {
+                                        collectionsOpened = true
+                                        IndexingWorker.schedule(
+                                            context,
+                                            replace = true,
+                                            reindexAlbum = albumMenu
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3409,6 +3730,7 @@ fun IndexingCard(percent: Float) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CollectionsScreen(
     listState: LazyListState,
@@ -3417,6 +3739,7 @@ fun CollectionsScreen(
     memoryItems: List<MediaItem>,
     memoryLabel: String,
     peopleItems: List<MediaItem>,
+    peopleByUri: Map<String, MediaItem> = emptyMap(),
     petItems: List<MediaItem>,
     personGroups: List<PersonGroup> = emptyList(),
     tripItems: List<MediaItem>,
@@ -3433,6 +3756,7 @@ fun CollectionsScreen(
     onUtilityClick: (String) -> Unit,
     onOpenSectionsChange: (Map<String, Boolean>) -> Unit,
     onAlbumClick: (String) -> Unit,
+    onAlbumLongClick: (String, MediaItem?, Int) -> Unit,
     onMediaTypeClick: (Int) -> Unit,
     onFavoritesClick: () -> Unit,
     onRecentClick: () -> Unit,
@@ -3465,7 +3789,6 @@ fun CollectionsScreen(
     val recentDayItems = remember(allItems) {
         allItems.filter { it.timestampSeconds >= System.currentTimeMillis() / 1000 - 7L * 24 * 3600 }
     }
-    val peopleByUri = remember(peopleItems) { peopleItems.associateBy { it.uriString } }
     val pinnedCovers = remember(allItems, favorites, tripItems) {
         mapOf(
             "Favorites" to allItems.filter { it.uri in favorites }.maxByOrNull { it.timestampSeconds },
@@ -3632,7 +3955,18 @@ fun CollectionsScreen(
                                                 .height(listOf(110.dp, 150.dp, 220.dp)[collectionsCardSize])
                                                 .clip(RoundedCornerShape(16.dp))
                                                 .background(CardColor)
-                                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onAlbumClick(albumName) }
+                                                .combinedClickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                    onClick = { onAlbumClick(albumName) },
+                                                    onLongClick = {
+                                                        onAlbumLongClick(
+                                                            albumName,
+                                                            albumItems.firstOrNull(),
+                                                            albumItems.size
+                                                        )
+                                                    }
+                                                )
                                         ) {
                                             ThumbImage(
                                                 item = albumItems.first(),
@@ -3672,7 +4006,16 @@ fun CollectionsScreen(
                                                 .height(listOf(110.dp, 150.dp, 220.dp)[collectionsCardSize])
                                                 .clip(RoundedCornerShape(16.dp))
                                                 .background(CardColor)
-                                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onAlbumClick(albumName) }
+                                                .combinedClickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                    onClick = { onAlbumClick(albumName) },
+                                                    onLongClick = {
+                                                        onAlbumLongClick(
+                                                            albumName, null, 0
+                                                        )
+                                                    }
+                                                )
                                                 .padding(12.dp)
                                         ) {
                                             CollectionsIcon(AppTheme.secondary, Modifier.size(27.dp))
@@ -3720,11 +4063,14 @@ fun CollectionsScreen(
                                 }
                                 if (personGroups.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(12.dp))
-                                    Row(
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        personGroups.take(24).forEach { group ->
+                                        items(
+                                            personGroups.take(24),
+                                            key = { it.id },
+                                            contentType = { "person" }
+                                        ) { group ->
                                             val cover = group.coverUri?.let { peopleByUri[it] }
                                                 ?: group.uris.firstNotNullOfOrNull { peopleByUri[it] }
                                             val coverUri = cover?.uri ?: if (group.profile) {

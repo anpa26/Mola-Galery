@@ -54,7 +54,20 @@ class IndexingWorker(
             !it.name.startsWith(".hide-mola.") && !it.name.startsWith(".trash-mola.") &&
                 it.uriString !in hidden
         }
-        Log.d("MolaInsights", "worker start items=" + visible.size)
+        val reindexAlbum = inputData.getString("reindex_album")
+        val forceReindexKeys = if (reindexAlbum == null) {
+            emptySet()
+        } else {
+            visible.filter { it.album == reindexAlbum }
+                .map { scanKey(it) }
+                .toSet()
+        }
+        Log.d(
+            "MolaInsights",
+            "worker start items=" + visible.size +
+                " reindexAlbum=" + reindexAlbum +
+                " force=" + forceReindexKeys.size
+        )
         val scope = CoroutineScope(currentCoroutineContext())
         var foregroundJob: Job? = null
         var foregroundStarted = false
@@ -83,7 +96,8 @@ class IndexingWorker(
                             notifyProgress(latestPercent)
                         }
                     }
-                }
+                },
+                forceReindexKeys = forceReindexKeys
             ) { updated ->
                 setProgressAsync(
                     workDataOf(
@@ -140,15 +154,24 @@ class IndexingWorker(
     }
 
     companion object {
-        fun schedule(context: Context, replace: Boolean = false) {
+        fun schedule(
+            context: Context,
+            replace: Boolean = false,
+            reindexAlbum: String? = null
+        ) {
             if (!IndexingModel.isDownloaded(context)) {
                 Log.d("MolaInsights", "worker schedule skipped, indexing model not downloaded")
                 return
             }
-            Log.d("MolaInsights", "worker schedule requested")
-            val request = OneTimeWorkRequestBuilder<IndexingWorker>()
+            Log.d("MolaInsights", "worker schedule requested reindexAlbum=" + reindexAlbum)
+            val requestBuilder = OneTimeWorkRequestBuilder<IndexingWorker>()
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                .build()
+            if (reindexAlbum != null) {
+                requestBuilder.setInputData(
+                    workDataOf("reindex_album" to reindexAlbum)
+                )
+            }
+            val request = requestBuilder.build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "mola-indexing",
                 if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,

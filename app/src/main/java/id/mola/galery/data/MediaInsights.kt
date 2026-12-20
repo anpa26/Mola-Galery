@@ -90,7 +90,7 @@ private val PET_KEYWORDS = listOf(
     "kucing", "anjing", "hewan", "peliharaan"
 )
 
-private fun scanKey(item: MediaItem): String =
+internal fun scanKey(item: MediaItem): String =
     item.uriString + "|" + item.timestampSeconds + "|" + item.sizeBytes
 
 private fun modifiedScanKey(item: MediaItem): String =
@@ -98,6 +98,33 @@ private fun modifiedScanKey(item: MediaItem): String =
 
 private fun legacyScanKey(item: MediaItem): String =
     item.uriString + "|" + item.timestampSeconds + "|" + item.widthPx + "x" + item.heightPx
+
+fun hasIndexedMediaItems(context: Context, items: List<MediaItem>): Boolean {
+    if (items.isEmpty()) return false
+    val keys = items.mapTo(mutableSetOf()) { scanKey(it) }
+    val exactKeys = keys.toMutableSet()
+    for (item in items) {
+        exactKeys.add(modifiedScanKey(item))
+        exactKeys.add(legacyScanKey(item))
+    }
+    val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+    val faceScanned = prefs.getStringSet("face_scanned", emptySet()).orEmpty()
+    val ocrScanned = prefs.getStringSet("ocr_scanned", emptySet()).orEmpty()
+    val damagedScanned = prefs.getStringSet("damaged_scanned", emptySet()).orEmpty()
+    for (key in keys) {
+        if ("v26:" + key in faceScanned || "analysis-v20:" + key in faceScanned ||
+            "ocr12:" + key in ocrScanned || "v3:" + key in damagedScanned
+        ) return true
+    }
+    val prefixedMarkers = faceScanned + ocrScanned + damagedScanned
+    if (prefixedMarkers.any { marker ->
+            marker in keys || marker.substringAfter(':', "") in keys
+        }
+    ) return true
+    val exactMarkers = prefs.getStringSet("location_scanned", emptySet()).orEmpty() +
+        prefs.getStringSet("place_scanned", emptySet()).orEmpty()
+    return exactMarkers.any { it in exactKeys }
+}
 
 fun loadCachedInsights(context: Context, includeSearchIndex: Boolean = true): MediaInsights {
     val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
@@ -108,10 +135,28 @@ fun loadCachedInsights(context: Context, includeSearchIndex: Boolean = true): Me
         val lng = parts[2].toDoubleOrNull() ?: return@mapNotNull null
         parts[0] to (lat to lng)
     }.toMap()
-    val analysis = loadPhotoAnalysis(context)
-    val photoEmbeddings = loadPhotoEmbeddings(context)
-    val searchIndex = if (includeSearchIndex) loadSearchIndex(context) else emptyMap<String, String>() to emptyMap()
-    val personGroups = personGroupsFor(context, loadFaceEmbeddings(context))
+    var analysis: Map<String, PhotoAnalysis> = emptyMap()
+    var photoEmbeddings: Map<String, FloatArray> = emptyMap()
+    var searchIndex: Pair<Map<String, String>, Map<String, String>> =
+        emptyMap<String, String>() to emptyMap()
+    var duplicateGroups: List<DuplicateGroup> = emptyList()
+    var personGroups: List<PersonGroup> = emptyList()
+    val loaders = listOf(
+        Thread { analysis = loadPhotoAnalysis(context) },
+        Thread { photoEmbeddings = loadPhotoEmbeddings(context) },
+        Thread {
+            if (includeSearchIndex) searchIndex = loadSearchIndex(context)
+        },
+        Thread { duplicateGroups = loadDuplicateGroups(context) },
+        Thread {
+            personGroups = cachedPersonGroups(context)
+                ?: personGroupsFor(
+                    context, loadFaceEmbeddings(context), embeddingsFromDisk = true
+                )
+        }
+    )
+    loaders.forEach { it.start() }
+    loaders.forEach { it.join() }
     return MediaInsights(
         peopleUris = (prefs.getStringSet("people", emptySet()).orEmpty().toSet() +
             personGroups.flatMap { it.uris } + manualPeopleUris(context)) -
@@ -122,7 +167,7 @@ fun loadCachedInsights(context: Context, includeSearchIndex: Boolean = true): Me
         personGroups = personGroups,
         analysis = analysis,
         photoEmbeddings = photoEmbeddings,
-        duplicateGroups = loadDuplicateGroups(context),
+        duplicateGroups = duplicateGroups,
         ocrTexts = searchIndex.first,
         placeNames = searchIndex.second,
         damagedUris = prefs.getStringSet("damaged", emptySet()).orEmpty().toSet()
@@ -591,7 +636,8 @@ fun setPersonName(context: Context, item: MediaItem, rawName: String): SetPerson
 }
 
 fun personNameForUri(context: Context, uri: String): String? =
-    personGroupsFor(context, loadFaceEmbeddings(context))
+    (cachedPersonGroups(context)
+        ?: personGroupsFor(context, loadFaceEmbeddings(context), embeddingsFromDisk = true))
         .firstOrNull { !it.name.isNullOrBlank() && uri in it.uris }
         ?.name
 
@@ -667,18 +713,28 @@ private fun manualPetUris(context: Context): Set<String> =
         .getStringSet("pets_manual", emptySet()).orEmpty().toSet()
 
 fun addToPeopleManual(context: Context, uri: String) {
+    addToPeopleManual(context, setOf(uri))
+}
+
+fun addToPeopleManual(context: Context, uris: Set<String>) {
+    if (uris.isEmpty()) return
     val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
     prefs.edit()
-        .putStringSet("people_manual", manualPeopleUris(context) + uri)
-        .putStringSet("people_excluded", excludedPeopleUris(context) - uri)
+        .putStringSet("people_manual", manualPeopleUris(context) + uris)
+        .putStringSet("people_excluded", excludedPeopleUris(context) - uris)
         .commit()
 }
 
 fun addToPetsManual(context: Context, uri: String) {
+    addToPetsManual(context, setOf(uri))
+}
+
+fun addToPetsManual(context: Context, uris: Set<String>) {
+    if (uris.isEmpty()) return
     val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
     prefs.edit()
-        .putStringSet("pets_manual", manualPetUris(context) + uri)
-        .putStringSet("pets_excluded", excludedPetUris(context) - uri)
+        .putStringSet("pets_manual", manualPetUris(context) + uris)
+        .putStringSet("pets_excluded", excludedPetUris(context) - uris)
         .commit()
 }
 
@@ -703,21 +759,28 @@ private fun personAssignments(context: Context): List<PersonAssignment> =
         }
 
 fun moveToPersonGroup(context: Context, uri: String, target: PersonGroup) {
-    val anchor = target.coverUri?.takeIf { it != uri }
-        ?: target.uris.firstOrNull { it != uri } ?: return
+    moveToPersonGroup(context, setOf(uri), target)
+}
+
+fun moveToPersonGroup(context: Context, uris: Set<String>, target: PersonGroup) {
+    if (uris.isEmpty()) return
+    val anchor = target.coverUri?.takeIf { it !in uris }
+        ?: target.uris.firstOrNull { it !in uris }
+        ?: target.coverUri
+        ?: target.uris.firstOrNull() ?: return
     val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
     val encodedName = target.name?.takeIf { it.isNotBlank() }?.let {
         Base64.encodeToString(it.lowercase().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
     }.orEmpty()
     val kept = prefs.getStringSet("person_manual_assignments", emptySet()).orEmpty()
-        .filter { it.split("\t").firstOrNull() != uri }
+        .filter { it.split("\t").firstOrNull() !in uris }
     prefs.edit()
         .putStringSet(
             "person_manual_assignments",
-            (kept + (uri + "\t" + anchor + "\t" + encodedName)).toSet()
+            (kept + uris.map { it + "\t" + anchor + "\t" + encodedName }).toSet()
         )
-        .putStringSet("people_manual", manualPeopleUris(context) + uri)
-        .putStringSet("people_excluded", excludedPeopleUris(context) - uri)
+        .putStringSet("people_manual", manualPeopleUris(context) + uris)
+        .putStringSet("people_excluded", excludedPeopleUris(context) - uris)
         .commit()
 }
 
@@ -848,7 +911,164 @@ private fun ensureNamedSeedEmbeddings(context: Context) {
     saveFaceModelMarker(context, "named_people_model")
 }
 
+private fun personGroupsCacheFile(context: Context): File =
+    File(context.filesDir, "person_groups_cache.txt")
+
+private val personGroupsLock = Any()
+private val personGroupsMemoryCache = linkedMapOf<Long, List<PersonGroup>>()
+
+private fun fileContentHash(file: File): Long {
+    if (!file.isFile) return 0L
+    val crc = java.util.zip.CRC32()
+    runCatching {
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                crc.update(buffer, 0, read)
+            }
+        }
+    }
+    return crc.value * 31L + file.length()
+}
+
+private fun embeddingsContentHash(embeddings: Map<String, List<FloatArray>>): Long {
+    var total = 0L
+    for ((uri, list) in embeddings) {
+        var entry = uri.hashCode().toLong()
+        for (embedding in list) {
+            var hash = embedding.size.toLong()
+            for (value in embedding) {
+                hash = hash * 31L + value.toRawBits().toLong()
+            }
+            entry = entry * 31L + hash
+        }
+        total += entry
+    }
+    return total
+}
+
+private fun personGroupsFingerprint(
+    context: Context,
+    embeddingsHash: Long
+): Long {
+    val insightsPrefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+    val appPrefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+    var hash = embeddingsHash
+    hash = hash * 31L + fileContentHash(namedPeopleFile(context))
+    hash = hash * 31L + fileContentHash(profileFaceFile(context))
+    hash = hash * 31L + fileContentHash(personExclusionsFile(context))
+    hash = hash * 31L + fileContentHash(profileImageFile(context))
+    hash = hash * 31L + (customProfileName(context)?.hashCode()?.toLong() ?: 0L)
+    hash = hash * 31L + (appPrefs.getString("profile_face_model", null)?.hashCode()?.toLong() ?: 0L)
+    hash = hash * 31L + (faceModelMarker(context, "face_embeddings_model")?.hashCode()?.toLong() ?: 0L)
+    hash = hash * 31L + (faceModelMarker(context, "named_people_model")?.hashCode()?.toLong() ?: 0L)
+    hash = hash * 31L + (faceModelMarker(context, "person_exclusions_model")?.hashCode()?.toLong() ?: 0L)
+    hash = hash * 31L + insightsPrefs.getStringSet("people_excluded", emptySet()).orEmpty().hashCode().toLong()
+    hash = hash * 31L + insightsPrefs.getStringSet("person_name_excluded", emptySet()).orEmpty().hashCode().toLong()
+    hash = hash * 31L + insightsPrefs.getStringSet("person_manual_assignments", emptySet()).orEmpty().hashCode().toLong()
+    hash = hash * 31L + if (IndexingModel.isDownloaded(context)) 1L else 0L
+    return hash
+}
+
+private fun loadPersonGroupsCache(context: Context, fingerprint: Long): List<PersonGroup>? {
+    synchronized(personGroupsLock) {
+        personGroupsMemoryCache[fingerprint]?.let { return it }
+    }
+    val file = personGroupsCacheFile(context)
+    if (!file.isFile) return null
+    val groups = runCatching {
+        val lines = file.readLines()
+        if (lines.isEmpty() || lines.first().toLongOrNull() != fingerprint) {
+            return@runCatching null
+        }
+        lines.drop(1).filter { it.isNotBlank() }.map { line ->
+            val parts = line.split("\t")
+            val name = parts.getOrNull(2)?.takeIf { it.isNotBlank() }?.let { encoded ->
+                String(Base64.decode(encoded, Base64.NO_WRAP), Charsets.UTF_8)
+            }
+            PersonGroup(
+                id = parts[0].toInt(),
+                uris = parts.drop(4).filter { it.isNotBlank() }.toSet(),
+                coverUri = parts.getOrNull(3)?.takeIf { it.isNotBlank() },
+                name = name,
+                profile = parts.getOrNull(1) == "1"
+            )
+        }
+    }.getOrNull() ?: return null
+    synchronized(personGroupsLock) {
+        personGroupsMemoryCache[fingerprint] = groups
+        while (personGroupsMemoryCache.size > 4) {
+            personGroupsMemoryCache.remove(personGroupsMemoryCache.keys.first())
+        }
+    }
+    return groups
+}
+
+private fun savePersonGroupsCache(
+    context: Context,
+    fingerprint: Long,
+    groups: List<PersonGroup>
+) {
+    synchronized(personGroupsLock) {
+        personGroupsMemoryCache[fingerprint] = groups
+        while (personGroupsMemoryCache.size > 4) {
+            personGroupsMemoryCache.remove(personGroupsMemoryCache.keys.first())
+        }
+    }
+    runCatching {
+        val target = personGroupsCacheFile(context)
+        val temp = File(context.filesDir, "person_groups_cache.txt.tmp")
+        temp.bufferedWriter().use { writer ->
+            writer.write(fingerprint.toString())
+            writer.newLine()
+            for (group in groups) {
+                val encodedName = group.name?.takeIf { it.isNotBlank() }?.let {
+                    Base64.encodeToString(it.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                }.orEmpty()
+                writer.write(
+                    group.id.toString() + "\t" + (if (group.profile) "1" else "0") +
+                        "\t" + encodedName + "\t" + group.coverUri.orEmpty() +
+                        group.uris.joinToString("") { "\t" + it }
+                )
+                writer.newLine()
+            }
+        }
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
+        }
+    }
+}
+
+fun cachedPersonGroups(context: Context): List<PersonGroup>? {
+    val fingerprint = personGroupsFingerprint(
+        context,
+        fileContentHash(embeddingsFile(context))
+    )
+    return loadPersonGroupsCache(context, fingerprint)
+}
+
 fun personGroupsFor(
+    context: Context,
+    embeddings: Map<String, List<FloatArray>>,
+    embeddingsFromDisk: Boolean = false
+): List<PersonGroup> = synchronized(personGroupsLock) {
+    val embeddingsHash = if (embeddingsFromDisk) {
+        fileContentHash(embeddingsFile(context))
+    } else {
+        embeddingsContentHash(embeddings)
+    }
+    val fingerprint = personGroupsFingerprint(context, embeddingsHash)
+    loadPersonGroupsCache(context, fingerprint)?.let { return@synchronized it }
+    val groups = computePersonGroups(context, embeddings)
+    val settledFingerprint = personGroupsFingerprint(context, embeddingsHash)
+    savePersonGroupsCache(context, settledFingerprint, groups)
+    groups
+}
+
+private fun computePersonGroups(
     context: Context,
     embeddings: Map<String, List<FloatArray>>
 ): List<PersonGroup> {
@@ -1054,11 +1274,13 @@ fun clusterPeople(
     unnamedExclusions: Map<String, List<FloatArray>> = emptyMap(),
     identityExclusions: Map<String, Set<String>> = emptyMap()
 ): List<PersonGroup> {
-    data class Cluster(
+    class Cluster(
         var centroid: FloatArray,
         val uris: MutableSet<String>,
         val members: MutableList<Pair<String, FloatArray>>
-    )
+    ) {
+        val sum: FloatArray = FloatArray(centroid.size)
+    }
     fun dot(a: FloatArray, b: FloatArray): Float {
         var sum = 0f
         for (i in 0 until min(a.size, b.size)) sum += a[i] * b[i]
@@ -1068,16 +1290,22 @@ fun clusterPeople(
         var norm = 0f
         for (value in values) norm += value * value
         norm = sqrt(norm)
-        if (norm <= 0f) return values
+        if (norm <= 0f) return values.copyOf()
         return FloatArray(values.size) { values[it] / norm }
     }
-    fun recompute(cluster: Cluster) {
-        val sum = FloatArray(cluster.centroid.size)
-        for ((_, embedding) in cluster.members) {
-            for (i in sum.indices) sum[i] += embedding[i]
-        }
-        cluster.centroid = normalized(sum)
+    fun addMember(cluster: Cluster, uri: String, embedding: FloatArray) {
+        cluster.members += uri to embedding
+        for (i in cluster.sum.indices) cluster.sum[i] += embedding[i]
+        cluster.centroid = normalized(cluster.sum)
     }
+    fun sampledMembers(cluster: Cluster): List<Pair<String, FloatArray>> {
+        val members = cluster.members
+        if (members.size <= 48) return members
+        val stride = members.size / 48.0
+        return List(48) { members[(it * stride).toInt()] }
+    }
+    fun clusterNearestScore(cluster: Cluster, embedding: FloatArray): Float =
+        sampledMembers(cluster).maxOfOrNull { dot(embedding, it.second) } ?: -1f
     val unique = mutableListOf<Pair<String, FloatArray>>()
     for ((uri, list) in embeddings.entries.sortedBy { it.key }) {
         for (embedding in list) {
@@ -1143,9 +1371,7 @@ fun clusterPeople(
         var secondScore = -1f
         for (cluster in clusters) {
             val centroidScore = dot(embedding, cluster.centroid)
-            val nearestScore = cluster.members.maxOfOrNull {
-                dot(embedding, it.second)
-            } ?: -1f
+            val nearestScore = clusterNearestScore(cluster, embedding)
             val score = centroidScore * 0.72f + nearestScore * 0.28f
             if (score > bestScore) {
                 if (best != null) secondScore = max(secondScore, bestScore)
@@ -1161,20 +1387,21 @@ fun clusterPeople(
             best = null
         }
         if (best != null &&
-            best.members.maxOf { dot(embedding, it.second) } < 0.42f
+            clusterNearestScore(best, embedding) < 0.42f
         ) {
             best = null
         }
         if (best == null) {
-            clusters += Cluster(
-                embedding.copyOf(), mutableSetOf(uri), mutableListOf(uri to embedding)
+            val created = Cluster(
+                embedding.copyOf(), mutableSetOf(uri), mutableListOf()
             )
+            addMember(created, uri, embedding)
+            clusters += created
         } else {
             best.uris += uri
-            val nearDuplicate = best.members.any { dot(embedding, it.second) > 0.98f }
+            val nearDuplicate = sampledMembers(best).any { dot(embedding, it.second) > 0.98f }
             if (!nearDuplicate) {
-                best.members += uri to embedding
-                recompute(best)
+                addMember(best, uri, embedding)
             }
         }
     }
@@ -1205,11 +1432,10 @@ fun clusterPeople(
             val source = clusters[pair.second]
             target.uris += source.uris
             for (member in source.members) {
-                if (target.members.none { dot(member.second, it.second) > 0.98f }) {
-                    target.members += member
+                if (sampledMembers(target).none { dot(member.second, it.second) > 0.98f }) {
+                    addMember(target, member.first, member.second)
                 }
             }
-            recompute(target)
             clusters.removeAt(pair.second)
             merged = true
         }
@@ -1223,9 +1449,7 @@ fun clusterPeople(
                 var secondScore = -1f
                 for ((index, cluster) in clusters.withIndex()) {
                     val centroidScore = dot(embedding, cluster.centroid)
-                    val nearestScore = cluster.members.maxOfOrNull {
-                        dot(embedding, it.second)
-                    } ?: -1f
+                    val nearestScore = clusterNearestScore(cluster, embedding)
                     val score = centroidScore * 0.72f + nearestScore * 0.28f
                     if (score > bestScore) {
                         if (bestIndex >= 0) secondScore = max(secondScore, bestScore)
@@ -1247,15 +1471,15 @@ fun clusterPeople(
                 cluster.uris += reassigned[index].map { it.first }
                 if (reassigned[index].isNotEmpty()) {
                     cluster.members.clear()
+                    cluster.sum.fill(0f)
                     for (member in reassigned[index]) {
-                        if (cluster.members.none {
+                        if (sampledMembers(cluster).none {
                                 dot(member.second, it.second) > 0.98f
                             }
                         ) {
-                            cluster.members += member
+                            addMember(cluster, member.first, member.second)
                         }
                     }
-                    recompute(cluster)
                 }
             }
             clusters.removeAll { it.uris.isEmpty() }
@@ -1385,6 +1609,8 @@ fun resetPeoplePetsData(context: Context) {
         .remove("people_manual").remove("pets_manual")
         .remove("person_manual_assignments").commit()
     runCatching { embeddingsFile(context).delete() }
+    runCatching { personGroupsCacheFile(context).delete() }
+    synchronized(personGroupsLock) { personGroupsMemoryCache.clear() }
     val cached = loadCachedInsights(context)
     MediaInsightsState.publish(cached)
 }
@@ -1779,6 +2005,7 @@ private suspend fun detectVision(
             cachedOcrText
         }
         val verdict = embedder?.verdict(bitmap)
+            ?: throw IllegalStateException("Indexing verdict unavailable")
         val clipEmbedding = if (embedder != null && embedder.hasClip) {
             runCatching { embedder.embed(bitmap) }.getOrNull()
         } else {
@@ -2120,27 +2347,140 @@ private suspend fun detectVision(
                 !(faces.any { it.score >= 0.75f } && realPersonEvidence >= 0.85f)) ||
             clipIllustrated
         val strongRealPerson = faces.any { it.score >= 0.75f } &&
-            realPersonEvidence >= 0.60f && personObject != null
-        val strongRealAnimal = objects.any {
-            it.classId in 14..23 && it.score >= 0.55f
-        } && ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
+            ((realPersonEvidence >= 0.60f && personObject != null) ||
+                (realPersonEvidence >= 0.85f && personSupport >= 0.55f))
+        val animalLabelStrong = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
             (labels[name] ?: 0f) >= threshold
         }
-        val animeOnlyFiction = verdict != null &&
-            (verdict.anime || verdict.illustration) &&
-            !verdict.screenshot && !verdict.document &&
-            verdict.animeScore < 0.90f &&
-            (strongRealPerson || strongRealAnimal)
-        val nonLiving = (illustrated ||
+        val strongRealAnimal = (objects.any {
+            it.classId in 14..23 && it.score >= 0.55f
+        } && animalLabelStrong) || (objects.any {
+            it.classId in 14..23 && it.score >= 0.70f
+        } && ANIMAL_LABEL_THRESHOLDS.keys.any { (labels[it] ?: 0f) >= 0.45f })
+        val animeScore = verdict.animeScore
+        val animeSuspicious = animeScore >= 0.28f || fictionLabel >= 0.45f
+        val personCandidate = faces.isNotEmpty() || personObject != null ||
+            realPersonEvidence >= 0.60f
+        val animalObject = objects.filter {
+            it.classId in 14..23 && it.score >= 0.38f
+        }.maxByOrNull { it.score }
+        val animalCandidate = animalObject != null || animalLabelStrong ||
+            objects.any { it.classId in 14..23 && it.score >= 0.28f } ||
+            ANIMAL_LABEL_THRESHOLDS.keys.any { (labels[it] ?: 0f) >= 0.45f }
+        fun subjectAnimeScore(centerX: Float, top: Float, side: Float): Float? {
+            val cropSide = min(
+                min(bitmap.width, bitmap.height),
+                max(48, side.toInt())
+            )
+            if (cropSide < 48) return null
+            val left = (centerX - cropSide / 2f).toInt()
+                .coerceIn(0, bitmap.width - cropSide)
+            val cropTop = top.toInt().coerceIn(0, bitmap.height - cropSide)
+            val crop = Bitmap.createBitmap(bitmap, left, cropTop, cropSide, cropSide)
+            try {
+                return embedder?.animeScore(crop)
+            } finally {
+                if (crop !== bitmap) crop.recycle()
+            }
+        }
+        val largestFace = faces.maxByOrNull { it.box.width() * it.box.height() }
+        val personCropAnimeScore = if (animeSuspicious && personCandidate) {
+            when {
+                personObject != null -> {
+                    val side = max(
+                        personObject.box.width() * 1.5f,
+                        personObject.box.height() * 0.55f
+                    )
+                    subjectAnimeScore(
+                        personObject.box.centerX(),
+                        personObject.box.top - side * 0.08f,
+                        side
+                    )
+                }
+                largestFace != null -> {
+                    val side = largestFace.box.width() * 2.6f
+                    subjectAnimeScore(
+                        largestFace.box.centerX(),
+                        largestFace.box.centerY() - side * 0.42f,
+                        side
+                    )
+                }
+                else -> {
+                    val side = min(bitmap.width, bitmap.height).toFloat()
+                    subjectAnimeScore(
+                        bitmap.width / 2f,
+                        (bitmap.height - side) / 2f,
+                        side
+                    )
+                }
+            }
+        } else {
+            null
+        }
+        val animalCropAnimeScore = if (animeSuspicious && animalCandidate) {
+            if (animalObject != null) {
+                val side = max(animalObject.box.width(), animalObject.box.height()) * 1.25f
+                subjectAnimeScore(
+                    animalObject.box.centerX(),
+                    animalObject.box.centerY() - side / 2f,
+                    side
+                )
+            } else {
+                val side = min(bitmap.width, bitmap.height).toFloat()
+                subjectAnimeScore(
+                    bitmap.width / 2f,
+                    (bitmap.height - side) / 2f,
+                    side
+                )
+            }
+        } else {
+            null
+        }
+        fun animeVeto(cropScore: Float?, exceptionalReal: Boolean): Boolean {
+            if (!animeSuspicious) return false
+            if (cropScore == null) return animeScore >= 0.60f || illustrated
+            if (cropScore >= 0.58f) return true
+            if (animeScore >= 0.90f && cropScore >= 0.32f) return true
+            if (animeScore >= 0.75f && cropScore >= 0.38f) return true
+            if (cropScore >= 0.45f) {
+                return !(exceptionalReal && animeScore < 0.60f && fictionLabel < 0.45f)
+            }
+            return false
+        }
+        fun animeRescue(cropScore: Float?, strongReal: Boolean, veto: Boolean): Boolean =
+            animeSuspicious && strongReal && !veto && cropScore != null &&
+                cropScore < 0.45f && (fictionLabel < 0.68f || cropScore < 0.30f)
+        val personAnimeVeto = personCandidate && animeVeto(
+            personCropAnimeScore,
+            faces.isNotEmpty() && realPersonEvidence >= 0.85f &&
+                (personObject?.score ?: 0f) >= 0.70f
+        )
+        val animalAnimeVeto = animalCandidate && animeVeto(
+            animalCropAnimeScore,
+            (animalObject?.score ?: 0f) >= 0.65f && animalLabelStrong
+        )
+        val personAnimeRescue = animeRescue(
+            personCropAnimeScore, strongRealPerson, personAnimeVeto
+        )
+        val animalAnimeRescue = animeRescue(
+            animalCropAnimeScore, strongRealAnimal, animalAnimeVeto
+        )
+        val illustratedBlock = illustrated ||
             (faces.isEmpty() && personObject == null &&
-                (toyLabel >= 0.78f || statueLabel >= 0.78f || clipToyStatue))) &&
-            !animeOnlyFiction
-        val livingFaces = if (nonLiving) emptyList() else faces
-        val verdictFiction = verdict != null && !animeOnlyFiction &&
-            (verdict.anime || verdict.illustration ||
-                verdict.screenshot || verdict.toy || verdict.statue || verdict.document)
+                (toyLabel >= 0.78f || statueLabel >= 0.78f || clipToyStatue))
+        val personNonLiving = personAnimeVeto ||
+            (illustratedBlock && !personAnimeRescue)
+        val animalNonLiving = animalAnimeVeto ||
+            (illustratedBlock && !animalAnimeRescue)
+        val livingFaces = if (personNonLiving) emptyList() else faces
+        val verdictFictionPerson = verdict.screenshot || verdict.toy ||
+            verdict.statue || verdict.document || personAnimeVeto ||
+            ((verdict.anime || verdict.illustration) && !personAnimeRescue)
+        val verdictFictionAnimal = verdict.screenshot || verdict.toy ||
+            verdict.statue || verdict.document || animalAnimeVeto ||
+            ((verdict.anime || verdict.illustration) && !animalAnimeRescue)
         val embeddings = mutableListOf<FloatArray>()
-        if (embedder != null && !nonLiving && !verdictFiction) {
+        if (embedder != null && !personNonLiving && !verdictFictionPerson) {
             val eligibleFaces = livingFaces.filter { it.score >= 0.65f }.take(8)
             val detailSource = if (eligibleFaces.any {
                     it.box.width() < 112f || it.box.height() < 112f
@@ -2193,16 +2533,17 @@ private suspend fun detectVision(
             (clipPerson >= max(clipAnime, clipScreen) - 0.01f &&
                 clipPerson >= max(clipScore("toy"), clipScore("statue")) - 0.04f)
         val corroboratedFaces = livingFaces
-        val verdictDeniesPerson = verdict != null && !verdict.realPerson
+        val verdictDeniesPerson = !verdict.realPerson
         val fallbackPerson = corroboratedFaces.isNotEmpty() ||
             (personObject != null && (clipScores != null || personObject.score >= 0.62f ||
                 labelPerson)) ||
             labelPerson
         val strongFallbackPerson = labelPerson ||
             (corroboratedFaces.any { it.score >= 0.75f } && realPersonEvidence >= 0.60f)
-        val hasPerson = (verdict?.realPerson == true && !verdictFiction && !nonLiving) ||
-            (!nonLiving && !verdictFiction && clipPersonWins && fallbackPerson &&
-                (!verdictDeniesPerson || strongFallbackPerson))
+        val hasPerson = !personNonLiving && !verdictFictionPerson &&
+            (verdict.realPerson || personAnimeRescue ||
+                (clipPersonWins && fallbackPerson &&
+                    (!verdictDeniesPerson || strongFallbackPerson)))
 
         fun overlapRatio(a: RectF, b: RectF): Float {
             val overlap = RectF()
@@ -2238,7 +2579,7 @@ private suspend fun detectVision(
             return animal > other + 0.01f
         }
         var isPet = false
-        if (!nonLiving) {
+        if (!animalNonLiving) {
             val strongAnimals = objects.filter {
                 it.classId in 14..23 &&
                     it.score >= (if (it.classId in 15..16) 0.55f else 0.60f) &&
@@ -2246,12 +2587,12 @@ private suspend fun detectVision(
                     distinctAnimal(it)
             }
             isPet = strongAnimals.any { animal ->
-                clipAnimalWins(clipScores) &&
+                (animalAnimeRescue || clipAnimalWins(clipScores)) &&
                     !(clipScores != null && clipPerson > clipAnimal + 0.03f &&
                         animal.score < 0.55f)
             }
         }
-        if (!isPet && !nonLiving) {
+        if (!isPet && !animalNonLiving) {
             val lowAnimals = objects.filter {
                 it.classId in 14..23 && it.score >= 0.38f &&
                     it.box.width() * it.box.height() >= bitmap.width * bitmap.height * 0.003f &&
@@ -2278,7 +2619,7 @@ private suspend fun detectVision(
                     val labelOk = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
                         (cropLabels[name] ?: 0f) >= threshold
                     }
-                    if (labelOk && cropClipAnimalWins(cropClip)) {
+                    if (labelOk && (animalAnimeRescue || cropClipAnimalWins(cropClip))) {
                         isPet = true
                         break
                     }
@@ -2287,15 +2628,17 @@ private suspend fun detectVision(
                 }
             }
         }
-        if (!isPet && !nonLiving && !hasPerson) {
-            val animalLabelFloor = if (verdict != null && !verdict.realAnimal) 0.90f else 0.72f
+        if (!isPet && !animalNonLiving && !hasPerson) {
+            val animalLabelFloor = if (!verdict.realAnimal) 0.90f else 0.72f
             val strongAnimalLabel = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
                 (labels[name] ?: 0f) >= max(threshold + 0.12f, animalLabelFloor)
             }
-            isPet = strongAnimalLabel && clipAnimalWins(clipScores) &&
-                (clipScores == null || clipAnimal >= clipPerson - 0.01f)
+            isPet = strongAnimalLabel &&
+                (animalAnimeRescue || clipAnimalWins(clipScores)) &&
+                (animalAnimeRescue || clipScores == null ||
+                    clipAnimal >= clipPerson - 0.01f)
         }
-        if (!isPet && !nonLiving && !verdictFiction && verdict != null &&
+        if (!isPet && !animalNonLiving && !verdictFictionAnimal &&
             verdict.animalScore >= 0.20f &&
             ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
                 (labels[name] ?: 0f) >= threshold
@@ -2303,9 +2646,10 @@ private suspend fun detectVision(
         ) {
             isPet = true
         }
-        if (verdict?.realAnimal == true && !nonLiving && !verdictFiction) isPet = true
-        if (verdictFiction) isPet = false
-        if (verdict != null && !verdict.realAnimal && verdict.realPerson &&
+        if (animalAnimeRescue && strongRealAnimal) isPet = true
+        if (verdict.realAnimal && !animalNonLiving && !verdictFictionAnimal) isPet = true
+        if (verdictFictionAnimal) isPet = false
+        if (!verdict.realAnimal && verdict.realPerson &&
             verdict.animalScore < 0.20f
         ) {
             isPet = false
@@ -2316,7 +2660,7 @@ private suspend fun detectVision(
         if (wantAnalysis) {
             val analysisFaces = if (livingFaces.isNotEmpty()) {
                 livingFaces
-            } else if (!nonLiving && personObject != null) {
+            } else if (!personNonLiving && personObject != null) {
                 listOf(
                     DetectedFace(
                         RectF(
@@ -2861,9 +3205,12 @@ suspend fun scanMediaInsights(
     items: List<MediaItem>,
     shouldPause: () -> Boolean = { false },
     onScanActive: (Boolean, Float) -> Unit = { _, _ -> },
+    forceReindexKeys: Set<String> = emptySet(),
     onProgress: (MediaInsights) -> Unit
 ): MediaInsights = scanMutex.withLock {
-    scanMediaInsightsLocked(context, items, shouldPause, onScanActive, onProgress)
+    scanMediaInsightsLocked(
+        context, items, shouldPause, onScanActive, forceReindexKeys, onProgress
+    )
 }
 
 private suspend fun scanMediaInsightsLocked(
@@ -2871,6 +3218,7 @@ private suspend fun scanMediaInsightsLocked(
     items: List<MediaItem>,
     shouldPause: () -> Boolean = { false },
     onScanActive: (Boolean, Float) -> Unit = { _, _ -> },
+    forceReindexKeys: Set<String> = emptySet(),
     onProgress: (MediaInsights) -> Unit
 ): MediaInsights {
     val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
@@ -2907,9 +3255,10 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + locationGranted + "|vision25"
+        "|" + locationGranted + "|vision26"
     val nowMs = System.currentTimeMillis()
-    if (prefs.getString("completed_signature", null) == librarySignature &&
+    if (forceReindexKeys.isEmpty() &&
+        prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
     ) {
         Log.d("MolaInsights", "scan skipped, library signature already indexed")
@@ -2939,8 +3288,35 @@ private suspend fun scanMediaInsightsLocked(
     val placeScanned = prefs.getStringSet("place_scanned", emptySet()).orEmpty().toMutableSet()
     val damaged = prefs.getStringSet("damaged", emptySet()).orEmpty().toMutableSet()
     val damagedScanned = prefs.getStringSet("damaged_scanned", emptySet()).orEmpty().toMutableSet()
+    val forceItems = items.filter { scanKey(it) in forceReindexKeys }
+    val forceUris = forceItems.map { it.uriString }.toSet()
 
     var dirty = false
+    if (forceItems.isNotEmpty()) {
+        for (item in forceItems) {
+            val key = scanKey(item)
+            val uri = item.uriString
+            people.remove(uri)
+            pets.remove(uri)
+            damaged.remove(uri)
+            locations.remove(uri)
+            photoAnalysis.remove(uri)
+            photoEmbeddings.remove(uri)
+            ocrTexts.remove(uri)
+            placeNames.remove(uri)
+            faceScanned.removeAll { it.endsWith(":" + key) }
+            ocrScanned.remove("ocr12:" + key)
+            damagedScanned.remove("v3:" + key)
+            locationScanned.remove(key)
+            locationScanned.remove(modifiedScanKey(item))
+            locationScanned.remove(legacyScanKey(item))
+            placeScanned.remove(key)
+            analysisFailed.remove(key)
+            placeFailed.remove(key)
+        }
+        dirty = true
+        Log.d("MolaInsights", "force reindex items=" + forceItems.size)
+    }
     val scannedWithPermission = prefs.getBoolean("location_scanned_with_permission", false)
     if (locationGranted && !scannedWithPermission) {
         if (locations.isEmpty() && locationScanned.isNotEmpty()) {
@@ -2960,15 +3336,15 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v25:" + key) in faceScanned
+        val faceCached = ("v26:" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v25:" + key &&
+            it.endsWith(":" + key) && it != "v26:" + key &&
                 it != "analysis-v20:" + key &&
                 it != "v20:" + key &&
                 it != "analysis-v16:" + key &&
-                (it.startsWith("v24") || it.startsWith("v23") || it.startsWith("v22") || it.startsWith("v21") || it.startsWith("v20") || it.startsWith("v19") || it.startsWith("v18") || it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
+                (it.startsWith("v25") || it.startsWith("v24") || it.startsWith("v23") || it.startsWith("v22") || it.startsWith("v21") || it.startsWith("v20") || it.startsWith("v19") || it.startsWith("v18") || it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
                     it.startsWith("v10") || it.startsWith("v11") || it.startsWith("v15") || it.startsWith("v16") ||
                     it.startsWith("analysis-v10") || it.startsWith("analysis-v11") ||
                     it.startsWith("analysis-v19") ||
@@ -2992,19 +3368,22 @@ private suspend fun scanMediaInsightsLocked(
         val placeCached = !hasPoint || item.uriString in placeNames || key in placeScanned ||
             placeRetryAt > nowMs
         val damagedCached = ("v3:" + key) in damagedScanned
-        if (!faceCached || !locationCached || !analysisCached ||
+        val force = key in forceReindexKeys
+        if (force || !faceCached || !locationCached || !analysisCached ||
             !ocrCached || !placeCached || !damagedCached
         ) {
             pending += Pending(
-                item, key, face = !faceCached, location = !locationCached,
-                analysis = !analysisCached, ocr = !ocrCached, place = !placeCached,
-                damaged = !damagedCached
+                item, key, face = force || !faceCached,
+                location = force || !locationCached,
+                analysis = force || !analysisCached, ocr = force || !ocrCached,
+                place = force || !placeCached,
+                damaged = force || !damagedCached
             )
         }
     }
     for (item in videos) {
         val key = scanKey(item)
-        if (("v3:" + key) !in damagedScanned) {
+        if (key in forceReindexKeys || ("v3:" + key) !in damagedScanned) {
             pending += Pending(
                 item, key, face = false, location = false,
                 analysis = false, ocr = false, place = false, damaged = true
@@ -3027,7 +3406,8 @@ private suspend fun scanMediaInsightsLocked(
             context, people, pets, locations, faceScanned, locationScanned,
             ocrScanned, placeScanned, damaged, damagedScanned, analysisFailed, placeFailed
         )
-        val cachedGroups = personGroupsFor(context, loadFaceEmbeddings(context))
+        val cachedGroups = cachedPersonGroups(context)
+            ?: personGroupsFor(context, loadFaceEmbeddings(context), embeddingsFromDisk = true)
         val cachedResult = MediaInsights(
             (people.toSet() + cachedGroups.flatMap { it.uris } +
                 manualPeopleUris(context)) - excludedPeopleUris(context),
@@ -3051,9 +3431,23 @@ private suspend fun scanMediaInsightsLocked(
 
     val embeddings = loadFaceEmbeddings(context)
         .mapValues { it.value.toMutableList() }.toMutableMap()
+    forceUris.forEach { embeddings.remove(it) }
     var lastPercent = -1
+    var lastPublishedGroups: List<PersonGroup>? = null
+    var lastPublishedGroupsAtMs = 0L
     fun publish(scanning: Boolean, progress: Float = 0f) {
-        val groups = personGroupsFor(context, embeddings)
+        val nowMs = System.currentTimeMillis()
+        val cachedGroups = lastPublishedGroups
+        val groups = if (scanning && cachedGroups != null &&
+            nowMs - lastPublishedGroupsAtMs < 10000L
+        ) {
+            cachedGroups
+        } else {
+            personGroupsFor(context, embeddings).also {
+                lastPublishedGroups = it
+                lastPublishedGroupsAtMs = nowMs
+            }
+        }
         val value = MediaInsights(
             peopleUris = (people.toSet() + groups.flatMap { it.uris } +
                 manualPeopleUris(context)) - excludedPeopleUris(context),
@@ -3220,7 +3614,7 @@ private suspend fun scanMediaInsightsLocked(
                     if (count >= 3) {
                         analysisFailed[work.key] =
                             count to (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
-                        faceScanned.add("v25:" + work.key)
+                        faceScanned.add("v26:" + work.key)
                         ocrScanned.add("ocr12:" + work.key)
                         damagedScanned.add("v3:" + work.key)
                         locationScanned.add(work.key)
@@ -3241,7 +3635,7 @@ private suspend fun scanMediaInsightsLocked(
                             embeddings.remove(uri)
                         }
                     }
-                    faceScanned.add("v25:" + work.key)
+                    faceScanned.add("v26:" + work.key)
                     if (vision.analysis != null) {
                         photoAnalysis[uri] = vision.analysis
                         analysisFailed.remove(work.key)

@@ -63,10 +63,14 @@ class PhotoEmbedder(context: Context, threads: Int = maxAiThreads(4)) {
 
     fun verdict(source: Bitmap): IndexingVerdict? = analyze(source)?.first
 
+    fun animeScore(source: Bitmap): Float? =
+        runCatching { engine.animeScore(source, subjectCrop = true) }.getOrNull()
+
     fun isFiction(source: Bitmap): Boolean =
         runCatching { engine.isFiction(source) }.getOrDefault(false)
 
-    fun aesthetic(source: Bitmap): Float = analyze(source)?.first?.aesthetic ?: 0f
+    fun aesthetic(source: Bitmap): Float =
+        runCatching { engine.aestheticScore(source) }.getOrDefault(0f)
 
     fun ocrText(source: Bitmap): String {
         val verdict = analyze(source)?.first ?: return ""
@@ -526,7 +530,9 @@ fun rankFeatured(
     insights: MediaInsights
 ): List<MediaItem> {
     val candidates = items.filter { !it.video }
-        .sortedByDescending { featuredScore(it, it.uri in favorites, insights.analysis[it.uriString]) }
+        .map { it to featuredScore(it, it.uri in favorites, insights.analysis[it.uriString]) }
+        .sortedByDescending { it.second }
+        .map { it.first }
     val picked = mutableListOf<MediaItem>()
     val deferred = mutableListOf<MediaItem>()
     for (item in candidates) {
@@ -558,6 +564,8 @@ private fun looksLikeDocumentMetadata(item: MediaItem): Boolean {
     ).any { text.contains(it) }
 }
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 fun rankWallpaper(items: List<MediaItem>, insights: MediaInsights): List<MediaItem> {
     val duplicateExtras = insights.duplicateGroups.flatMap { group ->
         group.uris.filter { it != group.keepUri }
@@ -576,11 +584,11 @@ fun rankWallpaper(items: List<MediaItem>, insights: MediaInsights): List<MediaIt
         if (analysis != null && analysis.screenScore >= 0.55f) return@filter false
         if (analysis != null && analysis.textScore >= 0.58f) return@filter false
         val ocr = insights.ocrTexts[item.uriString].orEmpty()
-        val words = ocr.split(Regex("\\s+")).count { it.length >= 2 }
+        val words = ocr.split(WHITESPACE_REGEX).count { it.length >= 2 }
         if (words >= 10 || ocr.length >= 90) return@filter false
         if (words >= 6 && (analysis?.screenScore ?: 0f) >= 0.34f) return@filter false
         true
-    }.sortedByDescending { item ->
+    }.map { item -> item to run {
         val analysis = insights.analysis[item.uriString]
         val ratio = item.widthPx.toFloat() / max(1, item.heightPx)
         val ratioScore = (1f - abs(ratio - 0.462f) * 2.2f).coerceIn(0f, 1f)
@@ -610,7 +618,7 @@ fun rankWallpaper(items: List<MediaItem>, insights: MediaInsights): List<MediaIt
             faceScore * 1.4f +
             min(megapixels, 20f) / 20f -
             screenPenalty - textPenalty
-    }
+    } }.sortedByDescending { it.second }.map { it.first }
     val picked = mutableListOf<MediaItem>()
     val deferred = mutableListOf<MediaItem>()
     for (item in candidates) {

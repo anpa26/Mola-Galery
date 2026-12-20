@@ -35,8 +35,8 @@ You do not need an account. Your photos and videos are not uploaded to the inter
 - **Collections** groups your media for you:
   - **Memories** brings back photos from this date in past years and old favorites.
   - **Pinned** keeps Favorites, Recently Saved, and Map at the top. You can choose what is pinned with Edit Pinned.
-  - **Albums** shows the albums and folders already on your phone. You can also create a new album and choose which photos go in it.
-  - **People & Pets** groups photos of real people and real animals, such as cats, dogs, and birds. Drawings, characters, toys, statues, and app screenshots are kept out. You can name a person from a photo, find that name in Search, remove photos from a group without deleting the files, and hold a photo to add it to People or Pets yourself or move it to another person.
+  - **Albums** shows the albums and folders already on your phone. You can also create a new album and choose which photos go in it. Hold an album and choose **Reindex This Album** to recognize only that album again; results for other albums stay as they are. This option appears only after items in the album have been indexed and while the indexing model is downloaded.
+  - **People & Pets** groups photos of real people and real animals, such as cats, dogs, and birds. Drawings, characters, toys, statues, and app screenshots are kept out. You can name a person from a photo, find that name in Search, remove photos from a group without deleting the files, and hold a photo to add it to People or Pets yourself or move it to another person. You can also select many photos at once, then use the three-dot menu to add them to People or Pets or move them to a person together.
   - **Featured Photos** shows your best-looking photos first.
   - **Shared Albums** lets you pick photos and share them.
   - **Recent Days** shows the last 7 days.

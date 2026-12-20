@@ -16,6 +16,7 @@ import java.io.FileInputStream
 import java.nio.channels.FileChannel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -188,7 +189,7 @@ class IndexingEngine(
     private var nima: TfliteModel? = null
     private var nimaFailed = false
 
-    private fun aestheticScore(source: Bitmap): Float {
+    fun aestheticScore(source: Bitmap): Float {
         if (nimaFailed) return 5f
         return runCatching {
             val model = nima ?: run {
@@ -218,15 +219,21 @@ class IndexingEngine(
                 for (i in 0 until 10) score += (i + 1) * output[0][i]
                 return score.coerceIn(1f, 10f)
             }
-            fun scoreCrop(crop: Bitmap): Float {
+            fun scoreCrop(
+                crop: Bitmap,
+                flip: Boolean,
+                knownScore: Float? = null
+            ): Float {
                 val scaled = Bitmap.createScaledBitmap(crop, 224, 224, true)
                 try {
+                    val score = knownScore ?: scorePrepared(scaled)
+                    if (!flip) return score
                     val matrix = Matrix().apply { preScale(-1f, 1f) }
                     val flipped = Bitmap.createBitmap(
                         scaled, 0, 0, scaled.width, scaled.height, matrix, true
                     )
                     try {
-                        return (scorePrepared(scaled) + scorePrepared(flipped)) / 2f
+                        return (score + scorePrepared(flipped)) / 2f
                     } finally {
                         if (flipped !== scaled) flipped.recycle()
                     }
@@ -249,11 +256,29 @@ class IndexingEngine(
                 )
                 else -> listOf((source.width - side) / 2 to (source.height - side) / 2)
             }
+            val centerOffset = offsets[offsets.size / 2]
+            val centerCrop = Bitmap.createBitmap(
+                source, centerOffset.first, centerOffset.second, side, side
+            )
+            val firstScore = try {
+                scoreCrop(centerCrop, flip = false)
+            } finally {
+                if (centerCrop !== source) centerCrop.recycle()
+            }
+            val borderline = firstScore in 3.0f..4.6f ||
+                (offsets.size > 1 && firstScore >= 5.5f)
+            if (!borderline) return@runCatching firstScore.coerceIn(1f, 10f)
             var total = 0f
             for ((left, top) in offsets) {
                 val crop = Bitmap.createBitmap(source, left, top, side, side)
                 try {
-                    total += scoreCrop(crop)
+                    total += if (left == centerOffset.first &&
+                        top == centerOffset.second
+                    ) {
+                        scoreCrop(crop, flip = true, knownScore = firstScore)
+                    } else {
+                        scoreCrop(crop, flip = true)
+                    }
                 } finally {
                     if (crop !== source) crop.recycle()
                 }
@@ -419,6 +444,15 @@ class IndexingEngine(
     ): List<DetectedObject> {
         val original = detectOnce(source)
         if (!includeFlip) return original
+        val scores = scoresFromObjects(original)
+        var animalScore = 0f
+        for (classId in 14..23) animalScore = max(animalScore, scores[classId])
+        var foodScore = 0f
+        for (classId in 46..55) foodScore = max(foodScore, scores[classId])
+        val borderline = scores[0] in 0.20f..0.60f ||
+            animalScore in 0.20f..0.65f ||
+            foodScore in 0.35f..0.65f
+        if (!borderline) return original
         val matrix = Matrix().apply { preScale(-1f, 1f) }
         val flipped = Bitmap.createBitmap(
             source, 0, 0, source.width, source.height, matrix, true
@@ -518,23 +552,34 @@ class IndexingEngine(
         }
     }
 
-    private fun animeScore(source: Bitmap): Float {
-        fun flippedScore(prepared: Bitmap): Float {
-            val score = animeScoreOf(prepared)
+    fun animeScore(source: Bitmap, subjectCrop: Boolean = false): Float {
+        if (subjectCrop) {
+            val prepared = letterboxedSquare(source, 384)
+            try {
+                return animeScoreOf(prepared)
+            } finally {
+                if (prepared !== source) prepared.recycle()
+            }
+        }
+        fun flippedScore(prepared: Bitmap, knownScore: Float): Float {
             val matrix = Matrix().apply { preScale(-1f, 1f) }
             val flipped = Bitmap.createBitmap(
                 prepared, 0, 0, prepared.width, prepared.height, matrix, true
             )
             try {
-                return (score + animeScoreOf(flipped)) / 2f
+                return (knownScore + animeScoreOf(flipped)) / 2f
             } finally {
                 if (flipped !== prepared) flipped.recycle()
             }
         }
         val prepared = letterboxedSquare(source, 384)
         try {
-            val fullScore = flippedScore(prepared)
+            val firstScore = animeScoreOf(prepared)
             val aspect = source.width.toFloat() / max(1, source.height)
+            val borderline = firstScore in 0.20f..0.92f ||
+                (aspect !in 0.74f..1.35f && firstScore >= 0.12f)
+            if (!borderline) return firstScore
+            val fullScore = flippedScore(prepared, firstScore)
             if (aspect in 0.74f..1.35f) return fullScore
             val side = min(source.width, source.height)
             val left = (source.width - side) / 2
@@ -543,7 +588,7 @@ class IndexingEngine(
             try {
                 val cropPrepared = letterboxedSquare(crop, 384)
                 try {
-                    return fullScore * 0.70f + flippedScore(cropPrepared) * 0.30f
+                    return fullScore * 0.70f + animeScoreOf(cropPrepared) * 0.30f
                 } finally {
                     if (cropPrepared !== crop) cropPrepared.recycle()
                 }
@@ -645,7 +690,6 @@ class IndexingEngine(
                 document = isScreenshot &&
                     (screenLabel == "excel" || screenLabel == "reading" ||
                         screenLabel == "notes" || screenLabel == "email"),
-                aesthetic = aestheticScore(source),
                 keywords = keywords.joinToString(" "),
                 animalScore = animalScore,
                 personScore = detected[0],
@@ -708,6 +752,16 @@ class IndexingEngine(
             }
             val embedding = embedAligned(aligned)
             if (embedding.size < 128) return null
+            val landmarks = faceBox.landmarks
+            val faceWidth = faceBox.box.width()
+            val faceHeight = faceBox.box.height()
+            val borderline = faceWidth < 80f || faceHeight < 80f ||
+                faceWidth / max(1f, faceHeight) !in 0.75f..1.25f ||
+                landmarks == null || landmarks.size < 10 ||
+                abs(landmarks[1] - landmarks[3]) > faceHeight * 0.08f ||
+                abs(landmarks[4] - (landmarks[0] + landmarks[2]) / 2f) >
+                faceWidth * 0.12f
+            if (!borderline) return normalize(embedding)
             val matrix = Matrix().apply { preScale(-1f, 1f) }
             val flipped = Bitmap.createBitmap(
                 aligned, 0, 0, aligned.width, aligned.height, matrix, true
