@@ -61,12 +61,14 @@ private val environment: OrtEnvironment get() = OrtEnvironment.getEnvironment()
 private class SafeSession(
     private val context: Context,
     private val path: String,
-    private val threads: Int = 4
+    private val threads: Int = 4,
+    forcePlainCpu: Boolean = false
 ) {
     private var session: OrtSession = createOrtSession(
-        context, IndexingModel, path, threads = threads
+        context, IndexingModel, path, threads = threads,
+        forcePlainCpu = forcePlainCpu
     )
-    private var plainCpu = false
+    private var plainCpu = forcePlainCpu
 
     fun run(build: () -> Map<String, OnnxTensor>): OrtSession.Result {
         val inputs = build()
@@ -398,14 +400,15 @@ class IndexingEngine(private val context: Context) {
         val aligned = alignedFace(source, faceBox) ?: return null
         try {
             val session = face ?: SafeSession(
-                context, IndexingModel.file(context, "face.onnx").absolutePath
+                context, IndexingModel.file(context, "face.onnx").absolutePath,
+                forcePlainCpu = true
             ).also { face = it }
             val pixels = bitmapPixels(
                 aligned, 112, 112,
                 floatArrayOf(0.5f, 0.5f, 0.5f), floatArrayOf(0.5f, 0.5f, 0.5f)
             )
             val embedding = session.run {
-                mapOf("input.1" to floatTensor(pixels, longArrayOf(1, 3, 112, 112)))
+                mapOf("input" to floatTensor(pixels, longArrayOf(1, 3, 112, 112)))
             }.use { result -> tensorFloats(result[0] as OnnxTensor) }
             if (embedding.size < 128) return null
             return normalize(embedding)

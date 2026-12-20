@@ -218,7 +218,23 @@ fun reverseGeocodePlace(context: Context, lat: Double, lng: Double): String? {
 
 private fun embeddingsFile(context: Context): File = File(context.filesDir, "face_embeddings.txt")
 
+private const val FACE_MODEL_MARKER = "edgeface-s-v19"
+
+private fun faceModelMarker(context: Context, key: String): String? =
+    context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+        .getString(key, null)
+
+private fun saveFaceModelMarker(context: Context, key: String) {
+    context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE).edit()
+        .putString(key, FACE_MODEL_MARKER).apply()
+}
+
 fun loadFaceEmbeddings(context: Context): Map<String, List<FloatArray>> {
+    if (IndexingModel.isDownloaded(context) &&
+        faceModelMarker(context, "face_embeddings_model") != FACE_MODEL_MARKER
+    ) {
+        return emptyMap()
+    }
     val file = embeddingsFile(context)
     if (!file.exists()) return emptyMap()
     val result = mutableMapOf<String, MutableList<FloatArray>>()
@@ -251,6 +267,7 @@ private fun saveFaceEmbeddings(context: Context, embeddings: Map<String, List<Fl
                 }
             }
         }
+        saveFaceModelMarker(context, "face_embeddings_model")
     }
 }
 
@@ -276,7 +293,7 @@ fun loadProfileFaceEmbedding(context: Context): FloatArray? {
 }
 
 private fun profileFaceModelKey(context: Context): String =
-    "indexing-v18-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
+    "indexing-v19-" + (IndexingModel.effectiveTier(context)?.key ?: "none")
 
 fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
     val file = profileFaceFile(context)
@@ -372,6 +389,44 @@ private fun extractLargestFaceEmbedding(
         }
         val embedding = embedder.faceEmbedding(bitmap, face)
         return if (embedding == null) null to "noface" else embedding to null
+    } finally {
+        detector.close()
+        embedder.close()
+    }
+}
+
+private fun extractFaceEmbeddings(
+    context: Context,
+    bitmap: Bitmap
+): List<FloatArray> {
+    if (!IndexingModel.isDownloaded(context)) return emptyList()
+    val detector = FaceDetection.getClient(
+        FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setMinFaceSize(0.04f)
+            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+            .build()
+    )
+    val embedder = runCatching { PhotoEmbedder(context) }.getOrNull()
+    if (embedder == null) {
+        detector.close()
+        return emptyList()
+    }
+    try {
+        val faces = runCatching {
+            com.google.android.gms.tasks.Tasks.await(
+                detector.process(InputImage.fromBitmap(bitmap, 0))
+            )
+        }.getOrDefault(emptyList())
+            .mapNotNull { face ->
+                face.boundingBox?.let {
+                    DetectedFace(RectF(it), 0.82f, mlKitLandmarks(face))
+                }
+            }
+            .filter { it.box.width() >= 36f && it.box.height() >= 36f }
+            .sortedByDescending { it.box.width() * it.box.height() }
+            .take(8)
+        return faces.mapNotNull { embedder.faceEmbedding(bitmap, it) }
     } finally {
         detector.close()
         embedder.close()
@@ -650,13 +705,58 @@ data class PersonIdentity(
     val coverUri: String?
 )
 
+private fun ensurePersonExclusionEmbeddings(context: Context) {
+    if (!IndexingModel.isDownloaded(context)) return
+    if (faceModelMarker(context, "person_exclusions_model") == FACE_MODEL_MARKER) return
+    val exclusions = loadPersonExclusions(context)
+    if (exclusions.isNotEmpty()) {
+        val updated = mutableMapOf<String, List<FloatArray>>()
+        for (uri in exclusions.keys) {
+            val item = MediaItem(
+                android.net.Uri.parse(uri), "", 0L, false, 0L, ""
+            )
+            val bitmap = decodeSmallBitmap(context, item) ?: continue
+            val embeddings = try {
+                extractFaceEmbeddings(context, bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+            if (embeddings.isNotEmpty()) updated[uri] = embeddings
+        }
+        runCatching {
+            personExclusionsFile(context).bufferedWriter().use { writer ->
+                for ((uri, list) in updated) {
+                    for (embedding in list) {
+                        val buffer = ByteBuffer.allocate(embedding.size * 4)
+                            .order(ByteOrder.LITTLE_ENDIAN)
+                        for (value in embedding) buffer.putFloat(value)
+                        writer.write(
+                            uri + "|" + Base64.encodeToString(buffer.array(), Base64.NO_WRAP)
+                        )
+                        writer.newLine()
+                    }
+                }
+            }
+        }
+    }
+    saveFaceModelMarker(context, "person_exclusions_model")
+}
+
 private fun ensureNamedSeedEmbeddings(context: Context) {
     if (!IndexingModel.isDownloaded(context)) return
     val people = loadNamedPeople(context)
-    if (people.none { person -> person.seeds.any { it.embedding.size < 512 } }) return
+    val modelChanged =
+        faceModelMarker(context, "named_people_model") != FACE_MODEL_MARKER
+    if (!modelChanged &&
+        people.none { person -> person.seeds.any { it.embedding.size < 512 } }
+    ) {
+        return
+    }
     val updated = people.map { person ->
         person.copy(seeds = person.seeds.mapNotNull { seed ->
-            if (seed.embedding.size >= 512) return@mapNotNull seed
+            if (!modelChanged && seed.embedding.size >= 512) {
+                return@mapNotNull seed
+            }
             val item = MediaItem(
                 android.net.Uri.parse(seed.uri), "", 0L, false, 0L, ""
             )
@@ -670,6 +770,7 @@ private fun ensureNamedSeedEmbeddings(context: Context) {
         })
     }.filter { it.seeds.isNotEmpty() }
     saveNamedPeople(context, updated)
+    saveFaceModelMarker(context, "named_people_model")
 }
 
 fun personGroupsFor(
@@ -678,6 +779,7 @@ fun personGroupsFor(
 ): List<PersonGroup> {
     ensureProfileFaceEmbedding(context)
     ensureNamedSeedEmbeddings(context)
+    ensurePersonExclusionEmbeddings(context)
     val profileName = customProfileName(context)
     val namedPeople = loadNamedPeople(context)
     val identities = mutableListOf<PersonIdentity>()
@@ -2416,7 +2518,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + locationGranted + "|vision18"
+        "|" + locationGranted + "|vision19"
     val nowMs = System.currentTimeMillis()
     if (prefs.getString("completed_signature", null) == librarySignature &&
         nowMs < prefs.getLong("completed_until", 0L)
@@ -2469,13 +2571,13 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v18:" + key) in faceScanned
+        val faceCached = ("v19:" + key) in faceScanned
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v18:" + key &&
+            it.endsWith(":" + key) && it != "v19:" + key &&
                 it != "analysis-v16:" + key &&
-                (it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
+                (it.startsWith("v18") || it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
                     it.startsWith("v10") || it.startsWith("v11") || it.startsWith("v15") || it.startsWith("v16") ||
                     it.startsWith("analysis-v10") || it.startsWith("analysis-v11") ||
                     it.startsWith("analysis-v15"))
@@ -2694,7 +2796,7 @@ private suspend fun scanMediaInsightsLocked(
                             embeddings.remove(uri)
                         }
                     }
-                    faceScanned.add("v18:" + work.key)
+                    faceScanned.add("v19:" + work.key)
                     if (vision.analysis != null) {
                         photoAnalysis[uri] = vision.analysis
                         analysisFailed.remove(work.key)
@@ -2966,7 +3068,7 @@ suspend fun fastFaceIndex(
                     }
                 }
                 faceScanned.remove("fastface-v1:" + scanKey(item))
-                faceScanned.add("v18:" + scanKey(item))
+                faceScanned.add("v19:" + scanKey(item))
                 done++
                 val percent = done * 100 / pending.size
                 if (percent != lastPercent) {
