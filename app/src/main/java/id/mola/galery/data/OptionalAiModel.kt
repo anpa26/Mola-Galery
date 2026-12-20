@@ -501,6 +501,11 @@ private val spanFile = ModelFile(
         "purephoto_nchw_256x256_fp32.onnx"
 )
 
+private val pulseFile = ModelFile(
+    "pulse.onnx", 1361094L,
+    "https://huggingface.co/Phips/PULSE/resolve/main/onnx/2x_pulse.onnx"
+)
+
 private val indexingSpecialistFiles = listOf(
     ModelFile(
         "people_animal.onnx", 10699288L,
@@ -537,10 +542,10 @@ object IndexingModel : OptionalModelPack(
     showCompute = false,
     gateFilePaths = indexingSpecialistFiles.map { it.path }.toSet(),
     tiers = mapOf(
-        ModelTier.LIGHT to indexingSpecialistFiles + spanFile
+        ModelTier.LIGHT to indexingSpecialistFiles + pulseFile
     )
 ) {
-    fun hasSpan(context: Context): Boolean = hasFile(context, spanFile.path)
+    fun hasPulse(context: Context): Boolean = hasFile(context, pulseFile.path)
 }
 
 private const val FLOW_FASTFLOWNET_SIZE = 5700949L
@@ -710,6 +715,18 @@ fun ensureIndexingSplitMigration(context: Context) {
                 runCatching { indexingSpan.copyTo(featureSpan, overwrite = true) }
             }
             editor.putBoolean("span_restored_to_indexing", true)
+        }
+        if (!prefs.getBoolean("pulse_replaced_span_in_indexing", false)) {
+            val featureSpan = File(appContext.filesDir, "models/feature/" + spanFile.path)
+            val indexingSpan = File(appContext.filesDir, "models/indexing/" + spanFile.path)
+            val featureOk = featureSpan.isFile && featureSpan.length() == spanFile.size
+            val indexingOk = indexingSpan.isFile && indexingSpan.length() == spanFile.size
+            if (indexingOk && !featureOk) {
+                featureSpan.parentFile?.mkdirs()
+                runCatching { indexingSpan.copyTo(featureSpan, overwrite = true) }
+            }
+            if (indexingSpan.exists()) runCatching { indexingSpan.delete() }
+            editor.putBoolean("pulse_replaced_span_in_indexing", true)
         }
         if (prefs.getBoolean("indexing_split_migrated", false)) {
             editor.apply()

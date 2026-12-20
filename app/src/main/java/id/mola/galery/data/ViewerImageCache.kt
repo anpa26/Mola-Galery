@@ -445,7 +445,7 @@ object ViewerImageCache {
         val sample = sampleSize.coerceIn(1, 8)
         val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
             "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample|" +
-            (colorSpace?.name ?: "") + if (sharpenMaxZoom) "|span8" else ""
+            (colorSpace?.name ?: "") + if (sharpenMaxZoom) "|pulse8" else ""
         if (priority == PRIORITY_CURRENT) latestTileKey = key
         val deferred = CompletableDeferred<ViewerTiles?>()
         val existing = tileInFlight.putIfAbsent(key, deferred)
@@ -636,7 +636,7 @@ object ViewerImageCache {
         if (sharpenMaxZoom) {
             val plain = synchronized(tiles) { tiles.toList() }
             val sharpenKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
-                "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|span8"
+                "${visible.left},${visible.top},${visible.right},${visible.bottom}|$sample|pulse8"
             val sharpened = tileCache.get(sharpenKey)?.takeIf { !it.isRecycled }
                 ?: runCatching {
                     val compositeWidth = maxOf(1, (visible.width() + sample - 1) / sample)

@@ -92,14 +92,14 @@ object AiEnhance {
     private val maxZoomGeneration = java.util.concurrent.atomic.AtomicInteger(0)
 
     suspend fun improveMaxZoom(context: Context, source: Bitmap): Bitmap? {
-        if (!IndexingModel.hasSpan(context)) return null
+        if (!IndexingModel.hasPulse(context)) return null
         if (source.isRecycled || source.hasAlpha()) return null
         if (source.width < 32 || source.height < 32) return null
         val generation = maxZoomGeneration.incrementAndGet()
         return maxZoomMutex.withLock {
             if (generation != maxZoomGeneration.get()) return@withLock null
             val longSide = max(source.width, source.height)
-            val inputScale = min(1f, 640f / longSide)
+            val inputScale = min(0.5f, 640f / longSide)
             val inputWidth = max(1, (source.width * inputScale).roundToInt())
             val inputHeight = max(1, (source.height * inputScale).roundToInt())
             val input = if (inputWidth == source.width && inputHeight == source.height) {
@@ -111,9 +111,10 @@ object AiEnhance {
                 val enhanced = runOnnxModel(
                     context,
                     input,
-                    "span.onnx",
-                    IndexingModel.file(context, "span.onnx").absolutePath,
-                    IndexingModel
+                    "pulse.onnx",
+                    IndexingModel.file(context, "pulse.onnx").absolutePath,
+                    IndexingModel,
+                    scale = 2
                 ) { }
                 try {
                     val base = Bitmap.createScaledBitmap(
@@ -222,7 +223,7 @@ object AiEnhance {
         return runOnnxModel(
             context, source, fileName,
             FeatureModel.file(context, fileName).absolutePath,
-            FeatureModel, onProgress
+            FeatureModel, onProgress = onProgress
         )
     }
 
@@ -232,6 +233,7 @@ object AiEnhance {
         fileName: String,
         modelPath: String,
         pack: OptionalModelPack,
+        scale: Int = SCALE,
         onProgress: (Float) -> Unit
     ): Bitmap {
         val environment = OrtEnvironment.getEnvironment()
@@ -249,12 +251,12 @@ object AiEnhance {
             val totalTiles = tilesX * tilesY
             val sourcePixels = IntArray(source.width * source.height)
             source.getPixels(sourcePixels, 0, source.width, 0, 0, source.width, source.height)
-            val outWidth = source.width * SCALE
-            val outHeight = source.height * SCALE
+            val outWidth = source.width * scale
+            val outHeight = source.height * scale
             val outPixels = IntArray(outWidth * outHeight)
             val plane = tileSize * tileSize
             val values = FloatArray(3 * plane)
-            val tileOutput = FloatArray(3 * tileSize * SCALE * tileSize * SCALE)
+            val tileOutput = FloatArray(3 * tileSize * scale * tileSize * scale)
             val inputBuffer = ByteBuffer.allocateDirect(values.size * 4)
                 .order(ByteOrder.nativeOrder())
             var done = 0
@@ -297,7 +299,7 @@ object AiEnhance {
                             try {
                                 val outputTensor = result[0] as OnnxTensor
                                 val outShape = outputTensor.info.shape
-                                val outTile = tileSize * SCALE
+                                val outTile = tileSize * scale
                                 if (outShape.size == 4 &&
                                     (outShape[1] != 3L || outShape[2] != outTile.toLong() ||
                                         outShape[3] != outTile.toLong())
@@ -340,17 +342,17 @@ object AiEnhance {
                         cached.plainCpu = true
                         runTile()
                     }
-                    val outTile = tileSize * SCALE
+                    val outTile = tileSize * scale
                     val outPlane = outTile * outTile
                     val validX = tileX * step
                     val validY = tileY * step
                     val validWidth = min(step, source.width - validX)
                     val validHeight = min(step, source.height - validY)
-                    for (y in 0 until validHeight * SCALE) {
-                        val tileRow = (OVERLAP * SCALE + y) * outTile
-                        val outRow = (validY * SCALE + y) * outWidth + validX * SCALE
-                        for (x in 0 until validWidth * SCALE) {
-                            val index = tileRow + OVERLAP * SCALE + x
+                    for (y in 0 until validHeight * scale) {
+                        val tileRow = (OVERLAP * scale + y) * outTile
+                        val outRow = (validY * scale + y) * outWidth + validX * scale
+                        for (x in 0 until validWidth * scale) {
+                            val index = tileRow + OVERLAP * scale + x
                             val red = (output[index] * 255f).roundToInt().coerceIn(0, 255)
                             val green = (output[outPlane + index] * 255f)
                                 .roundToInt().coerceIn(0, 255)
