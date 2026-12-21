@@ -166,7 +166,7 @@ fun LiquidSwitch(
                     effects = {
                         val progress = dampedDragAnimation.pressProgress
                         blur(8f.dp.toPx() * (1f - progress))
-                        if (size.isSpecified) lens(5f.dp.toPx() * progress, 10f.dp.toPx() * progress, chromaticAberration = true)
+                        if (size.isSpecified) lens(8f.dp.toPx() * progress, 18f.dp.toPx() * progress, chromaticAberration = true)
                     },
                     highlight = {
                         val progress = dampedDragAnimation.pressProgress

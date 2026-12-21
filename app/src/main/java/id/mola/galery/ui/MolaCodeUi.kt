@@ -664,6 +664,12 @@ fun MolaAdvanceSecuritySettings(
     var intruder by remember { mutableStateOf(MolaIntruderPhoto.enabled(context)) }
     var frontAndBack by remember { mutableStateOf(MolaIntruderPhoto.frontAndBack(context)) }
     var wrongAttempts by remember { mutableStateOf(MolaIntruderPhoto.wrongAttempts(context)) }
+    var shareWithoutLocation by remember {
+        mutableStateOf(MolaAdvanceSecurity.shareWithoutLocationEnabled(context))
+    }
+    var shareWithoutMetadata by remember {
+        mutableStateOf(MolaAdvanceSecurity.shareWithoutMetadataEnabled(context))
+    }
     var photosAccessError by remember { mutableStateOf<String?>(null) }
     var photoCount by remember { mutableStateOf(MolaIntruderPhoto.photos(context).size) }
     var codePrompt by remember { mutableStateOf(0) }
@@ -719,6 +725,16 @@ fun MolaAdvanceSecuritySettings(
             autoLockSeconds = 0
             MolaCode.setAutoLockSeconds(context, 0)
         }
+    }
+
+    fun setShareWithoutLocation(value: Boolean) {
+        shareWithoutLocation = value
+        MolaAdvanceSecurity.setShareWithoutLocationEnabled(context, value)
+    }
+
+    fun setShareWithoutMetadata(value: Boolean) {
+        shareWithoutMetadata = value
+        MolaAdvanceSecurity.setShareWithoutMetadataEnabled(context, value)
     }
 
     fun openIntruderPhotos() {
@@ -876,6 +892,44 @@ fun MolaAdvanceSecuritySettings(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
         )
     }
+    Spacer(modifier = Modifier.height(14.dp))
+    AdvanceSecurityCard {
+        key(shareWithoutLocation, codePrompt) {
+            MolaCodeSwitchRow(
+                name = "Share Without Location",
+                checked = shareWithoutLocation,
+                enabled = true
+            ) { value ->
+                if (!value && MolaCode.hasCode(context)) {
+                    codePrompt = 5
+                } else {
+                    setShareWithoutLocation(value)
+                }
+            }
+        }
+    }
+    AdvanceSecurityDescription(
+        "When you share from Mola, a copy is sent with photo GPS and video location removed. Other photo metadata stays, and your original file does not change. Turning this off asks for your Mola Code."
+    )
+    Spacer(modifier = Modifier.height(14.dp))
+    AdvanceSecurityCard {
+        key(shareWithoutMetadata, codePrompt) {
+            MolaCodeSwitchRow(
+                name = "Share Without Metadata",
+                checked = shareWithoutMetadata,
+                enabled = true
+            ) { value ->
+                if (!value && MolaCode.hasCode(context)) {
+                    codePrompt = 6
+                } else {
+                    setShareWithoutMetadata(value)
+                }
+            }
+        }
+    }
+    AdvanceSecurityDescription(
+        "When you share from Mola, a clean copy is sent without EXIF, location, camera, date, and other file metadata. Your original file does not change. If both share options are on, this stronger option is used. Turning this off asks for your Mola Code."
+    )
     if (codePrompt != 0) {
         Dialog(
             onDismissRequest = {
@@ -890,6 +944,8 @@ fun MolaAdvanceSecuritySettings(
                     1 -> "Enter your Mola Code to turn off Block Screenshots & Recording."
                     3 -> "Enter your Mola Code to turn off Intruder Photo."
                     4 -> "Enter your Mola Code to view intruder photos."
+                    5 -> "Enter your Mola Code to turn off Share Without Location."
+                    6 -> "Enter your Mola Code to turn off Share Without Metadata."
                     else -> "Enter your Mola Code to turn off Auto Lock."
                 },
                 onDone = {
@@ -899,6 +955,8 @@ fun MolaAdvanceSecuritySettings(
                         1 -> setEnabled(false)
                         3 -> setIntruder(false)
                         4 -> openIntruderPhotos()
+                        5 -> setShareWithoutLocation(false)
+                        6 -> setShareWithoutMetadata(false)
                         else -> setAutoLock(false)
                     }
                 },

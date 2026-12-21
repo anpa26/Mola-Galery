@@ -250,6 +250,35 @@ fun HeartIcon(color: Color, modifier: Modifier = Modifier, filled: Boolean = fal
 }
 
 @Composable
+fun StarIcon(color: Color, modifier: Modifier = Modifier, filled: Boolean = false) {
+    Canvas(modifier = modifier) {
+        val unit = size.minDimension / 24f
+        val path = Path().apply {
+            moveTo(12f * unit, 2f * unit)
+            lineTo(15.09f * unit, 8.26f * unit)
+            lineTo(22f * unit, 9.27f * unit)
+            lineTo(17f * unit, 14.14f * unit)
+            lineTo(18.18f * unit, 21.02f * unit)
+            lineTo(12f * unit, 17.77f * unit)
+            lineTo(5.82f * unit, 21.02f * unit)
+            lineTo(7f * unit, 14.14f * unit)
+            lineTo(2f * unit, 9.27f * unit)
+            lineTo(8.91f * unit, 8.26f * unit)
+            close()
+        }
+        if (filled) {
+            drawPath(path, color)
+        } else {
+            drawPath(
+                path,
+                color,
+                style = Stroke(width = 1.8.dp.toPx(), join = StrokeJoin.Round)
+            )
+        }
+    }
+}
+
+@Composable
 fun ShareIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val strokeWidth = 1.8.dp.toPx()

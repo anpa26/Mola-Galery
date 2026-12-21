@@ -1545,7 +1545,6 @@ object VideoStabilize {
 
 }
 
-
 private class VideoEditUniforms(
     options: VideoEditOptions,
     displayWidth: Int,

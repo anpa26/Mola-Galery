@@ -23,6 +23,8 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import androidx.exifinterface.media.ExifInterface
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
@@ -71,7 +73,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -82,6 +87,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -129,6 +135,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -160,6 +167,13 @@ import id.mola.galery.data.ViewerImageCache
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
+import id.mola.galery.data.RECENTLY_SHARED_KEY
+import id.mola.galery.data.RECENTLY_VIEWED_KEY
+import id.mola.galery.data.prepareShareUris
+import id.mola.galery.data.recordRecentMedia
+import id.mola.galery.data.MediaInfoMetadata
+import id.mola.galery.data.mediaInfoMetadataFor
+import id.mola.galery.data.saveMediaInfoMetadata
 import android.provider.Settings
 import id.mola.galery.model.MediaItem
 import id.mola.galery.ui.glass.LocalGlassBackdrop
@@ -173,6 +187,35 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private data class ViewerInfoDetails(
+    val sizeBytes: Long,
+    val widthPx: Int,
+    val heightPx: Int,
+    val mimeType: String,
+    val device: String,
+    val camera: String,
+    val values: List<String>
+)
+
+private fun parseExifNumber(value: String?): Double? {
+    val clean = value?.trim().orEmpty()
+    if (clean.isBlank()) return null
+    val parts = clean.split("/")
+    return if (parts.size == 2) {
+        val numerator = parts[0].toDoubleOrNull() ?: return null
+        val denominator = parts[1].toDoubleOrNull() ?: return null
+        if (denominator == 0.0) null else numerator / denominator
+    } else {
+        clean.toDoubleOrNull()
+    }
+}
+
+private fun formatExifDecimal(value: Double, decimals: Int = 1): String {
+    val formatted = String.format(Locale.US, "%." + decimals + "f", value)
+    return formatted.trimEnd('0').trimEnd('.')
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun MediaViewer(
     items: List<MediaItem>,
@@ -182,7 +225,12 @@ fun MediaViewer(
     zoomToFill: Boolean,
     autoplayMotion: Boolean,
     loopVideo: Boolean,
+    showRatingControls: Boolean = false,
+    mediaRatings: Map<String, Int> = emptyMap(),
+    onMediaRatingsChange: (Map<String, Int>) -> Unit = {},
     onFavoritesChange: (Set<Uri>) -> Unit,
+    onRecentMediaChanged: () -> Unit = {},
+    onMediaInfoMetadataChanged: () -> Unit = {},
     hiddenUris: Set<Uri>,
     onToggleHidden: (MediaItem) -> Unit,
     inTrash: Boolean = false,
@@ -197,6 +245,10 @@ fun MediaViewer(
     ) { viewerItems.size }
     val currentPage = pagerState.currentPage.coerceIn(0, viewerItems.lastIndex)
     val currentItem = viewerItems[currentPage]
+    LaunchedEffect(currentItem.uri) {
+        recordRecentMedia(context, RECENTLY_VIEWED_KEY, listOf(currentItem.uri))
+        onRecentMediaChanged()
+    }
     var pagerLocked by remember(currentItem.uri) { mutableStateOf(false) }
     var currentHasGainmap by remember(currentItem.uri) { mutableStateOf(false) }
     var currentWideGamut by remember(currentItem.uri) { mutableStateOf(false) }
@@ -238,6 +290,17 @@ fun MediaViewer(
     val glassBackdrop = rememberGlassBackdrop(backdropGeneration)
     var infoOpen by remember { mutableStateOf(false) }
     var ellipsisMenuOpen by remember { mutableStateOf(false) }
+    var ratingPopupOpen by remember { mutableStateOf(false) }
+    var locationPickerOpen by remember { mutableStateOf(false) }
+    val currentRating = mediaRatings[currentItem.uriString] ?: 0
+    fun setCurrentRating(rating: Int) {
+        val updated = if (rating in 1..5) {
+            mediaRatings + (currentItem.uriString to rating)
+        } else {
+            mediaRatings - currentItem.uriString
+        }
+        onMediaRatingsChange(updated)
+    }
     var slideshowPlaying by remember { mutableStateOf(false) }
     var addToSubmenuOpen by remember { mutableStateOf(false) }
     var wallpaperSubmenuOpen by remember { mutableStateOf(false) }
@@ -302,9 +365,11 @@ fun MediaViewer(
         (configuration.screenWidthDp - 112f) / configuration.screenWidthDp,
         (configuration.screenHeightDp - 526f) / (configuration.screenHeightDp - 196f)
     ).coerceIn(0.3f, 1f)
-    BackHandler(enabled = pendingConfirm != null || personNameOpen || extractedText != null || extractingText || ellipsisMenuOpen || adjustOpen || infoOpen || slideshowPlaying || editorOpen) {
+    BackHandler(enabled = locationPickerOpen || pendingConfirm != null || ratingPopupOpen || personNameOpen || extractedText != null || extractingText || ellipsisMenuOpen || adjustOpen || infoOpen || slideshowPlaying || editorOpen) {
         when {
+            locationPickerOpen -> locationPickerOpen = false
             pendingConfirm != null -> pendingConfirm = null
+            ratingPopupOpen -> ratingPopupOpen = false
             personNameOpen -> if (!personNameSaving) personNameOpen = false
             extractedText != null || extractingText -> { extractedText = null; extractingText = false }
             editorOpen -> { editorOpen = false; backdropGeneration++ }
@@ -339,45 +404,280 @@ fun MediaViewer(
     }
     var details by remember(currentItem.uri) {
         mutableStateOf(
-            Triple(
-                currentItem.sizeBytes,
-                currentItem.widthPx to currentItem.heightPx,
-                ""
+            ViewerInfoDetails(
+                sizeBytes = currentItem.sizeBytes,
+                widthPx = currentItem.widthPx,
+                heightPx = currentItem.heightPx,
+                mimeType = "",
+                device = currentItem.album.ifBlank { "Library" },
+                camera = if (currentItem.video) "Videos" else "Photos",
+                values = List(5) { "-" }
             )
         )
+    }
+    val initialInfoMetadata = remember(currentItem.uri) {
+        mediaInfoMetadataFor(context, currentItem.uri)
+    }
+    var infoLocationText by remember(currentItem.uri) {
+        mutableStateOf(initialInfoMetadata.location)
+    }
+    var manualLocationPoint by remember(currentItem.uri) {
+        mutableStateOf(initialInfoMetadata.point)
+    }
+    var locationStatus by remember(currentItem.uri) { mutableStateOf<String?>(null) }
+    var locationStatusError by remember(currentItem.uri) { mutableStateOf(false) }
+    var locationResolveJob by remember(currentItem.uri) {
+        mutableStateOf<kotlinx.coroutines.Job?>(null)
+    }
+    fun saveInfoMetadata(
+        location: String = infoLocationText,
+        point: Pair<Double, Double>? = manualLocationPoint
+    ) {
+        saveMediaInfoMetadata(
+            context,
+            currentItem.uri,
+            MediaInfoMetadata(
+                location = location,
+                latitude = point?.first,
+                longitude = point?.second
+            )
+        )
+        onMediaInfoMetadataChanged()
+    }
+    fun resolveInfoLocation(rawText: String) {
+        val text = rawText.trim()
+        locationResolveJob?.cancel()
+        if (text.isBlank()) {
+            manualLocationPoint = null
+            locationStatus = null
+            locationStatusError = false
+            saveInfoMetadata(location = "", point = null)
+            return
+        }
+        locationStatus = "Finding location..."
+        locationStatusError = false
+        locationResolveJob = scope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                val coordinateParts = text.split(",").map { it.trim() }
+                val typedPoint = if (coordinateParts.size == 2) {
+                    val lat = coordinateParts[0].toDoubleOrNull()
+                    val lng = coordinateParts[1].toDoubleOrNull()
+                    if (lat != null && lng != null &&
+                        lat in -90.0..90.0 && lng in -180.0..180.0 &&
+                        (lat != 0.0 || lng != 0.0)
+                    ) {
+                        lat to lng
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+                if (typedPoint != null) {
+                    val placeName = runCatching {
+                        if (!Geocoder.isPresent()) {
+                            null
+                        } else {
+                            @Suppress("DEPRECATION")
+                            Geocoder(context, Locale.getDefault())
+                                .getFromLocation(typedPoint.first, typedPoint.second, 1)
+                                ?.firstOrNull()
+                                ?.let { address ->
+                                    listOfNotNull(
+                                        address.locality ?: address.subAdminArea,
+                                        address.adminArea,
+                                        address.countryName
+                                    ).distinct().joinToString(", ").ifBlank { null }
+                                }
+                        }
+                    }.getOrNull()
+                    typedPoint to (placeName ?: text)
+                } else if (!Geocoder.isPresent()) {
+                    null
+                } else {
+                    runCatching {
+                        @Suppress("DEPRECATION")
+                        Geocoder(context, Locale.getDefault())
+                            .getFromLocationName(text, 1)
+                            ?.firstOrNull()
+                            ?.let { address ->
+                                val point = address.latitude to address.longitude
+                                val placeName = listOfNotNull(
+                                    address.featureName?.takeIf {
+                                        it.isNotBlank() &&
+                                            it.toDoubleOrNull() == null
+                                    },
+                                    address.locality ?: address.subAdminArea,
+                                    address.adminArea,
+                                    address.countryName
+                                ).distinct().joinToString(", ")
+                                point to placeName.ifBlank { text }
+                            }
+                    }.getOrNull()
+                }
+            }
+            if (infoLocationText.trim() != text) return@launch
+            if (resolved != null) {
+                manualLocationPoint = resolved.first
+                infoLocationText = resolved.second
+                locationStatus = "Location saved"
+                locationStatusError = false
+                saveInfoMetadata(location = resolved.second, point = resolved.first)
+            } else {
+                manualLocationPoint = null
+                locationStatus = "Couldn't find that place. Try a city name or coordinates."
+                locationStatusError = true
+                saveInfoMetadata(location = text, point = null)
+            }
+        }
     }
     LaunchedEffect(currentItem.uri) {
         delay(700)
         val loaded = withContext(Dispatchers.IO) {
-            var ukuran = currentItem.sizeBytes
+            var sizeBytes = currentItem.sizeBytes
             var widthPx = currentItem.widthPx
             var heightPx = currentItem.heightPx
-            var jinis = ""
+            var mimeType = ""
             runCatching {
                 context.contentResolver.query(
                     currentItem.uri,
-                    arrayOf(MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.MIME_TYPE),
+                    arrayOf(
+                        MediaStore.MediaColumns.SIZE,
+                        MediaStore.MediaColumns.WIDTH,
+                        MediaStore.MediaColumns.HEIGHT,
+                        MediaStore.MediaColumns.MIME_TYPE
+                    ),
                     null, null, null
                 )?.use { cursor ->
                     if (cursor.moveToFirst()) {
-                        ukuran = cursor.getLong(0)
+                        sizeBytes = cursor.getLong(0)
                         widthPx = cursor.getInt(1)
                         heightPx = cursor.getInt(2)
-                        jinis = cursor.getString(3).orEmpty()
+                        mimeType = cursor.getString(3).orEmpty()
                     }
                 }
             }
-            Triple(ukuran, widthPx to heightPx, jinis)
+            if (mimeType.isBlank()) {
+                mimeType = context.contentResolver.getType(currentItem.uri).orEmpty()
+            }
+            var device = currentItem.album.ifBlank { "Library" }
+            var camera = if (currentItem.video) "Videos" else "Photos"
+            var values = List(5) { "-" }
+            if (currentItem.video) {
+                runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, currentItem.uri)
+                        val durationMs = retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_DURATION
+                        )?.toLongOrNull() ?: currentItem.durationMs
+                        val bitrate = retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_BITRATE
+                        )?.toLongOrNull() ?: 0L
+                        val frameRate = retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
+                        )?.toFloatOrNull()
+                        val rotation = retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
+                        )?.toIntOrNull() ?: 0
+                        val seconds = (durationMs / 1000L).coerceAtLeast(0L)
+                        values = listOf(
+                            String.format(
+                                Locale.US,
+                                "%d:%02d",
+                                seconds / 60L,
+                                seconds % 60L
+                            ),
+                            if (bitrate > 0L) {
+                                formatExifDecimal(bitrate / 1000000.0) + " Mbps"
+                            } else {
+                                "-"
+                            },
+                            frameRate?.takeIf { it > 0f }?.let {
+                                formatExifDecimal(it.toDouble(), 0) + " fps"
+                            } ?: "-",
+                            mimeType.substringAfter('/').uppercase(Locale.US)
+                                .ifBlank { "-" },
+                            if (rotation != 0) rotation.toString() + "°" else "-"
+                        )
+                    } finally {
+                        retriever.release()
+                    }
+                }
+            } else {
+                runCatching {
+                    context.contentResolver.openInputStream(currentItem.uri)?.use { stream ->
+                        val exif = ExifInterface(stream)
+                        val make = exif.getAttribute(ExifInterface.TAG_MAKE)
+                            ?.trim().orEmpty()
+                        val model = exif.getAttribute(ExifInterface.TAG_MODEL)
+                            ?.trim().orEmpty()
+                        val lens = exif.getAttribute(ExifInterface.TAG_LENS_MODEL)
+                            ?.trim().orEmpty()
+                        device = listOf(make, model)
+                            .filter { it.isNotBlank() }
+                            .distinctBy { it.lowercase(Locale.US) }
+                            .joinToString(" ")
+                            .ifBlank { device }
+                        camera = lens.ifBlank { camera }
+                        val focal = parseExifNumber(
+                            exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)
+                        )
+                        val aperture = parseExifNumber(
+                            exif.getAttribute(ExifInterface.TAG_F_NUMBER)
+                        )
+                        val exposure = parseExifNumber(
+                            exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)
+                        )
+                        val iso = exif.getAttribute(
+                            ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY
+                        )?.trim().orEmpty()
+                        val bias = parseExifNumber(
+                            exif.getAttribute(ExifInterface.TAG_EXPOSURE_BIAS_VALUE)
+                        )
+                        values = listOf(
+                            focal?.let { formatExifDecimal(it, 0) + " mm" } ?: "-",
+                            aperture?.let { "ƒ" + formatExifDecimal(it, 2) } ?: "-",
+                            exposure?.let {
+                                if (it >= 1.0) {
+                                    formatExifDecimal(it) + " s"
+                                } else if (it > 0.0) {
+                                    "1/" + formatExifDecimal(1.0 / it, 0) + " s"
+                                } else {
+                                    "-"
+                                }
+                            } ?: "-",
+                            iso.takeIf { it.isNotBlank() }?.let { "ISO " + it } ?: "-",
+                            bias?.let { formatExifDecimal(it) + " ev" } ?: "-"
+                        )
+                    }
+                }
+            }
+            ViewerInfoDetails(
+                sizeBytes = sizeBytes,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                mimeType = mimeType,
+                device = device,
+                camera = camera,
+                values = values
+            )
         }
         details = loaded
     }
-    var infoLocation by remember(currentItem.uri) {
+    var exifLocationPoint by remember(currentItem.uri) {
         mutableStateOf<Pair<Double, Double>?>(null)
     }
-    var infoPlaceName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
+    var exifPlaceName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
+    val displayLocationPoint = manualLocationPoint ?: exifLocationPoint
+    val displayPlaceName = if (manualLocationPoint != null) {
+        infoLocationText.trim().ifBlank { exifPlaceName }
+    } else {
+        exifPlaceName
+    }
     var showLocationInPill by remember(currentItem.uri) { mutableStateOf(false) }
-    LaunchedEffect(currentItem.uri, infoPlaceName, showLocationInPill) {
-        if (infoPlaceName.isNullOrBlank()) {
+    LaunchedEffect(currentItem.uri, displayPlaceName, showLocationInPill) {
+        if (displayPlaceName.isNullOrBlank()) {
             showLocationInPill = false
         } else if (!showLocationInPill) {
             delay(3000)
@@ -386,13 +686,13 @@ fun MediaViewer(
     }
     LaunchedEffect(currentItem.uri) {
         delay(700)
-        val point = infoLocation ?: withContext(Dispatchers.IO) {
+        val point = withContext(Dispatchers.IO) {
             loadCachedLocation(context, currentItem.uri.toString())
                 ?: readMediaLocation(context, currentItem)
         }
-        infoLocation = point
-        if (point != null && infoPlaceName == null) {
-            infoPlaceName = withContext(Dispatchers.IO) {
+        exifLocationPoint = point
+        if (point != null && exifPlaceName == null) {
+            exifPlaceName = withContext(Dispatchers.IO) {
                 runCatching {
                     @Suppress("DEPRECATION")
                     Geocoder(context, Locale.getDefault())
@@ -499,6 +799,11 @@ fun MediaViewer(
         }
     }
 
+    val viewerDensity = LocalDensity.current
+    val statusTop = with(viewerDensity) { WindowInsets.statusBars.getTop(viewerDensity).toDp() }
+    val navBottom = with(viewerDensity) { WindowInsets.navigationBars.getBottom(viewerDensity).toDp() }
+    fun MediaItem.tallPortrait() = widthPx > 0 && heightPx > widthPx * 1.6f
+    val fillBounds = !zoomToFill && !infoOpen && currentItem.tallPortrait()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -515,7 +820,18 @@ fun MediaViewer(
             userScrollEnabled = !pagerLocked,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = if (zoomToFill && !infoOpen) 0.dp else 86.dp, bottom = if (zoomToFill && !infoOpen) 0.dp else 110.dp)
+                .padding(
+                    top = when {
+                        zoomToFill && !infoOpen -> 0.dp
+                        fillBounds -> statusTop + 39.dp
+                        else -> 86.dp
+                    },
+                    bottom = when {
+                        zoomToFill && !infoOpen -> 0.dp
+                        fillBounds -> navBottom + 78.dp
+                        else -> 110.dp
+                    }
+                )
                 .graphicsLayer {
                     val scale = 1f + (infoScale - 1f) * infoProgress
                     scaleX = scale
@@ -529,16 +845,17 @@ fun MediaViewer(
             val item = viewerItems[page.coerceIn(0, viewerItems.lastIndex)]
             key(item.uri) {
                 when {
-                    item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, pagerState.isScrollInProgress && kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f, { videoView = it }, { if (videoView == it) videoView = null }) { hdr -> if (item.uri == currentItem.uri) currentVideoHdr = hdr }
+                    item.video && pagerState.settledPage == page -> VideoPlayer(item, autoplayMotion, loopVideo, videoMuted, fillBounds = !zoomToFill && !infoOpen && item.tallPortrait(), scrolling = pagerState.isScrollInProgress && kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f, onReady = { videoView = it }, onRelease = { if (videoView == it) videoView = null }, onHdrChanged = { hdr -> if (item.uri == currentItem.uri) currentVideoHdr = hdr })
                     item.video -> ThumbImage(
                         item = item,
                         sizePx = 720,
                         contentDescription = item.name,
-                        contentScale = ContentScale.Fit,
+                        contentScale = if (!zoomToFill && !infoOpen && item.tallPortrait()) ContentScale.Crop else ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
                     else -> ZoomableImage(
                         item, zoomToFill,
+                        fillBounds = !zoomToFill && !infoOpen && item.tallPortrait(),
                         if (pagerState.currentPage == page) editState else EditState(),
                         isCurrent = pagerState.currentPage == page,
                         shouldDecode = kotlin.math.abs(pagerState.currentPage - page) <= 1,
@@ -595,14 +912,14 @@ fun MediaViewer(
                             maxLines = 1
                         )
                         Crossfade(
-                            targetState = showLocationInPill && !infoPlaceName.isNullOrBlank(),
+                            targetState = showLocationInPill && !displayPlaceName.isNullOrBlank(),
                             animationSpec = tween(400),
                             label = "datePillLocationTime",
                             modifier = Modifier.fillMaxWidth()
                         ) { locationPhase ->
                             if (locationPhase) {
                                 LocationMarqueeText(
-                                    text = infoPlaceName.orEmpty(),
+                                    text = displayPlaceName.orEmpty(),
                                     onFinished = { showLocationInPill = false }
                                 )
                             } else {
@@ -642,256 +959,558 @@ fun MediaViewer(
                     enter = slideInVertically(animationSpec = tween(300)) { it } + fadeIn(tween(300)),
                     exit = slideOutVertically(animationSpec = tween(260)) { it } + fadeOut(tween(260))
                 ) {
-                  Column(
-                      modifier = Modifier
-                          .fillMaxSize()
-                          .pointerInput(pagerState.currentPage) {
-                              var totalDrag = 0f
-                              detectHorizontalDragGestures(
-                                  onDragEnd = {
-                                      val target = when {
-                                          totalDrag < -80f -> pagerState.currentPage + 1
-                                          totalDrag > 80f -> pagerState.currentPage - 1
-                                          else -> pagerState.currentPage
-                                      }.coerceIn(0, items.lastIndex)
-                                      if (target != pagerState.currentPage) {
-                                          slideshowPlaying = false
-                                          scope.launch { pagerState.animateScrollToPage(target) }
-                                      }
-                                      totalDrag = 0f
-                                  },
-                                  onDragCancel = { totalDrag = 0f }
-                              ) { _, jumlah -> totalDrag += jumlah }
-                          }
-                          .verticalScroll(rememberScrollState())
-                          .padding(bottom = 12.dp)
-                  ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
-                            .background(Color.Black.copy(alpha = 0.18f), RoundedCornerShape(28.dp))
-
-                            .padding(20.dp)
+                            .fillMaxSize()
+                            .pointerInput(pagerState.currentPage) {
+                                var totalDrag = 0f
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        val target = when {
+                                            totalDrag < -80f -> pagerState.currentPage + 1
+                                            totalDrag > 80f -> pagerState.currentPage - 1
+                                            else -> pagerState.currentPage
+                                        }.coerceIn(0, items.lastIndex)
+                                        if (target != pagerState.currentPage) {
+                                            slideshowPlaying = false
+                                            scope.launch { pagerState.animateScrollToPage(target) }
+                                        }
+                                        totalDrag = 0f
+                                    },
+                                    onDragCancel = { totalDrag = 0f }
+                                ) { _, amount -> totalDrag += amount }
+                            }
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 26.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.Top) {
-                            Text(
-                                text = SimpleDateFormat("EEEE, d MMMM yyyy 'at' HH.mm", Locale.US)
-                                    .format(Date(currentItem.timestampSeconds * 1000)),
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = if (adjustOpen) "Done" else "Adjust",
-                                color = Color(0xFF409CFF),
-                                fontSize = 15.sp,
-                                modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    if (adjustOpen) {
-                                adjustOpen = false
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            val calendar = Calendar.getInstance().apply {
-                                                set(
-                                                    yearText.toIntOrNull() ?: initialCalendar.get(Calendar.YEAR),
-                                                    ((monthText.toIntOrNull() ?: 1) - 1).coerceIn(0, 11),
-                                                    (dayText.toIntOrNull() ?: 1).coerceIn(1, 31),
-                                                    (hourText.toIntOrNull() ?: 0).coerceIn(0, 23),
-                                                    (minuteText.toIntOrNull() ?: 0).coerceIn(0, 59),
-                                                    0
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF1C1C1E), RoundedCornerShape(20.dp))
+                                .padding(horizontal = 17.dp, vertical = 4.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(vertical = 13.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = SimpleDateFormat(
+                                                "EEEE, d MMMM yyyy\n'at' HH.mm",
+                                                Locale.US
+                                            ).format(Date(currentItem.timestampSeconds * 1000)),
+                                            color = Color.White,
+                                            fontSize = 16.sp,
+                                            lineHeight = 21.sp
+                                        )
+                                        Text(
+                                            text = displayMolaName(currentItem.name),
+                                            color = Color(0xFF98989F),
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (adjustOpen) "Done" else "Adjust",
+                                        color = Color(0xFF0A84FF),
+                                        fontSize = 15.sp,
+                                        modifier = Modifier
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) {
+                                                if (adjustOpen) {
+                                                    adjustOpen = false
+                                                    scope.launch {
+                                                        withContext(Dispatchers.IO) {
+                                                            runCatching {
+                                                                val calendar = Calendar.getInstance().apply {
+                                                                    set(
+                                                                        yearText.toIntOrNull()
+                                                                            ?: initialCalendar.get(Calendar.YEAR),
+                                                                        ((monthText.toIntOrNull() ?: 1) - 1)
+                                                                            .coerceIn(0, 11),
+                                                                        (dayText.toIntOrNull() ?: 1)
+                                                                            .coerceIn(1, 31),
+                                                                        (hourText.toIntOrNull() ?: 0)
+                                                                            .coerceIn(0, 23),
+                                                                        (minuteText.toIntOrNull() ?: 0)
+                                                                            .coerceIn(0, 59),
+                                                                        0
+                                                                    )
+                                                                }
+                                                                val values = ContentValues().apply {
+                                                                    put(
+                                                                        MediaStore.MediaColumns.DATE_TAKEN,
+                                                                        calendar.timeInMillis
+                                                                    )
+                                                                    put(
+                                                                        MediaStore.MediaColumns.DATE_MODIFIED,
+                                                                        calendar.timeInMillis / 1000
+                                                                    )
+                                                                }
+                                                                context.contentResolver.update(
+                                                                    currentItem.uri,
+                                                                    values,
+                                                                    null,
+                                                                    null
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    adjustOpen = true
+                                                }
+                                            }
+                                            .padding(start = 10.dp, top = 3.dp, bottom = 3.dp)
+                                    )
+                                }
+                                if (adjustOpen) {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        listOf(
+                                            Triple("Day", dayText, 2),
+                                            Triple("Month", monthText, 2),
+                                            Triple("Year", yearText, 4),
+                                            Triple("Hour", hourText, 2),
+                                            Triple("Minute", minuteText, 2)
+                                        ).forEachIndexed { index, (label, textValue, maxLength) ->
+                                            Column(
+                                                modifier = Modifier.weight(
+                                                    if (index == 2) 1.5f else 1f
+                                                ),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(44.dp)
+                                                        .background(
+                                                            Color(0xFF2C2C2E),
+                                                            RoundedCornerShape(12.dp)
+                                                        )
+                                                        .padding(horizontal = 6.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    BasicTextField(
+                                                        value = textValue,
+                                                        onValueChange = { value ->
+                                                            val clean = value.filter { it.isDigit() }
+                                                                .take(maxLength)
+                                                            when (index) {
+                                                                0 -> dayText = clean
+                                                                1 -> monthText = clean
+                                                                2 -> yearText = clean
+                                                                3 -> hourText = clean
+                                                                else -> minuteText = clean
+                                                            }
+                                                        },
+                                                        textStyle = TextStyle(
+                                                            color = Color.White,
+                                                            fontSize = 15.sp,
+                                                            textAlign = TextAlign.Center
+                                                        ),
+                                                        keyboardOptions = KeyboardOptions(
+                                                            keyboardType = KeyboardType.Number
+                                                        ),
+                                                        singleLine = true,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(5.dp))
+                                                Text(
+                                                    text = label,
+                                                    color = Color(0xFF98989F),
+                                                    fontSize = 12.sp
                                                 )
                                             }
-                                            val newUri = calendar.timeInMillis
-                                                val values = ContentValues().apply {
-                                                    put(MediaStore.MediaColumns.DATE_TAKEN, newUri)
-                                                    put(MediaStore.MediaColumns.DATE_MODIFIED, newUri / 1000)
-                                                }
-                                            context.contentResolver.update(currentItem.uri, values, null, null)
+                                            if (index == 2) {
+                                                Text(
+                                                    text = "•",
+                                                    color = Color.White,
+                                                    fontSize = 16.sp
+                                                )
+                                            }
+                                            if (index == 3) {
+                                                Text(
+                                                    text = ":",
+                                                    color = Color.White,
+                                                    fontSize = 16.sp
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                    } else {
-                                        adjustOpen = true
-                                    }
-                                }
-                            )
-                        }
-                        Text(
-                            text = displayMolaName(currentItem.name),
-                            color = Color(0xFFC7C7CC),
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (adjustOpen) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        listOf(
-                            Triple("Day", dayText, 2),
-                            Triple("Month", monthText, 2),
-                            Triple("Year", yearText, 4),
-                            Triple("Hour", hourText, 2),
-                            Triple("Minute", minuteText, 2)
-                        ).forEachIndexed { index, (label, nilaiTeks, maxLength) ->
-                            Column(modifier = Modifier.weight(if (index == 2) 1.5f else 1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .liquidGlass(RoundedCornerShape(14.dp), useLens = false, tintAlpha = 0.45f),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    BasicTextField(
-                                        value = nilaiTeks,
-                                        onValueChange = { newUri ->
-                                            val clean = newUri.filter { it.isDigit() }.take(maxLength)
-                                            when (index) {
-                                                0 -> dayText = clean
-                                                1 -> monthText = clean
-                                                2 -> yearText = clean
-                                                3 -> hourText = clean
-                                                else -> minuteText = clean
-                                            }
-                                        },
-                                        textStyle = TextStyle(color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(5.dp))
-                                Text(text = label, color = Color(0xFFC7C7CC), fontSize = 12.sp)
                             }
-                            if (index == 2) Text(text = "•", color = Color.White, fontSize = 16.sp)
-                            if (index == 3) Text(text = ":", color = Color.White, fontSize = 16.sp)
-                        }
-                    }
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = currentItem.album.ifBlank { "Library" },
-                                color = Color.White,
-                                fontSize = 17.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.White.copy(alpha = 0.22f))
-                                    .padding(horizontal = 9.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = details.third.substringAfter('/').uppercase().ifBlank { if (currentItem.video) "VIDEO" else "PHOTO" },
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = if (currentItem.video) "Videos" else "Photos",
-                            color = Color(0xFFC7C7CC),
-                            fontSize = 15.sp
-                        )
-                        Text(
-                            text = buildString {
-                                if (details.second.first > 0) append("${details.second.first} × ${details.second.second}")
-                                if (details.first > 0) {
-                                    if (isNotEmpty()) append(" • ")
-                                    append(String.format(Locale.US, "%.1f MB", details.first / 1048576.0))
-                                }
-                                if (isEmpty()) append("-")
-                            },
-                            color = Color(0xFFC7C7CC),
-                            fontSize = 15.sp
-                        )
-                        infoLocation?.let { point ->
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                MapIcon(Color(0xFF409CFF), Modifier.size(20.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = infoPlaceName ?: "Location",
-                                        color = Color.White,
-                                        fontSize = 16.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = String.format(Locale.US, "%.6f, %.6f", point.first, point.second),
-                                        color = Color(0xFFC7C7CC),
-                                        fontSize = 13.sp
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(150.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
-                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                        val label = Uri.encode(infoPlaceName ?: "Photo location")
-                                        val geoUri = Uri.parse(
-                                            "geo:" + point.first + "," + point.second +
-                                                "?q=" + point.first + "," + point.second + "(" + label + ")"
-                                        )
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, geoUri))
-                                        }
-                                    }
+                                    .height(0.5.dp)
+                                    .background(Color(0xFF545458).copy(alpha = 0.45f))
+                            )
+                            Row(
+                                modifier = Modifier.padding(vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    drawRect(Color(0xFF1E2B26))
-                                    val road = Color(0xFF3A4A42)
-                                    val roadLight = Color(0xFF54655B)
-                                    val river = Color(0xFF1D4E5F)
-                                    drawLine(river, Offset(-size.width * 0.1f, size.height * 0.85f), Offset(size.width * 0.45f, size.height * 0.55f), size.height * 0.16f)
-                                    drawLine(river, Offset(size.width * 0.45f, size.height * 0.55f), Offset(size.width * 1.1f, size.height * 0.7f), size.height * 0.16f)
-                                    for (i in 0..4) {
-                                        val y = size.height * (0.12f + i * 0.2f)
-                                        drawLine(road, Offset(0f, y), Offset(size.width, y - size.height * 0.08f), 7f)
-                                        val x = size.width * (0.08f + i * 0.22f)
-                                        drawLine(road, Offset(x, 0f), Offset(x + size.width * 0.06f, size.height), 7f)
-                                    }
-                                    drawLine(roadLight, Offset(0f, size.height * 0.62f), Offset(size.width, size.height * 0.3f), 12f)
-                                    drawLine(roadLight, Offset(size.width * 0.3f, 0f), Offset(size.width * 0.62f, size.height), 12f)
-                                    drawCircle(Color.White.copy(alpha = 0.14f), size.height * 0.3f, center)
-                                    drawCircle(Color.White.copy(alpha = 0.1f), size.height * 0.2f, center)
-                                }
-                                Box(modifier = Modifier.align(Alignment.Center)) {
-                                    MapIcon(Color(0xFFFF453A), Modifier.size(42.dp))
-                                }
+                                Text(
+                                    text = details.device,
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Box(
                                     modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(10.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color.Black.copy(alpha = 0.55f))
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .background(
+                                            Color(0xFF2C2C2E),
+                                            RoundedCornerShape(7.dp)
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
-                                    Text(text = "Open in Maps", color = Color.White, fontSize = 12.sp)
+                                    Text(
+                                        text = when (
+                                            details.mimeType.substringAfter('/')
+                                                .lowercase(Locale.US)
+                                        ) {
+                                            "jpeg" -> "JPEG"
+                                            "quicktime" -> "MOV"
+                                            "" -> if (currentItem.video) "VIDEO" else "PHOTO"
+                                            else -> details.mimeType.substringAfter('/')
+                                                .uppercase(Locale.US)
+                                        },
+                                        color = Color(0xFFD8D8DC),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.5.dp)
+                                    .background(Color(0xFF545458).copy(alpha = 0.45f))
+                            )
+                            Column(modifier = Modifier.padding(vertical = 13.dp)) {
+                                Text(
+                                    text = details.camera,
+                                    color = Color(0xFF98989F),
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 21.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (currentItem.video) {
+                                            val seconds = (currentItem.durationMs / 1000L)
+                                                .coerceAtLeast(0L)
+                                            append(
+                                                String.format(
+                                                    Locale.US,
+                                                    "%d:%02d",
+                                                    seconds / 60L,
+                                                    seconds % 60L
+                                                )
+                                            )
+                                        } else if (details.widthPx > 0 && details.heightPx > 0) {
+                                            append(
+                                                String.format(
+                                                    Locale.US,
+                                                    "%.1f MP",
+                                                    details.widthPx.toDouble() *
+                                                        details.heightPx.toDouble() / 1000000.0
+                                                )
+                                            )
+                                        }
+                                        if (details.widthPx > 0 && details.heightPx > 0) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append("${details.widthPx} × ${details.heightPx}")
+                                        }
+                                        if (details.sizeBytes > 0L) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append(
+                                                if (details.sizeBytes >= 1048576L) {
+                                                    String.format(
+                                                        Locale.US,
+                                                        "%.1f MB",
+                                                        details.sizeBytes / 1048576.0
+                                                    )
+                                                } else {
+                                                    String.format(
+                                                        Locale.US,
+                                                        "%.0f KB",
+                                                        details.sizeBytes / 1024.0
+                                                    )
+                                                }
+                                            )
+                                        }
+                                        if (isEmpty()) append("-")
+                                    },
+                                    color = Color(0xFF98989F),
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 21.sp
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.5.dp)
+                                    .background(Color(0xFF545458).copy(alpha = 0.45f))
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                details.values.take(5).forEachIndexed { index, value ->
+                                    if (index > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(0.5.dp)
+                                                .height(20.dp)
+                                                .background(
+                                                    Color(0xFF545458).copy(alpha = 0.45f)
+                                                )
+                                        )
+                                    }
+                                    Text(
+                                        text = value,
+                                        color = Color(0xFF98989F),
+                                        fontSize = 15.sp,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(horizontal = 2.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(51.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF1C1C1E))
+                                .clickable(
+                                    interactionSource = remember {
+                                        MutableInteractionSource()
+                                    },
+                                    indication = null
+                                ) { locationPickerOpen = true }
+                                .padding(
+                                    start = 19.dp,
+                                    end = if (manualLocationPoint != null ||
+                                        infoLocationText.isNotBlank()
+                                    ) {
+                                        8.dp
+                                    } else {
+                                        19.dp
+                                    }
+                                ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MapIcon(Color(0xFF0A84FF), Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = if (displayLocationPoint != null ||
+                                    infoLocationText.isNotBlank()
+                                ) {
+                                    "Adjust Location"
+                                } else {
+                                    "Add Location..."
+                                },
+                                color = Color(0xFF0A84FF),
+                                fontSize = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (manualLocationPoint != null ||
+                                infoLocationText.isNotBlank()
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clickable(
+                                            interactionSource = remember {
+                                                MutableInteractionSource()
+                                            },
+                                            indication = null
+                                        ) {
+                                            infoLocationText = ""
+                                            resolveInfoLocation("")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "×",
+                                        color = Color(0xFF98989F),
+                                        fontSize = 22.sp
+                                    )
+                                }
+                            }
+                        }
+                        locationStatus?.let { status ->
+                            Text(
+                                text = status,
+                                color = if (locationStatusError) {
+                                    Color(0xFFFF453A)
+                                } else {
+                                    Color(0xFF98989F)
+                                },
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(start = 19.dp, top = 8.dp)
+                            )
+                        }
+                        displayLocationPoint?.let { point ->
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Color(0xFF1C1C1E),
+                                        RoundedCornerShape(20.dp)
+                                    )
+                                    .padding(horizontal = 17.dp, vertical = 13.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    MapIcon(Color(0xFF0A84FF), Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = displayPlaceName ?: "Location",
+                                            color = Color.White,
+                                            fontSize = 16.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "%.6f, %.6f",
+                                                point.first,
+                                                point.second
+                                            ),
+                                            color = Color(0xFF98989F),
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(150.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .clickable(
+                                            interactionSource = remember {
+                                                MutableInteractionSource()
+                                            },
+                                            indication = null
+                                        ) {
+                                            val label = Uri.encode(
+                                                displayPlaceName ?: "Photo location"
+                                            )
+                                            val geoUri = Uri.parse(
+                                                "geo:" + point.first + "," + point.second +
+                                                    "?q=" + point.first + "," + point.second +
+                                                    "(" + label + ")"
+                                            )
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, geoUri)
+                                                )
+                                            }
+                                        }
+                                ) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        drawRect(Color(0xFF1E2B26))
+                                        val road = Color(0xFF3A4A42)
+                                        val roadLight = Color(0xFF54655B)
+                                        val river = Color(0xFF1D4E5F)
+                                        drawLine(
+                                            river,
+                                            Offset(-size.width * 0.1f, size.height * 0.85f),
+                                            Offset(size.width * 0.45f, size.height * 0.55f),
+                                            size.height * 0.16f
+                                        )
+                                        drawLine(
+                                            river,
+                                            Offset(size.width * 0.45f, size.height * 0.55f),
+                                            Offset(size.width * 1.1f, size.height * 0.7f),
+                                            size.height * 0.16f
+                                        )
+                                        for (i in 0..4) {
+                                            val y = size.height * (0.12f + i * 0.2f)
+                                            drawLine(
+                                                road,
+                                                Offset(0f, y),
+                                                Offset(size.width, y - size.height * 0.08f),
+                                                7f
+                                            )
+                                            val x = size.width * (0.08f + i * 0.22f)
+                                            drawLine(
+                                                road,
+                                                Offset(x, 0f),
+                                                Offset(x + size.width * 0.06f, size.height),
+                                                7f
+                                            )
+                                        }
+                                        drawLine(
+                                            roadLight,
+                                            Offset(0f, size.height * 0.62f),
+                                            Offset(size.width, size.height * 0.3f),
+                                            12f
+                                        )
+                                        drawLine(
+                                            roadLight,
+                                            Offset(size.width * 0.3f, 0f),
+                                            Offset(size.width * 0.62f, size.height),
+                                            12f
+                                        )
+                                        drawCircle(
+                                            Color.White.copy(alpha = 0.14f),
+                                            size.height * 0.3f,
+                                            center
+                                        )
+                                        drawCircle(
+                                            Color.White.copy(alpha = 0.1f),
+                                            size.height * 0.2f,
+                                            center
+                                        )
+                                    }
+                                    Box(modifier = Modifier.align(Alignment.Center)) {
+                                        MapIcon(Color(0xFFFF453A), Modifier.size(42.dp))
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(10.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color.Black.copy(alpha = 0.55f))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Open in Maps",
+                                            color = Color.White,
+                                            fontSize = 12.sp
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
-                  }
                 }
 
                 if (currentItem.video && !infoOpen) {
@@ -1037,12 +1656,31 @@ fun MediaViewer(
                             .liquidGlass(CircleShape, tintAlpha = 0.28f)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = if (currentItem.video) "video/*" else "image/*"
-                                    putExtra(Intent.EXTRA_STREAM, currentItem.uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                val target = currentItem
+                                scope.launch {
+                                    val preparedUri = runCatching {
+                                        prepareShareUris(context, listOf(target.uri))
+                                    }.getOrNull()?.firstOrNull() ?: return@launch
+                                    recordRecentMedia(
+                                        context,
+                                        RECENTLY_SHARED_KEY,
+                                        listOf(target.uri)
+                                    )
+                                    onRecentMediaChanged()
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = if (target.video) "video/*" else "image/*"
+                                        putExtra(Intent.EXTRA_STREAM, preparedUri)
+                                        clipData = ClipData.newUri(
+                                            context.contentResolver,
+                                            "Share",
+                                            preparedUri
+                                        )
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(intent, "Share")
+                                    )
                                 }
-                                context.startActivity(Intent.createChooser(intent, "Share"))
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -1188,7 +1826,7 @@ fun MediaViewer(
                                                         val collectionUri = if (currentItem.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                                                         val values = ContentValues().apply {
                                                             put(MediaStore.MediaColumns.DISPLAY_NAME, "Copy of " + displayMolaName(currentItem.name))
-                                                            if (details.third.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, details.third)
+                                                            if (details.mimeType.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, details.mimeType)
                                                         }
                                                         val newUri = context.contentResolver.insert(collectionUri, values)
                                                         if (newUri != null) {
@@ -1243,6 +1881,27 @@ fun MediaViewer(
                     }) {
                         ellipsisMenuOpen = false
                         slideshowPlaying = true
+                    }
+                    if (showRatingControls) {
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                    MenuRow(
+                        if (currentRating > 0) "Rating · $currentRating" else "Rating",
+                        false,
+                        icon = {
+                            StarIcon(
+                                color = if (currentRating > 0) {
+                                    Color(0xFFFFC107)
+                                } else {
+                                    Color.White
+                                },
+                                modifier = Modifier.size(19.dp),
+                                filled = currentRating > 0
+                            )
+                        }
+                    ) {
+                        chromeVisible = true
+                        ratingPopupOpen = true
+                    }
                     }
                     if (currentItem.video) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
@@ -1365,7 +2024,7 @@ fun MediaViewer(
                                             val collectionUri = if (currentItem.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                                             val values = ContentValues().apply {
                                                 put(MediaStore.MediaColumns.DISPLAY_NAME, currentItem.name)
-                                                if (details.third.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, details.third)
+                                                if (details.mimeType.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, details.mimeType)
                                                 if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/" + targetAlbum)
                                             }
                                             val newUri = context.contentResolver.insert(collectionUri, values)
@@ -1388,6 +2047,147 @@ fun MediaViewer(
                         adjustOpen = true
                     }
                 }
+            }
+            if (ratingPopupOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { ratingPopupOpen = false }
+                )
+            }
+            AnimatedVisibility(
+                visible = ratingPopupOpen,
+                enter = scaleIn(animationSpec = tween(200), initialScale = 0.92f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(160)),
+                exit = scaleOut(animationSpec = tween(150), targetScale = 0.95f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(130)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 132.dp, end = 16.dp)
+            ) {
+                    Column(
+                        modifier = Modifier
+                            .width(300.dp)
+                            .liquidGlass(
+                                RoundedCornerShape(28.dp),
+                                useLens = false,
+                                tintAlpha = 0.52f,
+                                brightness = -0.12f
+                            )
+                            .border(
+                                0.5.dp,
+                                Color.White.copy(alpha = 0.22f),
+                                RoundedCornerShape(28.dp)
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {}
+                            .padding(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Rating",
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { ratingPopupOpen = false },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CloseIcon(Color.White, Modifier.size(16.dp))
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = displayMolaName(currentItem.name),
+                            color = Color(0xFFC7C7CC),
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Choose a star rating for this ${if (currentItem.video) "video" else "photo"}. Your rating is saved on this device.",
+                            color = Color(0xFFC7C7CC),
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp
+                        )
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            (1..5).forEach { rating ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { setCurrentRating(rating) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    StarIcon(
+                                        color = if (rating <= currentRating) {
+                                            Color(0xFFFFC107)
+                                        } else {
+                                            Color(0xFF8E8E93)
+                                        },
+                                        modifier = Modifier.size(38.dp),
+                                        filled = rating <= currentRating
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (currentRating > 0) {
+                                        Color(0xFFFF6B61).copy(alpha = 0.16f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.08f)
+                                    }
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    enabled = currentRating > 0
+                                ) { setCurrentRating(0) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Remove Rating",
+                                color = if (currentRating > 0) {
+                                    Color(0xFFFF6B61)
+                                } else {
+                                    Color(0xFF8E8E93)
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
             }
             GlassConfirmPopup(pendingConfirm) { pendingConfirm = null }
             val activeCodePrompt = codePrompt
@@ -1544,6 +2344,22 @@ fun MediaViewer(
                     }
                 }
             }
+            if (locationPickerOpen) {
+                LocationMapPicker(
+                    initialPoint = displayLocationPoint,
+                    initialName = displayPlaceName.orEmpty(),
+                    onDismiss = { locationPickerOpen = false },
+                    onSetLocation = { point, name ->
+                        locationResolveJob?.cancel()
+                        manualLocationPoint = point
+                        infoLocationText = name
+                        locationStatus = "Location saved"
+                        locationStatusError = false
+                        saveInfoMetadata(location = name, point = point)
+                        locationPickerOpen = false
+                    }
+                )
+            }
             val activePersonNameNotice = personNameNotice
             if (activePersonNameNotice != null) {
                 Box(
@@ -1607,6 +2423,7 @@ private const val MAX_ZOOM_SCALE = 15f
 fun ZoomableImage(
     item: MediaItem,
     zoomToFill: Boolean,
+    fillBounds: Boolean = false,
     editState: EditState = EditState(),
     isCurrent: Boolean = false,
     shouldDecode: Boolean = false,
@@ -1648,10 +2465,11 @@ fun ZoomableImage(
             imageWidth = imageHeight
             imageHeight = swap
         }
-        val fitScale = minOf(
-            boxSize.width / imageWidth,
-            boxSize.height / imageHeight
-        )
+        val fitScale = if (fillBounds) {
+            maxOf(boxSize.width / imageWidth, boxSize.height / imageHeight)
+        } else {
+            minOf(boxSize.width / imageWidth, boxSize.height / imageHeight)
+        }
         val maxOffsetX = maxOf(
             0f,
             (imageWidth * fitScale * forScale - boxSize.width) / 2f
@@ -1750,10 +2568,11 @@ fun ZoomableImage(
             orientedWidth = (originalLong.toFloat() * bitmap.width / bitmap.height).toInt()
                 .coerceAtLeast(1)
         }
-        val fitScale = minOf(
-            boxSize.width.toFloat() / orientedWidth,
-            boxSize.height.toFloat() / orientedHeight
-        )
+        val fitScale = if (fillBounds) {
+            maxOf(boxSize.width.toFloat() / orientedWidth, boxSize.height.toFloat() / orientedHeight)
+        } else {
+            minOf(boxSize.width.toFloat() / orientedWidth, boxSize.height.toFloat() / orientedHeight)
+        }
         val displayedWidth = orientedWidth * fitScale
         val displayedHeight = orientedHeight * fitScale
         val imageLeft = (boxSize.width - displayedWidth) / 2f
@@ -1844,7 +2663,7 @@ fun ZoomableImage(
                     Image(
                         bitmap = gridBitmap.asImageBitmap(),
                         contentDescription = item.name,
-                        contentScale = ContentScale.Fit,
+                        contentScale = if (fillBounds) ContentScale.Crop else ContentScale.Fit,
                         filterQuality = FilterQuality.High,
                         colorFilter = colorFilter,
                         modifier = Modifier.fillMaxSize()
@@ -1854,7 +2673,7 @@ fun ZoomableImage(
                         item = item,
                         sizePx = 720,
                         contentDescription = item.name,
-                        contentScale = ContentScale.Fit,
+                        contentScale = if (fillBounds) ContentScale.Crop else ContentScale.Fit,
                         colorFilter = colorFilter,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -1864,7 +2683,7 @@ fun ZoomableImage(
                 Image(
                     bitmap = bitmap.asImageBitmap(),
                     contentDescription = item.name,
-                    contentScale = ContentScale.Fit,
+                    contentScale = if (fillBounds) ContentScale.Crop else ContentScale.Fit,
                     filterQuality = FilterQuality.High,
                     colorFilter = colorFilter,
                     modifier = Modifier
@@ -1876,10 +2695,11 @@ fun ZoomableImage(
                 tileOrientedWidth > 0 && tileOrientedHeight > 0 &&
                 boxSize.width > 0 && boxSize.height > 0
             ) {
-                val fitScale = minOf(
-                    boxSize.width.toFloat() / tileOrientedWidth,
-                    boxSize.height.toFloat() / tileOrientedHeight
-                )
+                val fitScale = if (fillBounds) {
+                    maxOf(boxSize.width.toFloat() / tileOrientedWidth, boxSize.height.toFloat() / tileOrientedHeight)
+                } else {
+                    minOf(boxSize.width.toFloat() / tileOrientedWidth, boxSize.height.toFloat() / tileOrientedHeight)
+                }
                 val imageLeft = (boxSize.width - tileOrientedWidth * fitScale) / 2f
                 val imageTop = (boxSize.height - tileOrientedHeight * fitScale) / 2f
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -2390,7 +3210,7 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
 }
 
 @Composable
-fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, scrolling: Boolean, onReady: (VideoController) -> Unit, onRelease: (VideoController) -> Unit, onHdrChanged: (Boolean) -> Unit = {}) {
+fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, fillBounds: Boolean = false, scrolling: Boolean, onReady: (VideoController) -> Unit, onRelease: (VideoController) -> Unit, onHdrChanged: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val probeKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}"
     var probe by remember(item.uri) {
@@ -2406,11 +3226,11 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
             probe = loaded
         }
     }
-    VideoPlayerReady(item, probe, autoplayMotion, loopVideo, muted, scrolling, onReady, onRelease, onHdrChanged)
+    VideoPlayerReady(item, probe, autoplayMotion, loopVideo, muted, fillBounds, scrolling, onReady, onRelease, onHdrChanged)
 }
 
 @Composable
-private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, scrolling: Boolean, onReady: (VideoController) -> Unit, onRelease: (VideoController) -> Unit, onHdrChanged: (Boolean) -> Unit = {}) {
+private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion: Boolean, loopVideo: Boolean, muted: Boolean, fillBounds: Boolean, scrolling: Boolean, onReady: (VideoController) -> Unit, onRelease: (VideoController) -> Unit, onHdrChanged: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val controller = remember(item.uri) { VideoController(context, item.uri, probe) }
     var rendering by remember(item.uri) { mutableStateOf(false) }
@@ -2462,7 +3282,10 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
             Handler(Looper.getMainLooper()).postDelayed({ controller.release() }, 150)
         }
     }
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier.fillMaxSize().then(if (fillBounds) Modifier.clipToBounds() else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val ratio = if (probe.width > 0 && probe.height > 0) {
                 probe.width.toFloat() / probe.height.toFloat()
@@ -2470,8 +3293,17 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
                 item.widthPx.toFloat() / item.heightPx.toFloat()
             } else 16f / 9f
             val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else ratio
-            val surfaceWidth = if (ratio > boxRatio) maxWidth else maxHeight * ratio
-            val surfaceHeight = if (ratio > boxRatio) maxWidth / ratio else maxHeight
+            val fillSurface = fillBounds && !probe.hdr
+            val surfaceWidth = when {
+                fillSurface -> maxWidth
+                ratio > boxRatio -> maxWidth
+                else -> maxHeight * ratio
+            }
+            val surfaceHeight = when {
+                fillSurface -> maxWidth / ratio
+                ratio > boxRatio -> maxWidth / ratio
+                else -> maxHeight
+            }
             if (probe.hdr) {
                 AndroidView(
                     factory = { viewContext ->
@@ -2497,7 +3329,7 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
                 item = item,
                 sizePx = 720,
                 contentDescription = item.name,
-                contentScale = ContentScale.Fit,
+                contentScale = if (fillBounds) ContentScale.Crop else ContentScale.Fit,
                 synchronousOnly = true,
                 modifier = Modifier.fillMaxSize()
             )

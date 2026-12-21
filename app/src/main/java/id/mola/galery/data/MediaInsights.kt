@@ -159,19 +159,38 @@ fun loadCachedInsights(context: Context, includeSearchIndex: Boolean = true): Me
     )
     loaders.forEach { it.start() }
     loaders.forEach { it.join() }
+    val manualLocations = loadMediaInfoMetadata(context)
+    val mergedLocations = if (manualLocations.isEmpty()) {
+        locations
+    } else {
+        locations.toMutableMap().apply {
+            for ((uri, metadata) in manualLocations) {
+                metadata.point?.let { put(uri, it) }
+            }
+        }
+    }
+    val mergedPlaceNames = if (manualLocations.isEmpty()) {
+        searchIndex.second
+    } else {
+        searchIndex.second.toMutableMap().apply {
+            for ((uri, metadata) in manualLocations) {
+                if (metadata.location.isNotBlank()) put(uri, metadata.location)
+            }
+        }
+    }
     return MediaInsights(
         peopleUris = (prefs.getStringSet("people", emptySet()).orEmpty().toSet() +
             personGroups.flatMap { it.uris } + manualPeopleUris(context)) -
             excludedPeopleUris(context),
         petUris = (prefs.getStringSet("pets", emptySet()).orEmpty().toSet() +
             manualPetUris(context)) - excludedPetUris(context),
-        locations = locations,
+        locations = mergedLocations,
         personGroups = personGroups,
         analysis = analysis,
         photoEmbeddings = photoEmbeddings,
         duplicateGroups = duplicateGroups,
         ocrTexts = searchIndex.first,
-        placeNames = searchIndex.second,
+        placeNames = mergedPlaceNames,
         damagedUris = prefs.getStringSet("damaged", emptySet()).orEmpty().toSet()
     )
 }

@@ -118,8 +118,12 @@ half4 main(float2 coord) {
     float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
 
     float2 refractedCoord = coord + d * grad;
-    float dispersionIntensity = chromaticAberration * ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y));
+    float dispersionIntensity = chromaticAberration * 0.5 * ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y));
     float2 dispersedCoord = d * grad * dispersionIntensity;
+    float dispersedLength = length(dispersedCoord);
+    if (dispersedLength > 2.5) {
+        dispersedCoord *= 2.5 / dispersedLength;
+    }
 
     half4 color = half4(0.0);
 

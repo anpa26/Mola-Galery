@@ -739,9 +739,15 @@ fun PhotoEditor(
                                         videoToSave != null ->
                                             VideoStabilize.saveToGallery(context, videoToSave)
                                         erasedToSave != null ->
-                                            MagicEraser.saveBitmap(context, erasedToSave)
+                                            MagicEraser.saveBitmap(
+                                                context,
+                                                erasedToSave
+                                            )
                                         bitmapToSave != null ->
-                                            AiEnhance.saveBitmap(context, bitmapToSave)
+                                            AiEnhance.saveBitmap(
+                                                context,
+                                                bitmapToSave
+                                            )
                                         else ->
                                             saveEditedCopy(context, item.uri, stateToSave)
                                     }

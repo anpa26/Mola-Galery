@@ -23,6 +23,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
@@ -44,6 +45,7 @@ import id.mola.galery.ui.glass.backdrop.effects.colorControls
 import id.mola.galery.ui.glass.backdrop.effects.lens
 import id.mola.galery.ui.glass.backdrop.highlight.Highlight
 import id.mola.galery.ui.glass.backdrop.shadow.Shadow
+import kotlin.math.min
 
 val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop> {
     error("Glass backdrop not provided")
@@ -55,7 +57,7 @@ fun glassSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 fun rememberGlassBackdrop(generation: Int = 0): LayerBackdrop {
     val drawContentBlock: ContentDrawScope.() -> Unit = remember {
         {
-            drawRect(AppTheme.bg)
+            drawRect(AppTheme.bg, size = Size(size.width * 2f, size.height * 2f))
             drawContent()
         }
     }
@@ -74,10 +76,11 @@ fun Modifier.glassSource(backdrop: LayerBackdrop): Modifier {
     return if (glassSupported()) layerBackdrop(backdrop) else this
 }
 
+
 private const val COLOR_VIBRANCY = 1f
 private const val BLUR_DP = 2f
-private const val LENS_HEIGHT = 0.375f
-private const val LENS_AMOUNT = 0.5f
+private const val LENS_HEIGHT = 0.60f
+private const val LENS_AMOUNT = 0.9f
 private const val LENS_MAX_DP = 48f
 private const val GLASS_TINT_ALPHA = 0.12f
 
@@ -94,12 +97,27 @@ fun Modifier.liquidGlass(
     backdropOverride: Backdrop? = null,
     tintColor: Color? = null,
     highlightAlpha: Float = 1f,
-    exportedBackdrop: LayerBackdrop? = null
+    exportedBackdrop: LayerBackdrop? = null,
+    showShadow: Boolean = true
 ): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     var touchPosition by remember { mutableStateOf(Offset.Zero) }
     val glow by animateFloatAsState(if (pressed) 1f else 0f, label = "glassGlow")
-    val base = liquidGlassBase(shape, light, useLens, tintAlpha, blurDp, lensScale, brightness, saturationBoost, backdropOverride, tintColor, highlightAlpha, exportedBackdrop)
+    val base = liquidGlassBase(
+        shape,
+        light,
+        useLens,
+        tintAlpha,
+        blurDp,
+        lensScale,
+        brightness,
+        saturationBoost,
+        backdropOverride,
+        tintColor,
+        highlightAlpha,
+        exportedBackdrop,
+        showShadow
+    )
     Modifier
         .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -152,7 +170,8 @@ private fun Modifier.liquidGlassBase(
     backdropOverride: Backdrop? = null,
     tintColor: Color? = null,
     highlightAlpha: Float = 1f,
-    exportedBackdrop: LayerBackdrop? = null
+    exportedBackdrop: LayerBackdrop? = null,
+    showShadow: Boolean = true
 ): Modifier {
     val light = light || !AppTheme.dark
     if (!glassSupported()) {
@@ -191,8 +210,8 @@ private fun Modifier.liquidGlassBase(
             blur(blurPx)
             if (useLens && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && size.isSpecified) {
                 lens(
-                    refractionHeight = lensHeightPx,
-                    refractionAmount = lensAmountPx,
+                    refractionHeight = min(lensHeightPx, size.minDimension * 0.48f),
+                    refractionAmount = min(lensAmountPx, size.minDimension * 0.9f),
                     depthEffect = true,
                     chromaticAberration = true
                 )
@@ -203,7 +222,7 @@ private fun Modifier.liquidGlassBase(
         } else {
             null
         },
-        shadow = if (useLens) {
+        shadow = if (useLens && showShadow) {
             { Shadow.Default }
         } else {
             null

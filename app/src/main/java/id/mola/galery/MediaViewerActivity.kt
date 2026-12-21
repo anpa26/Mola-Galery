@@ -62,6 +62,8 @@ import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.hideMedia
 import id.mola.galery.data.isMolaHideName
 import id.mola.galery.data.loadMedia
+import id.mola.galery.data.loadMediaRatings
+import id.mola.galery.data.saveMediaRatings
 import id.mola.galery.data.unhideMedia
 import id.mola.galery.model.MediaItem
 import id.mola.galery.ui.AppTheme
@@ -308,6 +310,7 @@ private fun ViewerScreen(intent: Intent, uri: Uri, onClose: () -> Unit) {
     var favorites by remember {
         mutableStateOf(prefs.getStringSet("favorites", emptySet())!!.map { Uri.parse(it) }.toSet())
     }
+    var mediaRatings by remember { mutableStateOf(loadMediaRatings(context)) }
     var hiddenUris by remember {
         mutableStateOf(prefs.getStringSet("hidden", emptySet())!!.map { Uri.parse(it) }.toSet())
     }
@@ -356,8 +359,16 @@ private fun ViewerScreen(intent: Intent, uri: Uri, onClose: () -> Unit) {
                 favorites = favorites,
                 fullHdr = prefs.getBoolean("hdr", true),
                 zoomToFill = prefs.getBoolean("zoom_to_fill", true),
-                autoplayMotion = prefs.getBoolean("autoplay_motion", true),
-                loopVideo = prefs.getBoolean("loop_video", true),
+                autoplayMotion = intent.getBooleanExtra("mola_autoplay", false) ||
+                    prefs.getBoolean("autoplay_motion", true),
+                loopVideo = intent.getBooleanExtra("mola_autoplay", false) ||
+                    prefs.getBoolean("loop_video", true),
+                showRatingControls = prefs.getBoolean("show_rating_controls", false),
+                mediaRatings = mediaRatings,
+                onMediaRatingsChange = { updated ->
+                    mediaRatings = updated
+                    saveMediaRatings(context, updated)
+                },
                 onFavoritesChange = { updated ->
                     favorites = updated
                     prefs.edit()
