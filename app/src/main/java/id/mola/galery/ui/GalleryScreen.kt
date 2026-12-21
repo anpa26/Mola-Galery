@@ -50,6 +50,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import androidx.compose.foundation.background
@@ -150,6 +152,15 @@ import id.mola.galery.data.AiEraserModel
 import id.mola.galery.data.FeatureModel
 import id.mola.galery.data.StabilizerModel
 import id.mola.galery.data.IndexingModel
+import id.mola.galery.data.isMolaLighterEnhanceEnabled
+import id.mola.galery.data.isMolaLighterEraserEnabled
+import id.mola.galery.data.isMolaLighterIndexEnabled
+import id.mola.galery.data.isMolaLighterStabilizerEnabled
+import id.mola.galery.data.isOptionalModelDownloadDisabled
+import id.mola.galery.data.setMolaLighterEnhanceEnabled
+import id.mola.galery.data.setMolaLighterEraserEnabled
+import id.mola.galery.data.setMolaLighterIndexEnabled
+import id.mola.galery.data.setMolaLighterStabilizerEnabled
 import id.mola.galery.data.ComputeBackend
 import id.mola.galery.data.ModelTier
 import id.mola.galery.data.OptionalModelPack
@@ -432,15 +443,26 @@ fun MolaScreen() {
     var insights by remember { mutableStateOf(id.mola.galery.data.MediaInsights()) }
     var peopleInsightsLoaded by remember { mutableStateOf(false) }
     var collectionsOpened by remember { mutableStateOf(false) }
-    LaunchedEffect(collectionsOpened) {
-        if (!collectionsOpened) return@LaunchedEffect
-        val cached = withContext(Dispatchers.IO) { loadCachedInsights(context) }
-        if (insights.peopleUris.isEmpty() && insights.petUris.isEmpty() &&
-            insights.locations.isEmpty() && !insights.scanning
-        ) {
+    val insightsScope = rememberCoroutineScope()
+    var cachedInsightsDeferred by remember {
+        mutableStateOf<Deferred<id.mola.galery.data.MediaInsights>?>(null)
+    }
+    fun ensureCachedInsights(): Deferred<id.mola.galery.data.MediaInsights> {
+        val running = cachedInsightsDeferred
+        if (running != null && running.isActive) return running
+        val deferred = insightsScope.async(Dispatchers.IO) { loadCachedInsights(context) }
+        cachedInsightsDeferred = deferred
+        return deferred
+    }
+    fun applyCachedInsights(cached: id.mola.galery.data.MediaInsights) {
+        if (!peopleInsightsLoaded && !insightsFromScan && !insights.scanning) {
             insights = cached
+            peopleInsightsLoaded = true
         }
-        peopleInsightsLoaded = true
+    }
+    LaunchedEffect(collectionsOpened) {
+        if (!collectionsOpened || peopleInsightsLoaded) return@LaunchedEffect
+        applyCachedInsights(ensureCachedInsights().await())
     }
     LaunchedEffect(selectMenuOpen) {
         if (!selectMenuOpen) {
@@ -449,13 +471,7 @@ fun MolaScreen() {
             return@LaunchedEffect
         }
         if (peopleInsightsLoaded) return@LaunchedEffect
-        val cached = withContext(Dispatchers.IO) { loadCachedInsights(context) }
-        if (insights.peopleUris.isEmpty() && insights.petUris.isEmpty() &&
-            insights.personGroups.isEmpty() && !insights.scanning
-        ) {
-            insights = cached
-        }
-        peopleInsightsLoaded = true
+        applyCachedInsights(ensureCachedInsights().await())
     }
     val sharedInsights by MediaInsightsState.state.collectAsState()
     LaunchedEffect(sharedInsights) {
@@ -524,6 +540,20 @@ fun MolaScreen() {
         if (inCollections) {
             collectionsComposed = true
             collectionsOpened = true
+        }
+    }
+    LaunchedEffect(hasPermission, fullMediaLoaded) {
+        if (!hasPermission || !fullMediaLoaded || peopleInsightsLoaded) {
+            return@LaunchedEffect
+        }
+        delay(400)
+        var waited = 0
+        while (gridState.isScrollInProgress && waited < 3000) {
+            delay(250)
+            waited += 250
+        }
+        if (!peopleInsightsLoaded) {
+            applyCachedInsights(ensureCachedInsights().await())
         }
     }
     var wasViewerOpen by remember { mutableStateOf(false) }
@@ -1052,18 +1082,22 @@ fun MolaScreen() {
         }
     }
     val baseItemUris = remember(baseItems) { baseItems.map { it.uriString }.toSet() }
-    val visiblePersonGroups = remember(baseItemUris, insights.personGroups) {
+    var visiblePersonGroups by remember { mutableStateOf<List<PersonGroup>>(emptyList()) }
+    LaunchedEffect(baseItemUris, insights.personGroups) {
         val visibleUris = baseItemUris
-        insights.personGroups.mapNotNull { group ->
-            val keptUris = group.uris.filterTo(mutableSetOf()) { it in visibleUris }
-            when {
-                keptUris.isEmpty() -> null
-                group.name == null && keptUris.size < 2 -> null
-                else -> group.copy(
-                    uris = keptUris,
-                    coverUri = group.coverUri?.takeIf { it in keptUris }
-                        ?: keptUris.firstOrNull()
-                )
+        val groups = insights.personGroups
+        visiblePersonGroups = withContext(Dispatchers.Default) {
+            groups.mapNotNull { group ->
+                val keptUris = group.uris.filterTo(mutableSetOf()) { it in visibleUris }
+                when {
+                    keptUris.isEmpty() -> null
+                    group.name == null && keptUris.size < 2 -> null
+                    else -> group.copy(
+                        uris = keptUris,
+                        coverUri = group.coverUri?.takeIf { it in keptUris }
+                            ?: keptUris.firstOrNull()
+                    )
+                }
             }
         }
     }
@@ -1125,6 +1159,32 @@ fun MolaScreen() {
             )
         }
     }
+    LaunchedEffect(
+        baseItems, insights.peopleUris, insights.petUris,
+        peopleInsightsLoaded, collectionsOpened
+    ) {
+        if (!peopleInsightsLoaded || collectionsOpened) return@LaunchedEffect
+        if (insights.scanning && collectionsComputedOnce) delay(1200)
+        val items = baseItems
+        val peopleUris = insights.peopleUris
+        val petUris = insights.petUris
+        val preloaded = withContext(Dispatchers.Default) {
+            val people = items.filter { it.uriString in peopleUris }
+            Triple(
+                people,
+                items.filter { it.uriString in petUris },
+                people.associateBy { it.uriString }
+            )
+        }
+        if (!collectionsOpened) {
+            collectionsData = collectionsData.copy(
+                peopleItems = preloaded.first,
+                petItems = preloaded.second,
+                peopleByUri = preloaded.third
+            )
+            collectionsComputedOnce = true
+        }
+    }
     val peopleItems = collectionsData.peopleItems
     val petItems = collectionsData.petItems
     val tripItems = collectionsData.tripItems
@@ -1168,16 +1228,30 @@ fun MolaScreen() {
             }
         }
     }
-    LaunchedEffect(collectionsData, collectionsCardSize, collectionsOpened) {
-        if (!collectionsOpened) return@LaunchedEffect
+    LaunchedEffect(
+        collectionsData, collectionsCardSize, collectionsOpened,
+        peopleInsightsLoaded, visiblePersonGroups
+    ) {
+        if (!collectionsOpened && !peopleInsightsLoaded) return@LaunchedEffect
         val cardBucket = listOf(384, 512, 720)[collectionsCardSize.coerceIn(0, 2)]
-        val covers = (
-            memoryItems.take(12) + featuredRanked.take(12) + wallpaperRanked.take(12) +
-                peopleItems.take(1) + petItems.take(1) + tripItems.take(12) +
-                baseItems.take(12) +
-                albumsByName.values.mapNotNull { it.firstOrNull() }
-            ).distinctBy { it.uriString }
-        prefetchThumbnails(context, covers, cardBucket, mutableSetOf())
+        val peopleCovers = peopleItems.take(1) + petItems.take(1) +
+            visiblePersonGroups.take(24).mapNotNull { group ->
+                group.coverUri?.let { collectionsData.peopleByUri[it] }
+                    ?: group.uris.firstNotNullOfOrNull { collectionsData.peopleByUri[it] }
+            }
+        val covers = if (collectionsOpened) {
+            (
+                memoryItems.take(12) + featuredRanked.take(12) + wallpaperRanked.take(12) +
+                    peopleCovers + tripItems.take(12) +
+                    baseItems.take(12) +
+                    albumsByName.values.mapNotNull { it.firstOrNull() }
+                ).distinctBy { it.uriString }
+        } else {
+            peopleCovers.distinctBy { it.uriString }
+        }
+        if (covers.isNotEmpty()) {
+            prefetchThumbnails(context, covers, cardBucket, mutableSetOf())
+        }
     }
     var visibleItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     LaunchedEffect(
@@ -1600,7 +1674,8 @@ fun MolaScreen() {
                                                         },
                                                         onLongClick = {
                                                             albumMenuCanReindex =
-                                                                IndexingModel.isDownloaded(context) &&
+                                                                (isMolaLighterIndexEnabled(context) ||
+                                                                    IndexingModel.isDownloaded(context)) &&
                                                                     hasIndexedMediaItems(
                                                                         context,
                                                                         albumItems
@@ -1798,7 +1873,8 @@ fun MolaScreen() {
                                         },
                                         onAlbumLongClick = { name, cover, count ->
                                             albumMenuCanReindex =
-                                                IndexingModel.isDownloaded(context) &&
+                                                (isMolaLighterIndexEnabled(context) ||
+                                                    IndexingModel.isDownloaded(context)) &&
                                                     hasIndexedMediaItems(
                                                         context,
                                                         albumsByName[name].orEmpty()
@@ -2736,7 +2812,9 @@ fun MolaScreen() {
                                     { RotateIcon(AppTheme.text, Modifier.size(20.dp)) }
                                 ) {
                                     albumMenuName = null
-                                    if (IndexingModel.isDownloaded(context)) {
+                                    if (isMolaLighterIndexEnabled(context) ||
+                                        IndexingModel.isDownloaded(context)
+                                    ) {
                                         collectionsOpened = true
                                         IndexingWorker.schedule(
                                             context,
@@ -4316,6 +4394,8 @@ fun CollectionsOverlay(
             profileMessage = when {
                 result == null -> "That image could not be used as your profile photo."
                 result -> "Indexing will match this face as $profileName in People and Memories."
+                isMolaLighterIndexEnabled(context) ->
+                    "Profile photo saved. Turn off Mola Lighter Index so indexing can match this face."
                 !IndexingModel.isDownloaded(context) ->
                     "Profile photo saved. Download Mola Indexing Feature so indexing can match this face."
                 else -> "Profile photo saved, but no clear face was detected for matching."
@@ -4750,6 +4830,16 @@ fun AppearancePicker() {
 @Composable
 fun HiddenSettingsPage(onClose: () -> Unit) {
     val context = LocalContext.current
+    var lighterIndex by remember { mutableStateOf(isMolaLighterIndexEnabled(context)) }
+    var lighterStabilizer by remember {
+        mutableStateOf(isMolaLighterStabilizerEnabled(context))
+    }
+    var lighterEnhance by remember {
+        mutableStateOf(isMolaLighterEnhanceEnabled(context))
+    }
+    var lighterEraser by remember {
+        mutableStateOf(isMolaLighterEraserEnabled(context))
+    }
     var resetConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
     var intruderPhotosOpen by remember { mutableStateOf(false) }
     var intruderPhotosRefresh by remember { mutableStateOf(0) }
@@ -4933,6 +5023,49 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                 MolaAdvanceSecuritySettings(
                     intruderPhotosRefresh = intruderPhotosRefresh,
                     onIntruderPhotosOpen = { intruderPhotosOpen = true }
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(text = "Mola Feature Configuration", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)
+                ) {
+                    MolaLighterSwitchRow(
+                        name = "Mola Lighter Index",
+                        checked = lighterIndex
+                    ) { enabled ->
+                        lighterIndex = enabled
+                        setMolaLighterIndexEnabled(context, enabled)
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    MolaLighterSwitchRow(
+                        name = "Mola Lighter Enhance",
+                        checked = lighterEnhance
+                    ) { enabled ->
+                        lighterEnhance = enabled
+                        setMolaLighterEnhanceEnabled(context, enabled)
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    MolaLighterSwitchRow(
+                        name = "Mola Lighter Eraser",
+                        checked = lighterEraser
+                    ) { enabled ->
+                        lighterEraser = enabled
+                        setMolaLighterEraserEnabled(context, enabled)
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    MolaLighterSwitchRow(
+                        name = "Mola Lighter Stabilizer",
+                        checked = lighterStabilizer
+                    ) { enabled ->
+                        lighterStabilizer = enabled
+                        setMolaLighterStabilizerEnabled(context, enabled)
+                    }
+                }
+                Text(
+                    text = "Mola Lighter tools use built-in processing, so they work without downloading feature models. They apply from now on; downloaded models and existing results stay.",
+                    color = GrayColor,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(text = "Optional Model", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
@@ -5247,6 +5380,28 @@ fun WallpaperStepperRow(name: String, value: String, onDelta: (Int) -> Unit) {
 }
 
 @Composable
+fun MolaLighterSwitchRow(
+    name: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = name,
+            color = AppTheme.text,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        LiquidSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
 fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassConfirm) -> Unit) {
     val context = LocalContext.current
     val rowScope = rememberCoroutineScope()
@@ -5254,6 +5409,9 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
     var tier by remember(pack) { mutableStateOf(pack.selectedTier(context)) }
     var compute by remember(pack) { mutableStateOf(pack.selectedCompute(context)) }
     LaunchedEffect(pack, tier) { pack.refresh(context, tier) }
+    val downloadDisabled = isOptionalModelDownloadDisabled(context, pack.packKey)
+    val downloadButtonEnabled = modelState.downloaded || modelState.downloading ||
+        !downloadDisabled
     val sizeLabel = formatModelSize(pack.totalBytes(tier))
     Column(
         modifier = Modifier
@@ -5266,6 +5424,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                 Text(
                     text = when {
                         modelState.downloaded -> "$sizeLabel, downloaded"
+                        downloadDisabled -> "$sizeLabel, download disabled"
                         modelState.downloading && modelState.tier == tier ->
                             "$sizeLabel, ${(modelState.progress * 100).toInt()}% downloaded"
                         modelState.error != null && modelState.tier == tier -> "$sizeLabel, ${modelState.error}"
@@ -5305,12 +5464,17 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                         RoundedCornerShape(50),
                         tintAlpha = 0.55f,
                         blurDp = 2f,
-                        tintColor = if (modelState.downloaded) Color(0xFFD70015) else BlueColor
+                        tintColor = when {
+                            modelState.downloaded -> Color(0xFFD70015)
+                            downloadButtonEnabled -> BlueColor
+                            else -> Color(0xFF8E8E93)
+                        }
                     )
                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.35f), RoundedCornerShape(50))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = null
+                        indication = null,
+                        enabled = downloadButtonEnabled
                     ) {
                         when {
                             modelState.downloaded -> onConfirm(
@@ -5340,7 +5504,11 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                         modelState.progress > 0f && modelState.tier == tier -> "Resume"
                         else -> "Download"
                     },
-                    color = Color.White,
+                    color = if (downloadButtonEnabled) {
+                        Color.White
+                    } else {
+                        Color.White.copy(alpha = 0.55f)
+                    },
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -5364,7 +5532,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            enabled = !modelState.downloading
+                            enabled = !modelState.downloading && !downloadDisabled
                         ) {
                             tier = option
                             pack.setSelectedTier(context, option)
@@ -5373,7 +5541,13 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                 ) {
                     Text(
                         text = option.label,
-                        color = if (selected) AppTheme.text else GrayColor,
+                        color = if (downloadDisabled) {
+                            GrayColor.copy(alpha = 0.55f)
+                        } else if (selected) {
+                            AppTheme.text
+                        } else {
+                            GrayColor
+                        },
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                     )

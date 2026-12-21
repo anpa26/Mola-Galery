@@ -460,7 +460,9 @@ suspend fun extractText(context: Context, item: MediaItem): String {
                 if (bestScore >= 120) break
             }
         }
-        val qwenText = if (IndexingModel.isDownloaded(context)) {
+        val qwenText = if (!isMolaLighterIndexEnabled(context) &&
+            IndexingModel.isDownloaded(context)
+        ) {
             runCatching {
                 val embedder = PhotoEmbedder(context)
                 try {

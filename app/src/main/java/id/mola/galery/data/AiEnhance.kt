@@ -67,15 +67,20 @@ object AiEnhance {
         denoise: Float,
         onProgress: (Float) -> Unit
     ): Bitmap {
-        if (!FeatureModel.isDownloaded(context)) {
+        val lighter = isMolaLighterEnhanceEnabled(context)
+        if (!lighter && !FeatureModel.isDownloaded(context)) {
             throw IllegalStateException(
                 "Mola Enhance Feature model not downloaded yet."
             )
         }
         val source = decodeCapped(context, uri, outScale)
         val prepared = denoiseBlend(source, denoise.coerceIn(0f, 100f) / 100f)
-        val enhanced = runOnnxModel(context, prepared, onProgress)
-        val finalBitmap = if (outScale == 2) {
+        val enhanced = if (lighter) {
+            classicEnhance(prepared, outScale, onProgress)
+        } else {
+            runOnnxModel(context, prepared, onProgress)
+        }
+        val finalBitmap = if (!lighter && outScale == 2) {
             Bitmap.createScaledBitmap(enhanced, enhanced.width / 2, enhanced.height / 2, true)
                 .also { if (it != enhanced && !enhanced.isRecycled) enhanced.recycle() }
         } else {
@@ -84,6 +89,72 @@ object AiEnhance {
         if (prepared != source && !prepared.isRecycled) prepared.recycle()
         if (!source.isRecycled) source.recycle()
         return finalBitmap
+    }
+
+    private suspend fun classicEnhance(
+        source: Bitmap,
+        outScale: Int,
+        onProgress: (Float) -> Unit
+    ): Bitmap {
+        val steps = if (outScale >= 4) 2 else 1
+        var current = source
+        var ownsCurrent = false
+        try {
+            repeat(steps) { step ->
+                currentCoroutineContext().ensureActive()
+                val scaled = Bitmap.createScaledBitmap(
+                    current, current.width * 2, current.height * 2, true
+                )
+                if (ownsCurrent && current != scaled && !current.isRecycled) {
+                    current.recycle()
+                }
+                val width = scaled.width
+                val height = scaled.height
+                val pixels = IntArray(width * height)
+                scaled.getPixels(pixels, 0, width, 0, 0, width, height)
+                val blurred = Bitmap.createScaledBitmap(
+                    Bitmap.createScaledBitmap(
+                        scaled, max(1, width / 4), max(1, height / 4), true
+                    ),
+                    width, height, true
+                )
+                val blurredPixels = IntArray(width * height)
+                blurred.getPixels(blurredPixels, 0, width, 0, 0, width, height)
+                if (!blurred.isRecycled) blurred.recycle()
+                if (!scaled.isRecycled) scaled.recycle()
+                val amount = if (step == 0) 0.65f else 0.5f
+                for (y in 0 until height) {
+                    if (y % 128 == 0) {
+                        currentCoroutineContext().ensureActive()
+                        onProgress(
+                            0.05f + 0.9f * (step + y.toFloat() / height) / steps
+                        )
+                    }
+                    val row = y * width
+                    for (x in 0 until width) {
+                        val index = row + x
+                        val pixel = pixels[index]
+                        val blur = blurredPixels[index]
+                        fun channel(shift: Int): Int {
+                            val value = (pixel shr shift) and 0xFF
+                            val blurValue = (blur shr shift) and 0xFF
+                            val sharp = value + (value - blurValue) * amount
+                            return ((sharp - 128f) * 1.03f + 128f)
+                                .roundToInt().coerceIn(0, 255)
+                        }
+                        pixels[index] = (pixel and 0xFF000000.toInt()) or
+                            (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+                    }
+                }
+                current = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+                ownsCurrent = true
+            }
+            onProgress(1f)
+            return current
+        } catch (error: Throwable) {
+            if (ownsCurrent && !current.isRecycled) current.recycle()
+            throw error
+        }
     }
 
     private fun decodeCapped(context: Context, uri: Uri, outScale: Int): Bitmap {

@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -65,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +86,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.geometry.Size
@@ -109,7 +112,11 @@ import id.mola.galery.data.FeatureModel
 import id.mola.galery.data.ModelTier
 import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.StabilizerModel
+import id.mola.galery.data.isMolaLighterEnhanceEnabled
+import id.mola.galery.data.isMolaLighterEraserEnabled
+import id.mola.galery.data.isMolaLighterStabilizerEnabled
 import id.mola.galery.data.MagicEraser
+import id.mola.galery.data.VideoEditOptions
 import id.mola.galery.data.VideoStabilize
 import id.mola.galery.model.MediaItem
 import kotlinx.coroutines.CancellationException
@@ -498,7 +505,7 @@ fun PhotoEditor(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var draft by remember(item.uri) { mutableStateOf(initialState) }
-    var tab by remember(item.uri) { mutableIntStateOf(if (item.video) 4 else 2) }
+    var tab by remember(item.uri) { mutableIntStateOf(if (item.video) 5 else 2) }
     var axis by remember(item.uri) { mutableIntStateOf(0) }
     var adjustTool by remember(item.uri) { mutableIntStateOf(0) }
     var moreOpen by remember { mutableStateOf(false) }
@@ -512,10 +519,18 @@ fun PhotoEditor(
     var stabilizeStrength by remember { mutableStateOf(60f) }
     var stabilizeQuality by remember { mutableStateOf(50f) }
     var stabilizedFile by remember(item.uri) { mutableStateOf<java.io.File?>(null) }
+    var trimStartMs by remember(item.uri) { mutableLongStateOf(0L) }
+    var trimEndMs by remember(item.uri) {
+        mutableLongStateOf(if (item.durationMs > 0L) item.durationMs else Long.MAX_VALUE)
+    }
+    var videoExporting by remember { mutableStateOf(false) }
     var aiMode by remember(item.uri) { mutableIntStateOf(0) }
     var enhanceTier by remember(item.uri) { mutableStateOf(FeatureModel.effectiveTier(context)) }
     var eraserTier by remember(item.uri) { mutableStateOf(AiEraserModel.effectiveTier(context)) }
     var stabilizerTier by remember(item.uri) { mutableStateOf(StabilizerModel.effectiveTier(context)) }
+    val lighterStabilizer = remember(item.uri) { isMolaLighterStabilizerEnabled(context) }
+    val lighterEnhance = remember(item.uri) { isMolaLighterEnhanceEnabled(context) }
+    val lighterEraser = remember(item.uri) { isMolaLighterEraserEnabled(context) }
     var modelDropdown by remember { mutableStateOf<ModelDropdownRequest?>(null) }
     var brushSize by remember { mutableIntStateOf(35) }
     var eraserStrokes by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
@@ -525,6 +540,28 @@ fun PhotoEditor(
     var erasedBeforeBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var showBefore by remember(item.uri) { mutableStateOf(false) }
     var videoPlaying by remember(item.uri) { mutableStateOf(true) }
+    var videoPositionMs by remember(item.uri) { mutableLongStateOf(0L) }
+    var videoSeekMs by remember(item.uri) { mutableLongStateOf(0L) }
+    var videoSeekAbsoluteMs by remember(item.uri) { mutableLongStateOf(0L) }
+    var videoSeekNonce by remember(item.uri) { mutableIntStateOf(0) }
+    var scrubWasPlaying by remember(item.uri) { mutableStateOf(false) }
+
+    fun seekVideoTo(absoluteMs: Long) {
+        val endMs = if (trimEndMs == Long.MAX_VALUE) {
+            absoluteMs
+        } else {
+            maxOf(trimStartMs, trimEndMs - 50L)
+        }
+        val targetMs = absoluteMs.coerceIn(trimStartMs, maxOf(trimStartMs, endMs))
+        videoPositionMs = targetMs
+        videoSeekAbsoluteMs = targetMs
+        videoSeekMs = if (stabilizedFile != null) {
+            (targetMs - trimStartMs).coerceAtLeast(0L)
+        } else {
+            targetMs
+        }
+        videoSeekNonce++
+    }
     var history by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
     var future by remember(item.uri) { mutableStateOf<List<EditState>>(emptyList()) }
 
@@ -549,6 +586,52 @@ fun PhotoEditor(
     fun update(newState: EditState, record: Boolean = true) {
         if (record) pushHistory()
         draft = newState
+    }
+
+    fun videoOptions(stabilize: Boolean): VideoEditOptions = VideoEditOptions(
+        trimStartMs = trimStartMs,
+        trimEndMs = trimEndMs,
+        colorMatrix = editColorMatrix(draft),
+        cropAspect = draft.cropAspect,
+        flip = draft.flip,
+        rotationDegrees = draft.rotation,
+        straightenDegrees = draft.straighten,
+        skewVertical = draft.skewV,
+        skewPerspective = draft.skewP,
+        sharpness = draft.sharpness,
+        vignette = draft.vignette,
+        bokeh = draft.bokeh,
+        stabilize = stabilize,
+        stabilizeStrength = stabilizeStrength,
+        stabilizeQuality = stabilizeQuality
+    )
+
+    val hasTrimEdits = item.video &&
+        (trimStartMs > 0L || (item.durationMs > 0L && trimEndMs < item.durationMs))
+
+    LaunchedEffect(draft, trimStartMs, trimEndMs, stabilizeStrength, stabilizeQuality) {
+        if (item.video && enhanceProgress == null) stabilizedFile = null
+    }
+
+    LaunchedEffect(
+        item.video, item.uri, trimStartMs, trimEndMs, stabilizeQuality,
+        stabilizerTier, lighterStabilizer, enhanceProgress != null
+    ) {
+        if (!item.video || enhanceProgress != null) return@LaunchedEffect
+        if (!lighterStabilizer && !StabilizerModel.isDownloaded(context)) {
+            return@LaunchedEffect
+        }
+        delay(900)
+        VideoStabilize.precompute(
+            context,
+            item.uri,
+            VideoEditOptions(
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs,
+                stabilize = true,
+                stabilizeQuality = stabilizeQuality
+            )
+        )
     }
 
     val editorBackdrop = rememberGlassBackdrop()
@@ -611,7 +694,9 @@ fun PhotoEditor(
             }
             EditorPill(
                 if (saving) "Saving..." else "Done",
-                dim = (!draft.hasEdits && enhancedBitmap == null && erasedBitmap == null && stabilizedFile == null) || saving || enhanceProgress != null
+                dim = (!draft.hasEdits && !hasTrimEdits && enhancedBitmap == null &&
+                    erasedBitmap == null && stabilizedFile == null) ||
+                    saving || enhanceProgress != null
             ) {
                 if (!saving && enhanceProgress == null) {
                     saving = true
@@ -619,27 +704,66 @@ fun PhotoEditor(
                     val bitmapToSave = enhancedBitmap
                     val erasedToSave = erasedBitmap
                     val videoToSave = stabilizedFile
+                    val needsVideoExport = item.video && videoToSave == null &&
+                        (stateToSave.hasEdits || hasTrimEdits)
+                    val optionsToSave = if (needsVideoExport) videoOptions(false) else null
                     scope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            runCatching {
-                                if (videoToSave != null) {
-                                    VideoStabilize.saveToGallery(context, videoToSave)
-                                } else if (erasedToSave != null) {
-                                    MagicEraser.saveBitmap(context, erasedToSave)
-                                } else if (bitmapToSave != null) {
-                                    AiEnhance.saveBitmap(context, bitmapToSave)
-                                } else {
-                                    saveEditedCopy(context, item.uri, stateToSave)
+                        var exportFailed = false
+                        val ok = try {
+                            val exported = if (optionsToSave != null) {
+                                videoExporting = true
+                                enhanceProgress = 0f
+                                val progressFlow = MutableStateFlow(0f)
+                                val watcher = launch {
+                                    progressFlow.collect { enhanceProgress = it }
                                 }
-                            }.isSuccess
+                                try {
+                                    withContext(Dispatchers.Default) {
+                                        VideoStabilize.export(
+                                            context, item.uri, optionsToSave
+                                        ) { value -> progressFlow.value = value }
+                                    }
+                                } finally {
+                                    watcher.cancel()
+                                    enhanceProgress = null
+                                    videoExporting = false
+                                }
+                            } else {
+                                null
+                            }
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    when {
+                                        exported != null ->
+                                            VideoStabilize.saveToGallery(context, exported)
+                                        videoToSave != null ->
+                                            VideoStabilize.saveToGallery(context, videoToSave)
+                                        erasedToSave != null ->
+                                            MagicEraser.saveBitmap(context, erasedToSave)
+                                        bitmapToSave != null ->
+                                            AiEnhance.saveBitmap(context, bitmapToSave)
+                                        else ->
+                                            saveEditedCopy(context, item.uri, stateToSave)
+                                    }
+                                }.isSuccess
+                            }
+                        } catch (error: CancellationException) {
+                            exportFailed = true
+                            false
+                        } catch (error: Throwable) {
+                            exportFailed = true
+                            false
                         }
                         saving = false
-                        if (ok || (bitmapToSave == null && erasedToSave == null && videoToSave == null)) {
+                        if (ok || (!exportFailed && bitmapToSave == null &&
+                                erasedToSave == null && videoToSave == null &&
+                                optionsToSave == null)
+                        ) {
                             onDone(stateToSave)
                         } else {
-                            tab = 4
+                            if (item.video) tab = 5 else tab = 4
                             enhanceMessage = when {
-                                videoToSave != null -> "Could not save stabilized video."
+                                item.video -> "Could not save edited video."
                                 erasedToSave != null -> "Could not save erased photo."
                                 else -> "Could not save enhanced photo."
                             }
@@ -648,7 +772,7 @@ fun PhotoEditor(
                 }
             }
         }
-        if (!item.video) Row(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
@@ -684,73 +808,122 @@ fun PhotoEditor(
         }
 
         if (item.video) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val stabilized = stabilizedFile
-                if (stabilized != null && enhanceProgress == null) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        EditorVideoPreview(
-                            Uri.fromFile(stabilized), item.widthPx, item.heightPx,
-                            playing = videoPlaying,
-                            onTogglePlay = { videoPlaying = !videoPlaying },
-                            modifier = Modifier.fillMaxSize().graphicsLayer {
-                                alpha = if (showBefore) 0f else 1f
-                            }
-                        )
+                val originalAspect = if (item.widthPx > 0 && item.heightPx > 0) {
+                    val base = item.widthPx.toFloat() / item.heightPx.toFloat()
+                    if (draft.rotation % 180f != 0f) 1f / base else base
+                } else {
+                    16f / 9f
+                }
+                val aspect = draft.cropAspect ?: originalAspect
+                var frameWidth = maxWidth
+                var frameHeight = frameWidth / aspect
+                if (frameHeight > maxHeight) {
+                    frameHeight = maxHeight
+                    frameWidth = frameHeight * aspect
+                }
+                Box(
+                    modifier = Modifier.size(frameWidth, frameHeight)
+                        .clip(RoundedCornerShape(0.dp))
+                        .border(1.5.dp, Color.White)
+                ) {
+                    val stabilized = stabilizedFile
+                    if (stabilized != null && enhanceProgress == null) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            EditorVideoPreview(
+                                Uri.fromFile(stabilized), item.widthPx, item.heightPx,
+                                playing = videoPlaying,
+                                onTogglePlay = { videoPlaying = !videoPlaying },
+                                onPositionChanged = { videoPositionMs = trimStartMs + it },
+                                seekRequestMs = videoSeekMs,
+                                seekNonce = videoSeekNonce,
+                                trimStartMs = 0L,
+                                trimEndMs = trimEndMs - trimStartMs,
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    alpha = if (showBefore) 0f else 1f
+                                }
+                            )
+                            EditorVideoPreview(
+                                item.uri, item.widthPx, item.heightPx,
+                                playing = videoPlaying,
+                                onTogglePlay = { videoPlaying = !videoPlaying },
+                                showPlayIcon = false,
+                                showControls = false,
+                                interactive = false,
+                                seekRequestMs = videoSeekAbsoluteMs,
+                                seekNonce = videoSeekNonce,
+                                trimStartMs = trimStartMs,
+                                trimEndMs = trimEndMs,
+                                cropAspect = draft.cropAspect,
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    alpha = if (showBefore) 1f else 0f
+                                }
+                            )
+                        }
+                    } else {
                         EditorVideoPreview(
                             item.uri, item.widthPx, item.heightPx,
-                            playing = videoPlaying,
+                            playing = videoPlaying && enhanceProgress == null,
                             onTogglePlay = { videoPlaying = !videoPlaying },
-                            showPlayIcon = false,
-                            modifier = Modifier.fillMaxSize().graphicsLayer {
-                                alpha = if (showBefore) 1f else 0f
-                            }
+                            onPositionChanged = { videoPositionMs = it },
+                            seekRequestMs = videoSeekMs,
+                            seekNonce = videoSeekNonce,
+                            trimStartMs = trimStartMs,
+                            trimEndMs = trimEndMs,
+                            cropAspect = draft.cropAspect,
+                            colorMatrix = editColorMatrix(draft),
+                            flip = draft.flip,
+                            rotationDegrees = draft.rotation + draft.straighten,
+                            straightenDegrees = draft.straighten,
+                            skewVertical = draft.skewV,
+                            skewPerspective = draft.skewP,
+                            vignette = draft.vignette,
+                            bokeh = draft.bokeh,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
-                } else {
-                    EditorVideoPreview(
-                        item.uri, item.widthPx, item.heightPx,
-                        playing = videoPlaying && enhanceProgress == null,
-                        onTogglePlay = { videoPlaying = !videoPlaying },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                enhanceProgress?.let { progress ->
-                    LiquidFillLoading(progress, Modifier.fillMaxSize(), "Stabilizing")
-                }
-                if (stabilizedFile != null && enhanceProgress == null) {
-                    Box(
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
-                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            if (showBefore) "Before" else "After",
-                            color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium
+                    enhanceProgress?.let { progress ->
+                        LiquidFillLoading(
+                            progress, Modifier.fillMaxSize(),
+                            if (videoExporting) "Exporting" else "Stabilizing"
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(12.dp)
-                            .size(44.dp)
-                            .liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        showBefore = true
-                                        tryAwaitRelease()
-                                        showBefore = false
-                                    }
-                                )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CompareIcon(Color.White, Modifier.size(22.dp))
+                    if (stabilizedFile != null && enhanceProgress == null) {
+                        Box(
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                if (showBefore) "Before" else "After",
+                                color = Color.White, fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 12.dp, bottom = 72.dp)
+                                .size(44.dp)
+                                .liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f)
+                                .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            showBefore = true
+                                            tryAwaitRelease()
+                                            showBefore = false
+                                        }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CompareIcon(Color.White, Modifier.size(22.dp))
+                        }
                     }
                 }
             }
@@ -1054,6 +1227,7 @@ fun PhotoEditor(
                                 0 -> 126.dp
                                 1 -> 132.dp
                                 4 -> if (item.video) 176.dp else 150.dp
+                                5 -> 150.dp
                                 else -> 128.dp
                             }
                         )
@@ -1061,6 +1235,26 @@ fun PhotoEditor(
                 )
             ) {
                 when (tab) {
+                    5 -> TrimTimeline(
+                        uri = item.uri,
+                        durationMs = item.durationMs,
+                        startMs = trimStartMs,
+                        endMs = trimEndMs,
+                        positionMs = videoPositionMs,
+                        enabled = enhanceProgress == null,
+                        onSeek = { seekVideoTo(it) },
+                        onScrubbing = { scrubbing ->
+                            if (scrubbing) {
+                                scrubWasPlaying = videoPlaying
+                                videoPlaying = false
+                            } else if (scrubWasPlaying) {
+                                videoPlaying = true
+                            }
+                        }
+                    ) { start, end ->
+                        trimStartMs = start
+                        trimEndMs = end
+                    }
                     0 -> Column(modifier = Modifier.fillMaxWidth()) {
                         val tools = listOf(
                             "Brightness", "Contrast", "Saturation", "Exposure", "Highlights",
@@ -1248,7 +1442,7 @@ fun PhotoEditor(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Stabilize", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(modifier = Modifier.weight(1f))
-                            stabilizerTier?.let { tier ->
+                            if (!lighterStabilizer) stabilizerTier?.let { tier ->
                                 ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
                                     modelDropdown = ModelDropdownRequest(
                                         pack = StabilizerModel,
@@ -1276,12 +1470,15 @@ fun PhotoEditor(
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
                                             enhanceMessage = "Cancelling..."
-                                        } else if (!StabilizerModel.isDownloaded(context)) {
+                                        } else if (!lighterStabilizer &&
+                                            !StabilizerModel.isDownloaded(context)
+                                        ) {
                                             enhanceMessage =
                                                 "Mola Stabilizer Feature model not downloaded yet."
                                         } else {
                                             enhanceMessage = null
                                             enhanceProgress = 0f
+                                            val optionsToStabilize = videoOptions(true)
                                             val progressFlow = MutableStateFlow(0f)
                                             enhanceJob = scope.launch {
                                                 val watcher = launch {
@@ -1289,8 +1486,8 @@ fun PhotoEditor(
                                                 }
                                                 try {
                                                     val result = withContext(Dispatchers.Default) {
-                                                        VideoStabilize.stabilize(
-                                                            context, item.uri, stabilizeStrength, stabilizeQuality
+                                                        VideoStabilize.export(
+                                                            context, item.uri, optionsToStabilize
                                                         ) { value -> progressFlow.value = value }
                                                     }
                                                     stabilizedFile = result
@@ -1382,7 +1579,7 @@ fun PhotoEditor(
                             }
                             Spacer(modifier = Modifier.weight(1f))
                             if (aiMode == 0) {
-                                enhanceTier?.let { tier ->
+                                enhanceTier?.takeUnless { lighterEnhance }?.let { tier ->
                                     ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
                                         modelDropdown = ModelDropdownRequest(
                                             pack = FeatureModel,
@@ -1397,7 +1594,7 @@ fun PhotoEditor(
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
                             } else {
-                                eraserTier?.let { tier ->
+                                eraserTier?.takeUnless { lighterEraser }?.let { tier ->
                                     ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
                                         modelDropdown = ModelDropdownRequest(
                                             pack = AiEraserModel,
@@ -1434,7 +1631,7 @@ fun PhotoEditor(
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
                                             enhanceMessage = "Cancelling..."
-                                        } else if (aiMode == 1 && !AiEraserModel.isDownloaded(context)) {
+                                        } else if (aiMode == 1 && !lighterEraser && !AiEraserModel.isDownloaded(context)) {
                                             enhanceMessage =
                                                 "Mola Eraser Feature model not downloaded yet."
                                         } else if (aiMode == 1 && eraserStrokes.isEmpty()) {
@@ -1482,7 +1679,7 @@ fun PhotoEditor(
                                                     enhanceJob = null
                                                 }
                                             }
-                                        } else if (!FeatureModel.isDownloaded(context)) {
+                                        } else if (!lighterEnhance && !FeatureModel.isDownloaded(context)) {
                                             enhanceMessage =
                                                 "Mola Enhance Feature model not downloaded yet."
                                         } else {
@@ -1664,12 +1861,32 @@ fun PhotoEditor(
             ) {
                 if (item.video) {
                     LiquidBottomTabs(
-                        selectedTabIndex = { 0 },
-                        onTabSelected = { tab = 4 },
-                        tabsCount = 1,
-                        modifier = Modifier.width(120.dp)
+                        selectedTabIndex = {
+                            when (tab) {
+                                5 -> 0
+                                0 -> 1
+                                1 -> 2
+                                2, 3 -> 3
+                                else -> 4
+                            }
+                        },
+                        onTabSelected = {
+                            tab = when (it) {
+                                0 -> 5
+                                1 -> 0
+                                2 -> 1
+                                3 -> 2
+                                else -> 4
+                            }
+                        },
+                        tabsCount = 5,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
                     ) {
-                        EditorTab("AI", true, { SparklesIcon(it, Modifier.size(20.dp)) }) { tab = 4 }
+                        EditorTab("Trim", tab == 5, { TrimIcon(it, Modifier.size(20.dp)) }) { tab = 5 }
+                        EditorTab("Adjust", tab == 0, { DialIcon(it, Modifier.size(20.dp)) }) { tab = 0 }
+                        EditorTab("Filters", tab == 1, { FilterCirclesIcon(it, Modifier.size(20.dp)) }) { tab = 1 }
+                        EditorTab("Crop", tab == 2 || tab == 3, { CropIcon(it, Modifier.size(20.dp)) }) { tab = 2 }
+                        EditorTab("AI", tab == 4, { SparklesIcon(it, Modifier.size(20.dp)) }) { tab = 4 }
                     }
                 } else {
                     LiquidBottomTabs(
@@ -2354,6 +2571,255 @@ private fun androidx.compose.foundation.layout.BoxScope.EdgeHandle(
     }
 }
 
+
+private fun formatTrimTime(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    val tenths = ((ms.coerceAtLeast(0L) % 1000L) / 100L).toInt()
+    return "%d:%02d.%d".format(minutes, seconds, tenths)
+}
+
+@Composable
+private fun TrimTimeline(
+    uri: Uri,
+    durationMs: Long,
+    startMs: Long,
+    endMs: Long,
+    positionMs: Long,
+    enabled: Boolean,
+    onSeek: (Long) -> Unit,
+    onScrubbing: (Boolean) -> Unit,
+    onChange: (Long, Long) -> Unit
+) {
+    val currentStart by rememberUpdatedState(startMs)
+    val currentEnd by rememberUpdatedState(endMs)
+    val currentPosition by rememberUpdatedState(positionMs)
+    val currentOnChange by rememberUpdatedState(onChange)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnScrubbing by rememberUpdatedState(onScrubbing)
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Trim", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                if (durationMs > 0L) {
+                    "${formatTrimTime(startMs)} - ${formatTrimTime(endMs)}"
+                } else {
+                    "Duration unavailable"
+                },
+                color = Color(0xFFC7C7CC), fontSize = 12.sp
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        if (durationMs > 0L) {
+            val minDuration = minOf(500L, durationMs)
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth().height(76.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1C1C1E))
+            ) {
+                val density = LocalDensity.current
+                val widthPx = with(density) { maxWidth.toPx() }
+                Row(modifier = Modifier.fillMaxSize()) {
+                    repeat(8) {
+                        AsyncImage(
+                            model = uri,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.weight(1f).fillMaxSize()
+                        )
+                    }
+                }
+                val startFraction = (startMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                val endFraction = (endMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                if (startFraction > 0f) {
+                    Box(
+                        modifier = Modifier.fillMaxHeight()
+                            .width(maxWidth * startFraction)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                    )
+                }
+                if (endFraction < 1f) {
+                    Box(
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                            .width(maxWidth * (1f - endFraction))
+                            .background(Color.Black.copy(alpha = 0.62f))
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .offset(x = maxWidth * startFraction)
+                        .width(maxWidth * (endFraction - startFraction))
+                        .fillMaxHeight()
+                        .border(2.dp, Color.White, RoundedCornerShape(10.dp))
+                        .pointerInput(durationMs, enabled, widthPx) {
+                            if (!enabled) return@pointerInput
+                            val playheadHitPx = 18.dp.toPx()
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val down = awaitFirstDown()
+                                    down.consume()
+                                    val playheadLocalX =
+                                        (currentPosition - currentStart).toFloat() /
+                                            durationMs * widthPx
+                                    val scrubbing =
+                                        abs(down.position.x - playheadLocalX) <= playheadHitPx
+                                    fun seekAt(localX: Float) {
+                                        val fraction = currentStart.toFloat() / durationMs +
+                                            localX / widthPx
+                                        currentOnSeek(
+                                            (fraction.coerceIn(0f, 1f) * durationMs).toLong()
+                                        )
+                                    }
+                                    if (scrubbing) {
+                                        currentOnScrubbing(true)
+                                        seekAt(down.position.x)
+                                    }
+                                    var lastX = down.position.x
+                                    var moved = false
+                                    var selectionStart = currentStart
+                                    val length = currentEnd - currentStart
+                                    var released = false
+                                    while (!released) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes
+                                            .firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            released = true
+                                        } else if (scrubbing) {
+                                            seekAt(change.position.x)
+                                        } else {
+                                            if (!moved && abs(change.position.x - down.position.x) >
+                                                viewConfiguration.touchSlop
+                                            ) {
+                                                moved = true
+                                            }
+                                            if (moved) {
+                                                val delta = ((change.position.x - lastX) /
+                                                    widthPx * durationMs).toLong()
+                                                selectionStart = (selectionStart + delta)
+                                                    .coerceIn(0L, durationMs - length)
+                                                currentOnChange(
+                                                    selectionStart, selectionStart + length
+                                                )
+                                            }
+                                            lastX = change.position.x
+                                        }
+                                        change.consume()
+                                    }
+                                    if (scrubbing) {
+                                        currentOnScrubbing(false)
+                                    } else if (!moved) {
+                                        seekAt(down.position.x)
+                                    }
+                                }
+                            }
+                        }
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = maxWidth * startFraction)
+                        .width(26.dp).fillMaxHeight()
+                        .clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))
+                        .background(Color.White)
+                        .pointerInput(durationMs, enabled) {
+                            if (!enabled) return@pointerInput
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                val delta = (dragAmount.x / widthPx * durationMs).toLong()
+                                val newStart = (currentStart + delta)
+                                    .coerceIn(0L, currentEnd - minDuration)
+                                currentOnChange(newStart, currentEnd)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier.width(3.dp).height(28.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFF48484A))
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .offset(x = maxWidth * endFraction - 26.dp)
+                        .width(26.dp).fillMaxHeight()
+                        .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
+                        .background(Color.White)
+                        .pointerInput(durationMs, enabled) {
+                            if (!enabled) return@pointerInput
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                val delta = (dragAmount.x / widthPx * durationMs).toLong()
+                                val newEnd = (currentEnd + delta)
+                                    .coerceIn(currentStart + minDuration, durationMs)
+                                currentOnChange(currentStart, newEnd)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier.width(3.dp).height(28.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFF48484A))
+                    )
+                }
+                val playheadFraction =
+                    (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                val playheadAlpha =
+                    if (positionMs in startMs..endMs) 1f else 0.45f
+                Box(
+                    modifier = Modifier
+                        .offset(x = maxWidth * playheadFraction - 1.25.dp)
+                        .width(2.5.dp).fillMaxHeight()
+                        .background(Color.White.copy(alpha = playheadAlpha))
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = maxWidth * playheadFraction - 5.dp, y = 4.dp)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = playheadAlpha))
+                        .border(
+                            1.dp, Color.Black.copy(alpha = 0.35f * playheadAlpha),
+                            CircleShape
+                        )
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text(formatTrimTime(0L), color = Color(0xFFC7C7CC), fontSize = 11.sp)
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    formatTrimTime(positionMs.coerceIn(startMs, endMs)),
+                    color = Color.White, fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    formatTrimTime(durationMs),
+                    color = Color(0xFFC7C7CC), fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
+private fun formatPlayerTime(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
 @Composable
 private fun EditorVideoPreview(
     uri: Uri,
@@ -2362,6 +2828,22 @@ private fun EditorVideoPreview(
     playing: Boolean = true,
     onTogglePlay: () -> Unit = {},
     showPlayIcon: Boolean = true,
+    showControls: Boolean = true,
+    interactive: Boolean = true,
+    onPositionChanged: (Long) -> Unit = {},
+    seekRequestMs: Long = 0L,
+    seekNonce: Int = 0,
+    trimStartMs: Long = 0L,
+    trimEndMs: Long = Long.MAX_VALUE,
+    cropAspect: Float? = null,
+    colorMatrix: FloatArray? = null,
+    flip: Boolean = false,
+    rotationDegrees: Float = 0f,
+    straightenDegrees: Float = 0f,
+    skewVertical: Float = 0f,
+    skewPerspective: Float = 0f,
+    vignette: Float = 0f,
+    bokeh: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -2370,6 +2852,10 @@ private fun EditorVideoPreview(
         mutableStateOf(if (widthPx > 0 && heightPx > 0) widthPx.toFloat() / heightPx.toFloat() else 16f / 9f)
     }
     var errorRetries by remember(uri) { mutableIntStateOf(0) }
+    var muted by remember(uri) { mutableStateOf(true) }
+    var positionMs by remember(uri) { mutableLongStateOf(0L) }
+    var durationMs by remember(uri) { mutableLongStateOf(0L) }
+    var scrubFraction by remember(uri) { mutableStateOf<Float?>(null) }
     val player = remember(uri) {
         androidx.media3.exoplayer.ExoPlayer.Builder(context)
             .setLoadControl(
@@ -2424,6 +2910,35 @@ private fun EditorVideoPreview(
     LaunchedEffect(player, playing) {
         if (playing) player.play() else player.pause()
     }
+    LaunchedEffect(player, muted) {
+        player.volume = if (muted) 0f else 1f
+    }
+    val currentOnPositionChanged by rememberUpdatedState(onPositionChanged)
+    LaunchedEffect(player, showControls) {
+        if (!showControls) return@LaunchedEffect
+        while (true) {
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            currentOnPositionChanged(positionMs)
+            if (player.duration > 0L) durationMs = player.duration
+            delay(100)
+        }
+    }
+    LaunchedEffect(player, seekNonce) {
+        if (seekNonce > 0) {
+            player.seekTo(seekRequestMs)
+            positionMs = seekRequestMs
+        }
+    }
+    LaunchedEffect(player, trimStartMs, trimEndMs, playing) {
+        val position = player.currentPosition
+        if (position < trimStartMs || position >= trimEndMs) {
+            player.seekTo(trimStartMs)
+        }
+        while (playing && trimEndMs != Long.MAX_VALUE) {
+            delay(100)
+            if (player.currentPosition >= trimEndMs) player.seekTo(trimStartMs)
+        }
+    }
     DisposableEffect(player) {
         onDispose {
             runCatching { player.pause() }
@@ -2435,8 +2950,30 @@ private fun EditorVideoPreview(
         val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else ratio
         val viewWidth = if (ratio > boxRatio) maxWidth else maxHeight * ratio
         val viewHeight = if (ratio > boxRatio) maxWidth / ratio else maxHeight
+        val cropScale = if (cropAspect != null && cropAspect > 0f) {
+            maxOf(ratio / cropAspect, cropAspect / ratio)
+        } else {
+            1f
+        }
+        val straightenScale = 1f + abs(straightenDegrees) / 90f
         Box(
-            modifier = Modifier.size(viewWidth, viewHeight),
+            modifier = Modifier.size(viewWidth, viewHeight)
+                .graphicsLayer {
+                    scaleX = cropScale * straightenScale * if (flip) -1f else 1f
+                    scaleY = cropScale * straightenScale
+                    rotationZ = rotationDegrees
+                    rotationX = skewVertical
+                    rotationY = skewPerspective
+                    cameraDistance = 12f * density
+                    if (colorMatrix != null && Build.VERSION.SDK_INT >= 31) {
+                        renderEffect = android.graphics.RenderEffect
+                            .createColorFilterEffect(
+                                android.graphics.ColorMatrixColorFilter(
+                                    android.graphics.ColorMatrix(colorMatrix)
+                                )
+                            ).asComposeRenderEffect()
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
             AndroidView(
@@ -2446,14 +2983,32 @@ private fun EditorVideoPreview(
                         player.setVideoTextureView(textureView)
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().then(
+                    if (bokeh > 0f) Modifier.blur((bokeh / 100f * 8f).dp) else Modifier
+                )
             )
-            Box(
-                modifier = Modifier.fillMaxSize()
-                    .pointerInput(uri) {
-                        detectTapGestures(onTap = { onTogglePlay() })
-                    }
-            )
+            if (vignette != 0f) {
+                val edgeColor = if (vignette > 0f) Color.Black else Color.White
+                Box(
+                    modifier = Modifier.fillMaxSize().background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Transparent,
+                                edgeColor.copy(alpha = abs(vignette) / 100f * 0.75f)
+                            )
+                        )
+                    )
+                )
+            }
+            if (interactive) {
+                Box(
+                    modifier = Modifier.fillMaxSize()
+                        .pointerInput(uri) {
+                            detectTapGestures(onTap = { onTogglePlay() })
+                        }
+                )
+            }
             if (!playing && showPlayIcon) {
                 Box(
                     modifier = Modifier.size(56.dp)
@@ -2462,6 +3017,132 @@ private fun EditorVideoPreview(
                     contentAlignment = Alignment.Center
                 ) {
                     PlayIcon(Color.White, Modifier.size(24.dp))
+                }
+            }
+        }
+        if (showControls) {
+            val effectiveEndMs = when {
+                trimEndMs == Long.MAX_VALUE -> durationMs
+                durationMs > 0L -> minOf(trimEndMs, durationMs)
+                else -> trimEndMs
+            }
+            val rangeMs = (effectiveEndMs - trimStartMs).coerceAtLeast(1L)
+            val progressFraction = scrubFraction
+                ?: ((positionMs - trimStartMs).toFloat() / rangeMs).coerceIn(0f, 1f)
+            val displayMs = scrubFraction?.let { (it * rangeMs).toLong() }
+                ?: (positionMs - trimStartMs).coerceIn(0L, rangeMs)
+            fun seekToFraction(fraction: Float) {
+                val targetMs = trimStartMs +
+                    (fraction.coerceIn(0f, 1f) * rangeMs).toLong()
+                player.seekTo(
+                    targetMs.coerceAtMost(
+                        (effectiveEndMs - 50L).coerceAtLeast(trimStartMs)
+                    )
+                )
+                positionMs = targetMs
+            }
+            Row(
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .width(viewWidth)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
+                    .border(
+                        0.5.dp, Color.White.copy(alpha = 0.35f),
+                        RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() }
+                        ) { onTogglePlay() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (playing) {
+                        PauseIcon(Color.White, Modifier.size(20.dp))
+                    } else {
+                        PlayIcon(Color.White, Modifier.size(20.dp))
+                    }
+                }
+                Text(
+                    formatPlayerTime(displayMs),
+                    color = Color.White, fontSize = 11.sp
+                )
+                BoxWithConstraints(
+                    modifier = Modifier.weight(1f).height(32.dp)
+                        .padding(horizontal = 8.dp)
+                        .pointerInput(trimStartMs, effectiveEndMs) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val down = awaitFirstDown()
+                                    down.consume()
+                                    var fraction =
+                                        (down.position.x / size.width).coerceIn(0f, 1f)
+                                    scrubFraction = fraction
+                                    seekToFraction(fraction)
+                                    var lastSeekMs = System.currentTimeMillis()
+                                    var released = false
+                                    while (!released) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes
+                                            .firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            released = true
+                                        } else {
+                                            fraction = (change.position.x / size.width)
+                                                .coerceIn(0f, 1f)
+                                            scrubFraction = fraction
+                                            val nowMs = System.currentTimeMillis()
+                                            if (nowMs - lastSeekMs >= 120L) {
+                                                seekToFraction(fraction)
+                                                lastSeekMs = nowMs
+                                            }
+                                        }
+                                        change.consume()
+                                    }
+                                    seekToFraction(fraction)
+                                    scrubFraction = null
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.35f))
+                    )
+                    Box(
+                        modifier = Modifier.fillMaxWidth(progressFraction).height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .offset(x = (maxWidth - 12.dp) * progressFraction)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
+                }
+                Text(
+                    formatPlayerTime(rangeMs),
+                    color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp
+                )
+                Box(
+                    modifier = Modifier.size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() }
+                        ) { muted = !muted },
+                    contentAlignment = Alignment.Center
+                ) {
+                    SpeakerIcon(Color.White, muted, Modifier.size(20.dp))
                 }
             }
         }

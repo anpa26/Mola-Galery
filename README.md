@@ -76,13 +76,22 @@ Photo editing has four tabs:
 
 You can undo and redo changes, copy the edits from one photo and paste them onto another, and save a duplicate without leaving the editor.
 
+Video editing has five tabs:
+
+- **Trim** — drag the handles to keep only the part you want. The preview loops inside the selected part, and the white playhead line in the timeline moves with the video; drag the line or tap inside the selection to jump to that time.
+- **Adjust** and **Filters** — the same color tools and looks as photo editing, previewed live on the video.
+- **Crop** — pick a shape such as 1:1, 4:3, or 16:9, straighten, fix perspective, flip, or rotate.
+- **AI** — Stabilize, explained below. It works together with trim, adjust, filters, and crop.
+
+The video preview has a player bar with play/pause, a seek bar you can drag, the time, and a speaker button to mute or unmute. Tap Done to export the edited video as a new copy with its sound.
+
 Optional AI help runs on your phone:
 
 - **Enhance** makes a photo clearer and bigger, 2 times or 4 times, with a denoise slider to smooth grainy photos. Hold the compare button to see before and after.
 - **Eraser** removes something distracting. Paint over the object, person, cable, or text you want gone, and Mola fills the space with the background.
-- **Stabilize** reduces camera shake in a video, with sliders for strength and quality. The result keeps the same size and sound, with the edges cropped slightly.
+- **Stabilize** reduces camera shake in a video, with sliders for strength and quality. Mola prepares the motion analysis in the background while you edit and caches it, so tapping Stabilize can go straight to rendering. The result keeps the same size and sound, with the edges cropped slightly.
 
-AI features are not installed right away. You download only the ones you want, as explained under Hidden Settings.
+AI features are not installed right away. You download only the ones you want, as explained under Hidden Settings, or turn on a Mola Lighter switch there to use built-in processing without downloading that feature model.
 
 ## Wallpaper
 
@@ -129,8 +138,9 @@ Hold your profile picture at the top of Collections to open the hidden settings 
 - **Appearance** — choose Light, Dark, or follow your phone's System setting. The photo viewer and editor always stay dark so pictures stand out.
 - **Font** — pick the lettering used across the whole app, from the built-in choices, or import your own font file with the + button. Imported fonts can be deleted again at any time.
 - **People & Pets** — reset the face groups stored on your phone and scan again. Your photos and videos are not deleted.
+- **Mola Feature Configuration** — four **Mola Lighter** switches in one card: Index, Enhance, Eraser, and Stabilizer. Mola Lighter tools use built-in processing, so they work without downloading feature models. They apply from now on; downloaded models and existing results stay.
 - **Optional Model** — download only the smart features you want, and delete them again to free up space. Downloads can be paused and resumed, and deleting removes only the size you selected:
-  - **Mola Indexing Feature** (about 34 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded.
+  - **Mola Indexing Feature** (about 34 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded, unless Mola Lighter Index is on.
   - **Mola Enhance Feature** — Light (about 1 MB), Balanced (about 2 MB), or Smart (about 4 MB) for clearer, bigger photos. Bigger sizes are smarter but heavier.
   - **Mola Stabilizer Feature** — Light (about 3 MB), Balanced (about 8 MB), or Smart (about 16 MB) for steadier videos.
   - **Mola Eraser Feature** — Light (about 30 MB), Balanced (about 106 MB), Smart (about 170 MB), or Ultra (about 185 MB) for removing objects from photos.

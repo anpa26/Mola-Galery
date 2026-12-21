@@ -42,7 +42,9 @@ class IndexingWorker(
     }
 
     override suspend fun doWork(): Result {
-        if (!IndexingModel.isDownloaded(applicationContext)) {
+        if (!IndexingModel.isDownloaded(applicationContext) &&
+            !isMolaLighterIndexEnabled(applicationContext)
+        ) {
             Log.d("MolaInsights", "worker skipped, indexing model not downloaded")
             return Result.success()
         }
@@ -159,7 +161,9 @@ class IndexingWorker(
             replace: Boolean = false,
             reindexAlbum: String? = null
         ) {
-            if (!IndexingModel.isDownloaded(context)) {
+            if (!IndexingModel.isDownloaded(context) &&
+                !isMolaLighterIndexEnabled(context)
+            ) {
                 Log.d("MolaInsights", "worker schedule skipped, indexing model not downloaded")
                 return
             }

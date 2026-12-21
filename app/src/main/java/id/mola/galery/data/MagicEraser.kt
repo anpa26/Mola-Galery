@@ -95,7 +95,8 @@ object MagicEraser {
         rotation: Float,
         onProgress: (Float) -> Unit
     ): Bitmap {
-        if (!AiEraserModel.isDownloaded(context)) {
+        val lighter = isMolaLighterEraserEnabled(context)
+        if (!lighter && !AiEraserModel.isDownloaded(context)) {
             throw IllegalStateException(
                 "Mola Eraser Feature model not downloaded yet."
             )
@@ -110,7 +111,11 @@ object MagicEraser {
         val result = base.copy(Bitmap.Config.ARGB_8888, true)
             ?: throw IllegalStateException("Could not read this photo")
         try {
-            val pipeline = obtainPipeline(context)
+            val pipeline: EraserPipeline = if (lighter) {
+                ClassicEraserPipeline()
+            } else {
+                obtainPipeline(context)
+            }
             try {
                 clusters.forEachIndexed { index, cluster ->
                     currentCoroutineContext().ensureActive()
@@ -121,7 +126,7 @@ object MagicEraser {
                     }
                 }
             } catch (error: Throwable) {
-                if (error !is CancellationException) evictPipeline(pipeline)
+                if (!lighter && error !is CancellationException) evictPipeline(pipeline)
                 throw error
             }
             onProgress(1f)
@@ -577,6 +582,157 @@ private interface EraserPipeline {
         mask: Bitmap,
         onProgress: (Float) -> Unit
     ): Bitmap
+}
+
+private class ClassicEraserPipeline : EraserPipeline {
+    private class Level(
+        val width: Int,
+        val height: Int,
+        val red: FloatArray,
+        val green: FloatArray,
+        val blue: FloatArray,
+        val known: BooleanArray
+    )
+
+    override suspend fun inpaint(
+        crop: Bitmap,
+        mask: Bitmap,
+        onProgress: (Float) -> Unit
+    ): Bitmap {
+        val width = crop.width
+        val height = crop.height
+        val pixels = IntArray(width * height)
+        crop.getPixels(pixels, 0, width, 0, 0, width, height)
+        val maskPixels = IntArray(width * height)
+        mask.getPixels(maskPixels, 0, width, 0, 0, width, height)
+        val levels = mutableListOf(
+            Level(
+                width, height,
+                FloatArray(pixels.size) { ((pixels[it] shr 16) and 0xFF).toFloat() },
+                FloatArray(pixels.size) { ((pixels[it] shr 8) and 0xFF).toFloat() },
+                FloatArray(pixels.size) { (pixels[it] and 0xFF).toFloat() },
+                BooleanArray(pixels.size) { ((maskPixels[it] shr 24) and 0xFF) < 128 }
+            )
+        )
+        while (levels.size < 6) {
+            val fine = levels.last()
+            if (min(fine.width, fine.height) <= 32) break
+            val coarseWidth = max(1, (fine.width + 1) / 2)
+            val coarseHeight = max(1, (fine.height + 1) / 2)
+            val red = FloatArray(coarseWidth * coarseHeight)
+            val green = FloatArray(coarseWidth * coarseHeight)
+            val blue = FloatArray(coarseWidth * coarseHeight)
+            val known = BooleanArray(coarseWidth * coarseHeight)
+            for (y in 0 until coarseHeight) {
+                for (x in 0 until coarseWidth) {
+                    var count = 0
+                    var sumRed = 0f
+                    var sumGreen = 0f
+                    var sumBlue = 0f
+                    for (dy in 0..1) {
+                        for (dx in 0..1) {
+                            val fineX = min(fine.width - 1, x * 2 + dx)
+                            val fineY = min(fine.height - 1, y * 2 + dy)
+                            val index = fineY * fine.width + fineX
+                            if (!fine.known[index]) continue
+                            count++
+                            sumRed += fine.red[index]
+                            sumGreen += fine.green[index]
+                            sumBlue += fine.blue[index]
+                        }
+                    }
+                    val index = y * coarseWidth + x
+                    if (count > 0) {
+                        known[index] = true
+                        red[index] = sumRed / count
+                        green[index] = sumGreen / count
+                        blue[index] = sumBlue / count
+                    }
+                }
+            }
+            levels.add(Level(coarseWidth, coarseHeight, red, green, blue, known))
+        }
+        for (levelIndex in levels.lastIndex downTo 0) {
+            currentCoroutineContext().ensureActive()
+            val level = levels[levelIndex]
+            if (levelIndex < levels.lastIndex) {
+                val coarse = levels[levelIndex + 1]
+                for (y in 0 until level.height) {
+                    val coarseY = min(coarse.height - 1, y / 2)
+                    for (x in 0 until level.width) {
+                        val index = y * level.width + x
+                        if (level.known[index]) continue
+                        val coarseIndex = coarseY * coarse.width +
+                            min(coarse.width - 1, x / 2)
+                        level.red[index] = coarse.red[coarseIndex]
+                        level.green[index] = coarse.green[coarseIndex]
+                        level.blue[index] = coarse.blue[coarseIndex]
+                    }
+                }
+            } else if (level.known.none { it }) {
+                level.red.fill(128f)
+                level.green.fill(128f)
+                level.blue.fill(128f)
+            }
+            val iterations = when (levelIndex) {
+                levels.lastIndex -> 160
+                0 -> 14
+                1 -> 24
+                else -> 48
+            }
+            repeat(iterations) { iteration ->
+                if (iteration % 16 == 0) currentCoroutineContext().ensureActive()
+                val reverse = iteration % 2 == 1
+                val yRange = if (reverse) {
+                    level.height - 1 downTo 0
+                } else {
+                    0 until level.height
+                }
+                for (y in yRange) {
+                    val xRange = if (reverse) {
+                        level.width - 1 downTo 0
+                    } else {
+                        0 until level.width
+                    }
+                    for (x in xRange) {
+                        val index = y * level.width + x
+                        if (level.known[index]) continue
+                        var count = 0
+                        var sumRed = 0f
+                        var sumGreen = 0f
+                        var sumBlue = 0f
+                        fun addNeighbor(neighbor: Int) {
+                            count++
+                            sumRed += level.red[neighbor]
+                            sumGreen += level.green[neighbor]
+                            sumBlue += level.blue[neighbor]
+                        }
+                        if (x > 0) addNeighbor(index - 1)
+                        if (x + 1 < level.width) addNeighbor(index + 1)
+                        if (y > 0) addNeighbor(index - level.width)
+                        if (y + 1 < level.height) addNeighbor(index + level.width)
+                        if (count > 0) {
+                            level.red[index] = sumRed / count
+                            level.green[index] = sumGreen / count
+                            level.blue[index] = sumBlue / count
+                        }
+                    }
+                }
+            }
+            onProgress(
+                (levels.size - levelIndex).toFloat() / (levels.size + 1)
+            )
+        }
+        val full = levels[0]
+        val output = IntArray(width * height) { index ->
+            (pixels[index] and 0xFF000000.toInt()) or
+                (full.red[index].roundToInt().coerceIn(0, 255) shl 16) or
+                (full.green[index].roundToInt().coerceIn(0, 255) shl 8) or
+                full.blue[index].roundToInt().coerceIn(0, 255)
+        }
+        onProgress(1f)
+        return Bitmap.createBitmap(output, width, height, Bitmap.Config.ARGB_8888)
+    }
 }
 
 private class OrtInpaintSession(

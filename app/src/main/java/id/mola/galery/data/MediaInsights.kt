@@ -112,7 +112,9 @@ fun hasIndexedMediaItems(context: Context, items: List<MediaItem>): Boolean {
     val ocrScanned = prefs.getStringSet("ocr_scanned", emptySet()).orEmpty()
     val damagedScanned = prefs.getStringSet("damaged_scanned", emptySet()).orEmpty()
     for (key in keys) {
-        if ("v26:" + key in faceScanned || "analysis-v20:" + key in faceScanned ||
+        if ("v26:" + key in faceScanned || "v26-builtin:" + key in faceScanned ||
+            "analysis-v20:" + key in faceScanned ||
+            "analysis-v20-builtin:" + key in faceScanned ||
             "ocr12:" + key in ocrScanned || "v3:" + key in damagedScanned
         ) return true
     }
@@ -362,7 +364,9 @@ fun saveProfileFaceEmbedding(context: Context, embedding: FloatArray?) {
 }
 
 private fun ensureProfileFaceEmbedding(context: Context) {
-    if (customProfileName(context) == null || !IndexingModel.isDownloaded(context)) return
+    if (customProfileName(context) == null || isMolaLighterIndexEnabled(context) ||
+        !IndexingModel.isDownloaded(context)
+    ) return
     val marker = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
         .getString("profile_face_model", null)
     if (marker == profileFaceModelKey(context) && loadProfileFaceEmbedding(context) != null) return
@@ -402,7 +406,9 @@ private fun extractLargestFaceEmbedding(
     context: Context,
     bitmap: Bitmap
 ): Pair<FloatArray?, String?> {
-    if (!IndexingModel.isDownloaded(context)) return null to "model"
+    if (isMolaLighterIndexEnabled(context) ||
+        !IndexingModel.isDownloaded(context)
+    ) return null to "model"
     val detector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
@@ -448,7 +454,9 @@ private fun extractFaceEmbeddings(
     context: Context,
     bitmap: Bitmap
 ): List<FloatArray> {
-    if (!IndexingModel.isDownloaded(context)) return emptyList()
+    if (isMolaLighterIndexEnabled(context) ||
+        !IndexingModel.isDownloaded(context)
+    ) return emptyList()
     val detector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
@@ -562,6 +570,12 @@ fun setPersonName(context: Context, item: MediaItem, rawName: String): SetPerson
     val name = rawName.trim().take(40)
     if (name.isBlank() || name.equals("Mola Galery", true)) {
         return SetPersonNameResult(false, "Enter a name for this person first.")
+    }
+    if (isMolaLighterIndexEnabled(context)) {
+        return SetPersonNameResult(
+            false,
+            "Turn off Mola Lighter Index to set a person name with the indexing model."
+        )
     }
     if (!IndexingModel.isDownloaded(context)) {
         return SetPersonNameResult(
@@ -844,7 +858,9 @@ data class PersonIdentity(
 )
 
 private fun ensurePersonExclusionEmbeddings(context: Context) {
-    if (!IndexingModel.isDownloaded(context)) return
+    if (isMolaLighterIndexEnabled(context) ||
+        !IndexingModel.isDownloaded(context)
+    ) return
     if (faceModelMarker(context, "person_exclusions_model") == FACE_MODEL_MARKER) return
     val exclusions = loadPersonExclusions(context)
     if (exclusions.isNotEmpty()) {
@@ -881,7 +897,9 @@ private fun ensurePersonExclusionEmbeddings(context: Context) {
 }
 
 private fun ensureNamedSeedEmbeddings(context: Context) {
-    if (!IndexingModel.isDownloaded(context)) return
+    if (isMolaLighterIndexEnabled(context) ||
+        !IndexingModel.isDownloaded(context)
+    ) return
     val people = loadNamedPeople(context)
     val modelChanged =
         faceModelMarker(context, "named_people_model") != FACE_MODEL_MARKER
@@ -1945,6 +1963,57 @@ private data class VisionResult(
     val decodeFailed: Boolean = false
 )
 
+private fun builtInIndexingVerdict(
+    item: MediaItem,
+    labels: Map<String, Float>,
+    visualScores: Pair<Float, Float>
+): IndexingVerdict {
+    val fictionScore = FICTION_LABELS.maxOfOrNull { labels[it] ?: 0f } ?: 0f
+    val personScore = max(labels["person"] ?: 0f, labels["selfie"] ?: 0f)
+    val animalScore = ANIMAL_LABEL_THRESHOLDS.keys
+        .maxOfOrNull { labels[it] ?: 0f } ?: 0f
+    val strongAnimal = ANIMAL_LABEL_THRESHOLDS.any { (name, threshold) ->
+        (labels[name] ?: 0f) >= max(threshold + 0.18f, 0.78f)
+    }
+    val screenLabelScore = SCREEN_LABELS.entries.maxOfOrNull { (name, floor) ->
+        val confidence = labels[name] ?: 0f
+        if (confidence >= 0.55f) max(floor, confidence) else 0f
+    } ?: 0f
+    val screenScore = max(visualScores.first, screenLabelScore)
+    val screenshotMetadata = looksLikeScreenshotMetadata(item)
+    val toyScore = maxOf(
+        labels["stuffed toy"] ?: 0f,
+        labels["plush"] ?: 0f,
+        labels["toy"] ?: 0f
+    )
+    val statueScore = labels["statue"] ?: 0f
+    val documentScore = maxOf(
+        labels["document"] ?: 0f,
+        labels["paper"] ?: 0f,
+        labels["receipt"] ?: 0f,
+        labels["newspaper"] ?: 0f
+    )
+    val nonLiving = fictionScore >= 0.45f || screenScore >= 0.62f ||
+        toyScore >= 0.68f || statueScore >= 0.68f
+    return IndexingVerdict(
+        realPerson = !nonLiving &&
+            ((labels["person"] ?: 0f) >= 0.72f ||
+                (labels["selfie"] ?: 0f) >= 0.68f),
+        realAnimal = !nonLiving && strongAnimal,
+        anime = fictionScore >= 0.60f,
+        screenshot = screenScore >= 0.68f ||
+            (screenshotMetadata && screenScore >= 0.55f),
+        illustration = fictionScore >= 0.52f,
+        toy = toyScore >= 0.68f,
+        statue = statueScore >= 0.68f,
+        document = documentScore >= 0.78f,
+        animalScore = animalScore,
+        personScore = personScore,
+        animeScore = fictionScore,
+        screenScore = screenScore
+    )
+}
+
 private suspend fun detectVision(
     context: Context,
     item: MediaItem,
@@ -2005,7 +2074,11 @@ private suspend fun detectVision(
             cachedOcrText
         }
         val verdict = embedder?.verdict(bitmap)
-            ?: throw IllegalStateException("Indexing verdict unavailable")
+            ?: if (isMolaLighterIndexEnabled(context)) {
+                builtInIndexingVerdict(item, labels, visualScores)
+            } else {
+                throw IllegalStateException("Indexing verdict unavailable")
+            }
         val clipEmbedding = if (embedder != null && embedder.hasClip) {
             runCatching { embedder.embed(bitmap) }.getOrNull()
         } else {
@@ -3244,8 +3317,10 @@ private suspend fun scanMediaInsightsLocked(
     val photoKeys = photos.map { scanKey(it) }.toSet()
     analysisFailed.keys.retainAll(photoKeys)
     placeFailed.keys.retainAll(photoKeys)
-    val featureModelReady = IndexingModel.isDownloaded(context)
-    val qwenReady = featureModelReady
+    val lighterIndex = isMolaLighterIndexEnabled(context)
+    val faceMarkerPrefix = if (lighterIndex) "v26-builtin:" else "v26:"
+    val analysisMarkerPrefix =
+        if (lighterIndex) "analysis-v20-builtin:" else "analysis-v20:"
     val locationGranted = Build.VERSION.SDK_INT < 29 ||
         ContextCompat.checkSelfPermission(
             context,
@@ -3255,7 +3330,7 @@ private suspend fun scanMediaInsightsLocked(
     for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
     val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + locationGranted + "|vision26"
+        "|" + locationGranted + if (lighterIndex) "|vision26-builtin" else "|vision26"
     val nowMs = System.currentTimeMillis()
     if (forceReindexKeys.isEmpty() &&
         prefs.getString("completed_signature", null) == librarySignature &&
@@ -3336,15 +3411,19 @@ private suspend fun scanMediaInsightsLocked(
     val pending = mutableListOf<Pending>()
     for (item in photos) {
         val key = scanKey(item)
-        val faceCached = ("v26:" + key) in faceScanned
+        val faceCached = (faceMarkerPrefix + key) in faceScanned ||
+            (lighterIndex && ("v26:" + key) in faceScanned)
         val locationCached = key in locationScanned || modifiedScanKey(item) in locationScanned ||
             legacyScanKey(item) in locationScanned
         val staleFaceMarkers = faceScanned.filter {
-            it.endsWith(":" + key) && it != "v26:" + key &&
-                it != "analysis-v20:" + key &&
+            it.endsWith(":" + key) && it != faceMarkerPrefix + key &&
+                it != analysisMarkerPrefix + key &&
+                (!lighterIndex || (it != "v26:" + key &&
+                    it != "analysis-v20:" + key)) &&
                 it != "v20:" + key &&
                 it != "analysis-v16:" + key &&
-                (it.startsWith("v25") || it.startsWith("v24") || it.startsWith("v23") || it.startsWith("v22") || it.startsWith("v21") || it.startsWith("v20") || it.startsWith("v19") || it.startsWith("v18") || it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
+                (it.startsWith("v26-builtin") || it.startsWith("analysis-v20-builtin") ||
+                    it.startsWith("v25") || it.startsWith("v24") || it.startsWith("v23") || it.startsWith("v22") || it.startsWith("v21") || it.startsWith("v20") || it.startsWith("v19") || it.startsWith("v18") || it.startsWith("v6") || it.startsWith("v7") || it.startsWith("v9") ||
                     it.startsWith("v10") || it.startsWith("v11") || it.startsWith("v15") || it.startsWith("v16") ||
                     it.startsWith("analysis-v10") || it.startsWith("analysis-v11") ||
                     it.startsWith("analysis-v19") ||
@@ -3360,7 +3439,8 @@ private suspend fun scanMediaInsightsLocked(
         val analysisRetryAt = analysisFailed[key]?.second ?: 0L
         val cachedAnalysis = photoAnalysis[item.uriString]
         val analysisCached = (cachedAnalysis != null && cachedAnalysis.screenScore >= 0f &&
-            ("analysis-v20:" + key) in faceScanned) ||
+            ((analysisMarkerPrefix + key) in faceScanned ||
+                (lighterIndex && ("analysis-v20:" + key) in faceScanned))) ||
             analysisRetryAt > nowMs
         val ocrCached = "ocr12:" + key in ocrScanned
         val hasPoint = item.uriString in locations || item.lat != 0.0 || item.lng != 0.0
@@ -3484,7 +3564,9 @@ private suspend fun scanMediaInsightsLocked(
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
                 .build()
         ) else null
-        val photoEmbedder = if (needsAnalysis || needsVision || needsOcr) {
+        val photoEmbedder = if (!lighterIndex &&
+            (needsAnalysis || needsVision || needsOcr)
+        ) {
             runCatching {
                 PhotoEmbedder(context, indexingThreadsPerWorker(workerCount))
             }.getOrNull()
@@ -3614,7 +3696,7 @@ private suspend fun scanMediaInsightsLocked(
                     if (count >= 3) {
                         analysisFailed[work.key] =
                             count to (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
-                        faceScanned.add("v26:" + work.key)
+                        faceScanned.add(faceMarkerPrefix + work.key)
                         ocrScanned.add("ocr12:" + work.key)
                         damagedScanned.add("v3:" + work.key)
                         locationScanned.add(work.key)
@@ -3635,11 +3717,11 @@ private suspend fun scanMediaInsightsLocked(
                             embeddings.remove(uri)
                         }
                     }
-                    faceScanned.add("v26:" + work.key)
+                    faceScanned.add(faceMarkerPrefix + work.key)
                     if (vision.analysis != null) {
                         photoAnalysis[uri] = vision.analysis
                         analysisFailed.remove(work.key)
-                        faceScanned.add("analysis-v20:" + work.key)
+                        faceScanned.add(analysisMarkerPrefix + work.key)
                     } else if (work.analysis) {
                         val count = (analysisFailed[work.key]?.first ?: 0) + 1
                         analysisFailed[work.key] =
@@ -3663,7 +3745,7 @@ private suspend fun scanMediaInsightsLocked(
                             )
                         )
                         analysisFailed.remove(work.key)
-                        faceScanned.add("analysis-v20:" + work.key)
+                        faceScanned.add(analysisMarkerPrefix + work.key)
                     } else {
                         val count = (analysisFailed[work.key]?.first ?: 0) + 1
                         analysisFailed[work.key] =

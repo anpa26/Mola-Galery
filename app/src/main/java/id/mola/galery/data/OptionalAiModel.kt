@@ -65,6 +65,65 @@ object ModelCdn {
         "https://github.com/anpa26/Mola-Galery/releases/download/models-v2/"
 }
 
+private const val MOLA_LIGHTER_INDEX_KEY = "mola_lighter_index"
+private const val MOLA_LIGHTER_STABILIZER_KEY = "mola_lighter_stabilizer"
+private const val MOLA_LIGHTER_ENHANCE_KEY = "mola_lighter_enhance"
+private const val MOLA_LIGHTER_ERASER_KEY = "mola_lighter_eraser"
+
+fun isMolaLighterIndexEnabled(context: Context): Boolean =
+    context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getBoolean(MOLA_LIGHTER_INDEX_KEY, false)
+
+fun isMolaLighterStabilizerEnabled(context: Context): Boolean =
+    context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getBoolean(MOLA_LIGHTER_STABILIZER_KEY, false)
+
+fun isMolaLighterEnhanceEnabled(context: Context): Boolean =
+    context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getBoolean(MOLA_LIGHTER_ENHANCE_KEY, false)
+
+fun isMolaLighterEraserEnabled(context: Context): Boolean =
+    context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getBoolean(MOLA_LIGHTER_ERASER_KEY, false)
+
+fun setMolaLighterIndexEnabled(context: Context, enabled: Boolean) {
+    val appContext = context.applicationContext
+    appContext.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .edit().putBoolean(MOLA_LIGHTER_INDEX_KEY, enabled).apply()
+    if (enabled) IndexingModel.cancelDownload(appContext)
+    IndexingWorker.schedule(appContext)
+}
+
+fun setMolaLighterStabilizerEnabled(context: Context, enabled: Boolean) {
+    val appContext = context.applicationContext
+    appContext.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .edit().putBoolean(MOLA_LIGHTER_STABILIZER_KEY, enabled).apply()
+    if (enabled) StabilizerModel.cancelDownload(appContext)
+}
+
+fun setMolaLighterEnhanceEnabled(context: Context, enabled: Boolean) {
+    val appContext = context.applicationContext
+    appContext.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .edit().putBoolean(MOLA_LIGHTER_ENHANCE_KEY, enabled).apply()
+    if (enabled) FeatureModel.cancelDownload(appContext)
+}
+
+fun setMolaLighterEraserEnabled(context: Context, enabled: Boolean) {
+    val appContext = context.applicationContext
+    appContext.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .edit().putBoolean(MOLA_LIGHTER_ERASER_KEY, enabled).apply()
+    if (enabled) AiEraserModel.cancelDownload(appContext)
+}
+
+fun isOptionalModelDownloadDisabled(context: Context, packKey: String): Boolean =
+    when (packKey) {
+        IndexingModel.packKey -> isMolaLighterIndexEnabled(context)
+        StabilizerModel.packKey -> isMolaLighterStabilizerEnabled(context)
+        FeatureModel.packKey -> isMolaLighterEnhanceEnabled(context)
+        AiEraserModel.packKey -> isMolaLighterEraserEnabled(context)
+        else -> false
+    }
+
 abstract class OptionalModelPack(
     val packKey: String,
     private val dirName: String,
@@ -212,6 +271,10 @@ abstract class OptionalModelPack(
 
     fun startDownload(context: Context, tier: ModelTier = selectedTier(context)) {
         val appContext = context.applicationContext
+        if (isOptionalModelDownloadDisabled(appContext, packKey)) {
+            refresh(appContext, tier)
+            return
+        }
         setSelectedTier(appContext, tier)
         if (isTierDownloaded(appContext, tier)) {
             refresh(appContext, tier)
@@ -285,6 +348,10 @@ abstract class OptionalModelPack(
     }
 
     suspend fun performDownload(context: Context, tier: ModelTier, onProgress: (Int) -> Unit) {
+        if (isOptionalModelDownloadDisabled(context, packKey)) {
+            refresh(context, tier)
+            return
+        }
         val generation = downloadGeneration
         downloadActive = true
         val total = totalBytes(tier)
@@ -890,6 +957,10 @@ class ModelDownloadWorker(
     override suspend fun doWork(): Result {
         val modelPack = pack ?: return Result.failure()
         val modelTier = tier
+        if (isOptionalModelDownloadDisabled(applicationContext, modelPack.packKey)) {
+            modelPack.refresh(applicationContext, modelTier)
+            return Result.success()
+        }
         MolaProgressService.registerCancel(modelPack.notificationId) {
             WorkManager.getInstance(applicationContext).cancelUniqueWork(modelPack.uniqueWorkName)
         }

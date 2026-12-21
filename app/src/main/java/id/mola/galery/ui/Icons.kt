@@ -670,6 +670,35 @@ fun CropIcon(color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun TrimIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = 1.8.dp.toPx()
+        drawCircle(
+            color, size.minDimension * 0.14f,
+            Offset(size.width * 0.24f, size.height * 0.24f),
+            style = Stroke(width = strokeWidth)
+        )
+        drawCircle(
+            color, size.minDimension * 0.14f,
+            Offset(size.width * 0.24f, size.height * 0.76f),
+            style = Stroke(width = strokeWidth)
+        )
+        drawLine(
+            color,
+            Offset(size.width * 0.34f, size.height * 0.32f),
+            Offset(size.width * 0.88f, size.height * 0.82f),
+            strokeWidth, StrokeCap.Round
+        )
+        drawLine(
+            color,
+            Offset(size.width * 0.34f, size.height * 0.68f),
+            Offset(size.width * 0.88f, size.height * 0.18f),
+            strokeWidth, StrokeCap.Round
+        )
+    }
+}
+
+@Composable
 fun AxisStraightenIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val strokeWidth = 1.8.dp.toPx()

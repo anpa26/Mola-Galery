@@ -295,7 +295,7 @@ fun analyzeBitmap(
     precomputedScreenText: Pair<Float, Float>? = null,
     precomputedEmbedding: FloatArray? = null
 ): Pair<PhotoAnalysis, FloatArray?> {
-    val aesthetic = nima?.let { runCatching { it.score(bitmap) }.getOrDefault(0f) } ?: 0f
+    val aesthetic = nima?.let { runCatching { it.score(bitmap) }.getOrDefault(5f) } ?: 5f
     val embedding = precomputedEmbedding
         ?: embedder?.let { runCatching { it.embed(bitmap) }.getOrNull() }
     val longSide = 160
