@@ -3,4 +3,5 @@
     <cache-path name="mola_code_cache" path="mola_code_cache/" />
     <cache-path name="updates" path="updates/" />
     <cache-path name="shared_clean" path="shared_clean/" />
+    <cache-path name="qr_payment" path="qr_payment/" />
 </paths>

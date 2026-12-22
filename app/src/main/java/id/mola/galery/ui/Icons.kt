@@ -596,6 +596,26 @@ fun CopyIcon(color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun QrCodeIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = 1.7.dp.toPx()
+        val cell = size.minDimension / 7f
+        fun finder(x: Float, y: Float) {
+            drawRoundRect(color, Offset(x, y), Size(cell * 3f, cell * 3f), CornerRadius(2.dp.toPx(), 2.dp.toPx()), style = Stroke(width = strokeWidth))
+            drawRect(color, Offset(x + cell, y + cell), Size(cell, cell))
+        }
+        finder(0f, 0f)
+        finder(size.width - cell * 3f, 0f)
+        finder(0f, size.height - cell * 3f)
+        drawRect(color, Offset(cell * 4f, cell * 4f), Size(cell, cell))
+        drawRect(color, Offset(cell * 6f, cell * 4f), Size(cell, cell))
+        drawRect(color, Offset(cell * 5f, cell * 5f), Size(cell, cell))
+        drawRect(color, Offset(cell * 4f, cell * 6f), Size(cell, cell))
+        drawRect(color, Offset(cell * 6f, cell * 6f), Size(cell, cell))
+    }
+}
+
+@Composable
 fun LockIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         drawRoundRect(color, Offset(size.width * 0.22f, size.height * 0.44f), Size(size.width * 0.56f, size.height * 0.42f), CornerRadius(3.dp.toPx(), 3.dp.toPx()))

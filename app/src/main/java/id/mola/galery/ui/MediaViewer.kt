@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.Matrix
@@ -115,6 +116,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -132,6 +134,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -152,6 +156,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import id.mola.galery.data.deleteMediaDirectly
 import id.mola.galery.data.canManageMedia
 import id.mola.galery.data.moveToMolaTrash
@@ -173,6 +178,8 @@ import id.mola.galery.data.RECENTLY_SHARED_KEY
 import id.mola.galery.data.RECENTLY_VIEWED_KEY
 import id.mola.galery.data.prepareShareUris
 import id.mola.galery.data.recordRecentMedia
+import id.mola.galery.data.checkQrCodes
+import id.mola.galery.data.QrCodeResult
 import id.mola.galery.data.MediaInfoMetadata
 import id.mola.galery.data.mediaInfoMetadataFor
 import id.mola.galery.data.saveMediaInfoMetadata
@@ -318,6 +325,11 @@ fun MediaViewer(
     var extractingText by remember { mutableStateOf(false) }
     var extractedText by remember { mutableStateOf<String?>(null) }
     var extractedCopied by remember { mutableStateOf(false) }
+    var checkingQrCode by remember { mutableStateOf(false) }
+    var holdChecking by remember { mutableStateOf(false) }
+    var holdCheckToken by remember { mutableIntStateOf(0) }
+    var qrCodeResults by remember { mutableStateOf<List<QrCodeResult>?>(null) }
+    var qrCodeItemUri by remember { mutableStateOf<Uri?>(null) }
     var personNameOpen by remember { mutableStateOf(false) }
     var personNameItem by remember { mutableStateOf<MediaItem?>(null) }
     var personNameDraft by remember { mutableStateOf("") }
@@ -360,6 +372,53 @@ fun MediaViewer(
     var hourText by remember(currentItem.uri) { mutableStateOf(initialCalendar.get(Calendar.HOUR_OF_DAY).toString()) }
     var minuteText by remember(currentItem.uri) { mutableStateOf(initialCalendar.get(Calendar.MINUTE).toString()) }
     val scope = rememberCoroutineScope()
+    fun startQrCheck(targetItem: MediaItem) {
+        if (targetItem.video) return
+        checkingQrCode = true
+        qrCodeResults = null
+        qrCodeItemUri = targetItem.uri
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { checkQrCodes(context, targetItem) }
+                    .getOrDefault(emptyList())
+            }
+            if (qrCodeItemUri == targetItem.uri) {
+                checkingQrCode = false
+                qrCodeResults = result
+            }
+        }
+    }
+    fun startHoldCheck(targetItem: MediaItem) {
+        if (targetItem.video || checkingQrCode || holdChecking || extractingText) return
+        holdChecking = true
+        qrCodeResults = null
+        qrCodeItemUri = targetItem.uri
+        val token = ++holdCheckToken
+        scope.launch {
+            val qrResult = withContext(Dispatchers.IO) {
+                runCatching { checkQrCodes(context, targetItem) }
+                    .getOrDefault(emptyList())
+            }
+            if (token != holdCheckToken || qrCodeItemUri != targetItem.uri) return@launch
+            if (qrResult.isNotEmpty()) {
+                holdChecking = false
+                qrCodeResults = qrResult
+                return@launch
+            }
+            val textResult = withContext(Dispatchers.IO) {
+                runCatching { id.mola.galery.data.extractText(context, targetItem) }
+                    .getOrDefault("")
+            }
+            if (token != holdCheckToken || qrCodeItemUri != targetItem.uri) return@launch
+            holdChecking = false
+            if (textResult.isBlank()) {
+                qrCodeItemUri = null
+            } else {
+                extractedCopied = false
+                extractedText = textResult
+            }
+        }
+    }
     val infoProgress by animateFloatAsState(
         targetValue = if (infoOpen) 1f else 0f,
         animationSpec = tween(300),
@@ -370,7 +429,7 @@ fun MediaViewer(
         (configuration.screenWidthDp - 112f) / configuration.screenWidthDp,
         (configuration.screenHeightDp - 526f) / (configuration.screenHeightDp - 196f)
     ).coerceIn(0.3f, 1f)
-    BackHandler(enabled = locationPickerOpen || pendingConfirm != null || ratingPopupOpen || personNameOpen || extractedText != null || extractingText || ellipsisMenuOpen || adjustOpen || infoOpen || slideshowPlaying || editorOpen) {
+    BackHandler(enabled = locationPickerOpen || pendingConfirm != null || ratingPopupOpen || personNameOpen || extractedText != null || extractingText || checkingQrCode || holdChecking || qrCodeResults != null || ellipsisMenuOpen || adjustOpen || infoOpen || slideshowPlaying || editorOpen) {
         when {
             locationPickerOpen -> locationPickerOpen = false
             pendingConfirm != null -> pendingConfirm = null
@@ -380,6 +439,13 @@ fun MediaViewer(
             adjustInfoSubmenuOpen -> adjustInfoSubmenuOpen = false
             personNameOpen -> if (!personNameSaving) personNameOpen = false
             extractedText != null || extractingText -> { extractedText = null; extractingText = false }
+            checkingQrCode || holdChecking || qrCodeResults != null -> {
+                checkingQrCode = false
+                holdChecking = false
+                holdCheckToken++
+                qrCodeResults = null
+                qrCodeItemUri = null
+            }
             editorOpen -> { editorOpen = false; backdropGeneration++ }
             ellipsisMenuOpen -> ellipsisMenuOpen = false
             adjustOpen -> adjustOpen = false
@@ -402,6 +468,13 @@ fun MediaViewer(
             delay(2500)
             val next = (currentPage + 1) % viewerItems.size
             pagerState.animateScrollToPage(next)
+        }
+    }
+    LaunchedEffect(currentItem.uri) {
+        if (qrCodeItemUri != null && qrCodeItemUri != currentItem.uri) {
+            checkingQrCode = false
+            qrCodeResults = null
+            qrCodeItemUri = null
         }
     }
     LaunchedEffect(personNameNotice) {
@@ -875,6 +948,9 @@ fun MediaViewer(
                         },
                         onPagerLockChange = { locked ->
                             if (pagerState.currentPage == page) pagerLocked = locked
+                        },
+                        onLongPress = {
+                            if (pagerState.currentPage == page) startHoldCheck(item)
                         }
                     )
                 }
@@ -1966,6 +2042,13 @@ fun MediaViewer(
                                 }
                             }
                         }
+                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                        MenuRow("Check QR Code", false, icon = {
+                            QrCodeIcon(Color.White, Modifier.size(19.dp))
+                        }) {
+                            ellipsisMenuOpen = false
+                            startQrCheck(currentItem)
+                        }
                         if (!inTrash) {
                             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                             MenuRow("Set Person Name", false, icon = {
@@ -2325,6 +2408,32 @@ fun MediaViewer(
                     onCancel = { codePrompt = null }
                 )
             }
+            if (holdChecking) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 112.dp),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .liquidGlass(
+                                RoundedCornerShape(999.dp),
+                                useLens = false,
+                                tintAlpha = 0.45f,
+                                blurDp = 6f
+                            )
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = "Checking...",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
             ExtractedTextPopup(
                 visible = extractingText || extractedText != null,
                 extracting = extractingText,
@@ -2340,6 +2449,17 @@ fun MediaViewer(
                 },
                 onDismiss = { extractedText = null; extractingText = false }
             )
+            if (checkingQrCode || qrCodeResults != null) {
+                QrCodePopup(
+                    checking = checkingQrCode,
+                    results = qrCodeResults,
+                    onDismiss = {
+                        checkingQrCode = false
+                        qrCodeResults = null
+                        qrCodeItemUri = null
+                    }
+                )
+            }
             if (personNameOpen) {
                 Box(
                     modifier = Modifier
@@ -2573,7 +2693,8 @@ fun ZoomableImage(
     isCurrent: Boolean = false,
     shouldDecode: Boolean = false,
     onHdrState: (Boolean, Boolean) -> Unit = { _, _ -> },
-    onPagerLockChange: (Boolean) -> Unit = {}
+    onPagerLockChange: (Boolean) -> Unit = {},
+    onLongPress: () -> Unit = {}
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -2589,6 +2710,7 @@ fun ZoomableImage(
         }
     }
     val context = LocalContext.current
+    val hapticFeedback = LocalHapticFeedback.current
     val targetLongPx = remember(item.uri, item.widthPx, item.heightPx) {
         ViewerImageCache.targetLongPx(context, item)
     }
@@ -2766,10 +2888,37 @@ fun ZoomableImage(
             .fillMaxSize()
             .clipToBounds()
             .onSizeChanged { boxSize = it }
-            .pointerInput(Unit) {
+            .pointerInput(isCurrent) {
                 awaitPointerEventScope {
+                    var holdPointerId: PointerId? = null
+                    var holdStartPosition = Offset.Zero
+                    var holdStartTimeMs = 0L
+                    var holdFired = false
+                    val suppressedPointerIds = mutableSetOf<PointerId>()
                     while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val remainingMs = if (isCurrent && holdPointerId != null && !holdFired) {
+                            holdStartTimeMs + viewConfiguration.longPressTimeoutMillis -
+                                SystemClock.uptimeMillis()
+                        } else {
+                            null
+                        }
+                        val event = if (remainingMs != null) {
+                            withTimeoutOrNull(remainingMs.coerceAtLeast(1L)) {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                            }
+                        } else {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                        }
+                        if (event == null) {
+                            if (isCurrent && holdPointerId != null && !holdFired) {
+                                holdFired = true
+                                hapticFeedback.performHapticFeedback(
+                                    HapticFeedbackType.LongPress
+                                )
+                                onLongPress()
+                            }
+                            continue
+                        }
                         val pressed = event.changes.filter { it.pressed }
                         multiTouch = pressed.size >= 2
                         if (pressed.isNotEmpty()) {
@@ -2779,6 +2928,45 @@ fun ZoomableImage(
                                 pressed.sumOf { it.position.y.toDouble() }.toFloat() /
                                     pressed.size
                             )
+                        }
+                        suppressedPointerIds.removeAll { suppressedId ->
+                            event.changes.any { it.id == suppressedId && !it.pressed }
+                        }
+                        if (!isCurrent) {
+                            holdPointerId = null
+                            holdFired = false
+                            continue
+                        }
+                        val trackedId = holdPointerId
+                        if (trackedId == null) {
+                            if (pressed.size == 1 &&
+                                pressed.first().id !in suppressedPointerIds
+                            ) {
+                                val change = pressed.first()
+                                holdPointerId = change.id
+                                holdStartPosition = change.position
+                                holdStartTimeMs = change.uptimeMillis
+                                holdFired = false
+                            }
+                        } else {
+                            val tracked = event.changes.firstOrNull { it.id == trackedId }
+                            if (holdFired) {
+                                tracked?.consume()
+                                if (tracked == null || !tracked.pressed) {
+                                    holdPointerId = null
+                                    holdFired = false
+                                }
+                            } else if (pressed.size != 1 || tracked == null || !tracked.pressed) {
+                                if (pressed.size > 1) {
+                                    suppressedPointerIds.addAll(pressed.map { it.id })
+                                }
+                                holdPointerId = null
+                            } else if ((tracked.position - holdStartPosition).getDistance() >
+                                viewConfiguration.touchSlop
+                            ) {
+                                suppressedPointerIds.add(trackedId)
+                                holdPointerId = null
+                            }
                         }
                     }
                 }

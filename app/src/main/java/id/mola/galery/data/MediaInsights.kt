@@ -1640,11 +1640,18 @@ fun clusterPeople(
 }
 
 fun resetPeoplePetsData(context: Context) {
-    context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE).edit()
+    val prefs = context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE)
+    val keptStages = prefs.getStringSet("stage_scanned", emptySet()).orEmpty()
+        .filterNot {
+            it.startsWith("people@") || it.startsWith("animal@") ||
+                it.startsWith("face_embedding@") || it.startsWith("qr@")
+        }.toSet()
+    prefs.edit()
         .remove("people").remove("pets").remove("face_scanned")
         .remove("completed_signature").remove("completed_until")
         .remove("people_manual").remove("pets_manual")
-        .remove("person_manual_assignments").commit()
+        .remove("person_manual_assignments")
+        .putStringSet("stage_scanned", keptStages).commit()
     runCatching { embeddingsFile(context).delete() }
     runCatching { personGroupsCacheFile(context).delete() }
     synchronized(personGroupsLock) { personGroupsMemoryCache.clear() }
@@ -1664,7 +1671,8 @@ private fun saveInsights(
     damaged: Set<String> = emptySet(),
     damagedScanned: Set<String> = emptySet(),
     analysisFailed: Map<String, Pair<Int, Long>> = emptyMap(),
-    placeFailed: Map<String, Pair<Int, Long>> = emptyMap()
+    placeFailed: Map<String, Pair<Int, Long>> = emptyMap(),
+    stageScanned: Set<String> = emptySet()
 ) {
     context.getSharedPreferences(INSIGHTS_PREFS, Context.MODE_PRIVATE).edit()
         .putStringSet("people", people)
@@ -1680,6 +1688,7 @@ private fun saveInsights(
         .putStringSet("damaged_scanned", damagedScanned)
         .putStringSet("analysis_failed", encodeFailedMarkers(analysisFailed))
         .putStringSet("place_failed", encodeFailedMarkers(placeFailed))
+        .putStringSet("stage_scanned", stageScanned)
         .commit()
 }
 
@@ -3290,6 +3299,41 @@ private fun indexingWorkerCount(context: Context, pendingSize: Int): Int {
 private fun indexingThreadsPerWorker(workerCount: Int): Int =
     max(1, Runtime.getRuntime().availableProcessors() / max(1, workerCount))
 
+private val STAGE_VERSIONS = linkedMapOf(
+    "people" to "yolo26n-1",
+    "screenshot" to "screen-1",
+    "anime" to "anime-1",
+    "animal" to "yolo26n-1",
+    "nima" to "nima-1",
+    "ocr" to "ocr12",
+    "face_embedding" to "edgeface-xxs-v24"
+)
+
+private val STAGE_DEPENDENTS = mapOf(
+    "people" to listOf("anime", "face_embedding"),
+    "face_embedding" to listOf("nima")
+)
+
+private fun stageMarker(stage: String, key: String): String =
+    stage + "@" + STAGE_VERSIONS.getValue(stage) + ":" + key
+
+private fun librarySignature(context: Context, items: List<MediaItem>): String {
+    val photos = items.filter { !it.video }
+    val videos = items.filter { it.video }.take(1500)
+    val lighterIndex = isMolaLighterIndexEnabled(context)
+    val locationGranted = Build.VERSION.SDK_INT < 29 ||
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_MEDIA_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+    var signatureHash = 1125899906842597L
+    for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
+    for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
+    return signatureHash.toString() + "|" + photos.size + "|" + videos.size +
+        "|" + locationGranted + if (lighterIndex) "|vision26-builtin" else "|vision26" +
+        "|stages:" + STAGE_VERSIONS.entries.joinToString(",") { it.key + "@" + it.value }
+}
+
 private val scanMutex = Mutex()
 
 suspend fun scanMediaInsights(
@@ -3345,11 +3389,7 @@ private suspend fun scanMediaInsightsLocked(
             context,
             Manifest.permission.ACCESS_MEDIA_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
-    var signatureHash = 1125899906842597L
-    for (item in photos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
-    for (item in videos) signatureHash = signatureHash * 31 + scanKey(item).hashCode()
-    val librarySignature = signatureHash.toString() + "|" + photos.size + "|" + videos.size +
-        "|" + locationGranted + if (lighterIndex) "|vision26-builtin" else "|vision26"
+    val librarySignature = librarySignature(context, items)
     val nowMs = System.currentTimeMillis()
     if (forceReindexKeys.isEmpty() &&
         prefs.getString("completed_signature", null) == librarySignature &&
@@ -3382,10 +3422,84 @@ private suspend fun scanMediaInsightsLocked(
     val placeScanned = prefs.getStringSet("place_scanned", emptySet()).orEmpty().toMutableSet()
     val damaged = prefs.getStringSet("damaged", emptySet()).orEmpty().toMutableSet()
     val damagedScanned = prefs.getStringSet("damaged_scanned", emptySet()).orEmpty().toMutableSet()
+    val stageScanned = prefs.getStringSet("stage_scanned", emptySet()).orEmpty().toMutableSet()
+    val legacyQrCacheFile = File(context.filesDir, "qr_codes_cache.txt")
+    val legacyQrTempFile = File(context.filesDir, "qr_codes_cache.tmp")
+    var legacyQrMigrated = false
+    if (legacyQrCacheFile.isFile || legacyQrTempFile.isFile ||
+        stageScanned.any { it.startsWith("qr@") }
+    ) {
+        val vetoedKeys = mutableSetOf<String>()
+        if (legacyQrCacheFile.isFile) {
+            runCatching {
+                legacyQrCacheFile.forEachLine { line ->
+                    val tab = line.indexOf('\t')
+                    if (tab <= 0 || line.substring(tab + 1).isBlank()) {
+                        return@forEachLine
+                    }
+                    val parts = line.substring(0, tab).split("|")
+                    if (parts.size == 3) {
+                        vetoedKeys.add(parts[0] + "|" + parts[2] + "|" + parts[1])
+                    }
+                }
+            }
+        }
+        val visionStages = setOf(
+            "people", "screenshot", "anime", "animal", "face_embedding", "nima"
+        )
+        stageScanned.removeAll { marker ->
+            marker.startsWith("qr@") ||
+                (marker.substringBefore('@') in visionStages &&
+                    marker.substringAfter(':') in vetoedKeys)
+        }
+        faceScanned.removeAll { marker ->
+            vetoedKeys.any { key ->
+                marker == "v26:" + key || marker == "v26-builtin:" + key ||
+                    marker == "analysis-v20:" + key ||
+                    marker == "analysis-v20-builtin:" + key
+            }
+        }
+        vetoedKeys.forEach { analysisFailed.remove(it) }
+        saveInsights(
+            context, people, pets, locations, faceScanned, locationScanned,
+            ocrScanned, placeScanned, damaged, damagedScanned,
+            analysisFailed, placeFailed, stageScanned
+        )
+        runCatching { legacyQrCacheFile.delete() }
+        runCatching { legacyQrTempFile.delete() }
+        legacyQrMigrated = true
+    }
+    val knownStageKeys = stageScanned.mapTo(mutableSetOf()) {
+        it.substringBefore('@') + "|" + it.substringAfter(':')
+    }
+    var stageMigrated = false
+    for (item in photos) {
+        val key = scanKey(item)
+        fun seed(stage: String, done: Boolean) {
+            if (done && stage + "|" + key !in knownStageKeys) {
+                stageScanned.add(stageMarker(stage, key))
+                knownStageKeys.add(stage + "|" + key)
+                stageMigrated = true
+            }
+        }
+        val visionDone = (faceMarkerPrefix + key) in faceScanned ||
+            (lighterIndex && ("v26:" + key) in faceScanned)
+        seed("people", visionDone)
+        seed("screenshot", visionDone)
+        seed("anime", visionDone)
+        seed("animal", visionDone)
+        seed("face_embedding", visionDone)
+        seed(
+            "nima",
+            (analysisMarkerPrefix + key) in faceScanned ||
+                (lighterIndex && ("analysis-v20:" + key) in faceScanned)
+        )
+        seed("ocr", "ocr12:" + key in ocrScanned)
+    }
     val forceItems = items.filter { scanKey(it) in forceReindexKeys }
     val forceUris = forceItems.map { it.uriString }.toSet()
 
-    var dirty = false
+    var dirty = stageMigrated || legacyQrMigrated
     if (forceItems.isNotEmpty()) {
         for (item in forceItems) {
             val key = scanKey(item)
@@ -3399,6 +3513,7 @@ private suspend fun scanMediaInsightsLocked(
             ocrTexts.remove(uri)
             placeNames.remove(uri)
             faceScanned.removeAll { it.endsWith(":" + key) }
+            stageScanned.removeAll { it.endsWith(":" + key) }
             ocrScanned.remove("ocr12:" + key)
             damagedScanned.remove("v3:" + key)
             locationScanned.remove(key)
@@ -3468,13 +3583,32 @@ private suspend fun scanMediaInsightsLocked(
             placeRetryAt > nowMs
         val damagedCached = ("v3:" + key) in damagedScanned
         val force = key in forceReindexKeys
-        if (force || !faceCached || !locationCached || !analysisCached ||
-            !ocrCached || !placeCached || !damagedCached
+        val missingStages = STAGE_VERSIONS.keys.filterTo(mutableSetOf()) { stage ->
+            stageMarker(stage, key) !in stageScanned
+        }
+        if (force) missingStages.addAll(STAGE_VERSIONS.keys)
+        val expandedStages = missingStages.toMutableSet()
+        var expanded = true
+        while (expanded) {
+            expanded = false
+            for (stage in expandedStages.toList()) {
+                if (expandedStages.addAll(STAGE_DEPENDENTS[stage].orEmpty())) {
+                    expanded = true
+                }
+            }
+        }
+        val visionStages = setOf("people", "screenshot", "anime", "animal", "face_embedding")
+        val facePending = force || !faceCached ||
+            expandedStages.any { it in visionStages }
+        val analysisPending = force || !analysisCached || "nima" in expandedStages
+        val ocrPending = force || !ocrCached || "ocr" in expandedStages
+        if (facePending || !locationCached || analysisPending ||
+            ocrPending || !placeCached || !damagedCached
         ) {
             pending += Pending(
-                item, key, face = force || !faceCached,
+                item, key, face = facePending,
                 location = force || !locationCached,
-                analysis = force || !analysisCached, ocr = force || !ocrCached,
+                analysis = analysisPending, ocr = ocrPending,
                 place = force || !placeCached,
                 damaged = force || !damagedCached
             )
@@ -3501,9 +3635,10 @@ private suspend fun scanMediaInsightsLocked(
             " cached=" + (photos.size - pending.size) + " total=" + photos.size
     )
     if (pending.isEmpty()) {
-        if (dirty) saveInsights(
+        if (dirty || stageMigrated) saveInsights(
             context, people, pets, locations, faceScanned, locationScanned,
-            ocrScanned, placeScanned, damaged, damagedScanned, analysisFailed, placeFailed
+            ocrScanned, placeScanned, damaged, damagedScanned, analysisFailed, placeFailed,
+            stageScanned
         )
         val cachedGroups = cachedPersonGroups(context)
             ?: personGroupsFor(context, loadFaceEmbeddings(context), embeddingsFromDisk = true)
@@ -3719,6 +3854,9 @@ private suspend fun scanMediaInsightsLocked(
                         ocrScanned.add("ocr12:" + work.key)
                         damagedScanned.add("v3:" + work.key)
                         locationScanned.add(work.key)
+                        for (stage in STAGE_VERSIONS.keys) {
+                            stageScanned.add(stageMarker(stage, work.key))
+                        }
                     } else {
                         analysisFailed[work.key] = count to System.currentTimeMillis()
                     }
@@ -3737,10 +3875,16 @@ private suspend fun scanMediaInsightsLocked(
                         }
                     }
                     faceScanned.add(faceMarkerPrefix + work.key)
+                    for (stage in listOf(
+                        "people", "screenshot", "anime", "animal", "face_embedding"
+                    )) {
+                        stageScanned.add(stageMarker(stage, work.key))
+                    }
                     if (vision.analysis != null) {
                         photoAnalysis[uri] = vision.analysis
                         analysisFailed.remove(work.key)
                         faceScanned.add(analysisMarkerPrefix + work.key)
+                        stageScanned.add(stageMarker("nima", work.key))
                     } else if (work.analysis) {
                         val count = (analysisFailed[work.key]?.first ?: 0) + 1
                         analysisFailed[work.key] =
@@ -3765,6 +3909,7 @@ private suspend fun scanMediaInsightsLocked(
                         )
                         analysisFailed.remove(work.key)
                         faceScanned.add(analysisMarkerPrefix + work.key)
+                        stageScanned.add(stageMarker("nima", work.key))
                     } else {
                         val count = (analysisFailed[work.key]?.first ?: 0) + 1
                         analysisFailed[work.key] =
@@ -3782,6 +3927,7 @@ private suspend fun scanMediaInsightsLocked(
                     if (normalized.isNotBlank()) ocrTexts[uri] = normalized
                     else ocrTexts.remove(uri)
                     ocrScanned.add("ocr12:" + work.key)
+                    stageScanned.add(stageMarker("ocr", work.key))
                 }
                 val placePoint = locations[uri] ?: if (item.lat != 0.0 || item.lng != 0.0) {
                     item.lat to item.lng
@@ -3860,7 +4006,7 @@ private suspend fun scanMediaInsightsLocked(
                     saveInsights(
                         context, people, pets, locations, faceScanned, locationScanned,
                         ocrScanned, placeScanned, damaged, damagedScanned,
-                        analysisFailed, placeFailed
+                        analysisFailed, placeFailed, stageScanned
                     )
                     saveFaceEmbeddings(context, embeddings)
                     savePhotoAnalysis(context, photoAnalysis)
@@ -3877,7 +4023,7 @@ private suspend fun scanMediaInsightsLocked(
                 saveInsights(
                     context, people, pets, locations, faceScanned, locationScanned,
                     ocrScanned, placeScanned, damaged, damagedScanned,
-                    analysisFailed, placeFailed
+                    analysisFailed, placeFailed, stageScanned
                 )
                 saveFaceEmbeddings(context, embeddings)
                 savePhotoAnalysis(context, photoAnalysis)

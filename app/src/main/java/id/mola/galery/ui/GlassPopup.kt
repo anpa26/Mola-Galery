@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.Color
@@ -72,11 +73,13 @@ fun GlassPopupButton(
     label: String,
     tintColor: Color?,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
             .height(44.dp)
+            .alpha(if (enabled) 1f else 0.4f)
             .liquidGlass(
                 RoundedCornerShape(50),
                 useLens = true,
@@ -90,7 +93,8 @@ fun GlassPopupButton(
             )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null
+                indication = null,
+                enabled = enabled
             ) { onClick() },
         contentAlignment = Alignment.Center
     ) {
@@ -342,6 +346,11 @@ fun ExtractedTextPopup(
     onCopyAgain: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val link = remember(text) {
+        Regex("""https?://[^\s]+|www\.[^\s]+""").find(text)?.value
+            ?.trimEnd('.', ',', ')', ']', '}')
+    }
     if (visible) BackHandler { onDismiss() }
     AnimatedVisibility(
         visible = visible,
@@ -434,10 +443,29 @@ fun ExtractedTextPopup(
                             modifier = Modifier.weight(1f)
                         ) { onDismiss() }
                         GlassPopupButton(
-                            label = "Copy Again",
-                            tintColor = Color(0xFF0055D4),
+                            label = if (copied) "Copy Again" else "Copy",
+                            tintColor = if (link == null) Color(0xFF0055D4) else null,
                             modifier = Modifier.weight(1f)
                         ) { onCopyAgain() }
+                        if (link != null) {
+                            GlassPopupButton(
+                                label = "Open",
+                                tintColor = Color(0xFF0055D4),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                onDismiss()
+                                val url = if (link.startsWith("www.", true)) {
+                                    "https://" + link
+                                } else {
+                                    link
+                                }
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
