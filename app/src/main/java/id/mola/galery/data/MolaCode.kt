@@ -507,8 +507,11 @@ object MolaVault {
         check(temp.renameTo(target))
     }
 
-    fun loadEntries(context: Context): List<VaultEntry> {
-        val key = MolaCodeSession.vaultKey ?: return emptyList()
+    fun loadEntries(context: Context): List<VaultEntry> =
+        loadEntriesStrict(context).orEmpty()
+
+    private fun loadEntriesStrict(context: Context): List<VaultEntry>? {
+        val key = MolaCodeSession.vaultKey ?: return null
         val file = indexFile(context)
         if (!file.isFile) return emptyList()
         return runCatching {
@@ -546,7 +549,7 @@ object MolaVault {
             val existing = entries.filter { entryFile(context, it.id).isFile }
             if (existing.size != entries.size) encryptIndex(context, existing)
             existing
-        }.getOrDefault(emptyList())
+        }.getOrNull()
     }
 
     private fun saveEntries(context: Context, entries: List<VaultEntry>) {
@@ -924,14 +927,17 @@ object MolaVault {
 
     private fun decryptToNormal(context: Context, kind: String?): Boolean {
         if (!MolaCodeSession.unlocked) return false
-        val entries = loadEntries(context)
-            .filter { kind == null || it.kind == kind }
+        val indexed = loadEntriesStrict(context) ?: return false
+        val entries = indexed.filter { kind == null || it.kind == kind }
+        var allRestored = true
         for (entry in entries) {
             if (!isEntryActive(context, entry)) {
                 entryFile(context, entry.id).delete()
                 pendingFile(context, entry.id).delete()
                 clearCacheFor(context, entry.id)
-                saveEntries(context, loadEntries(context).filterNot { it.id == entry.id })
+                runCatching {
+                    saveEntries(context, loadEntries(context).filterNot { it.id == entry.id })
+                }
                 continue
             }
             val normalName = if (entry.kind == "hidden") {
@@ -939,9 +945,17 @@ object MolaVault {
             } else {
                 molaTrashName(entry.name)
             }
-            if (!restoreEntryAs(context, entry.id, normalName)) return false
+            if (!restoreEntryAs(context, entry.id, normalName)) allRestored = false
         }
+        if (!allRestored) return false
         if (kind == null) {
+            val remaining = loadEntriesStrict(context) ?: return false
+            if (remaining.isNotEmpty()) return false
+            if (indexFile(context).isFile) {
+                vaultDir(context).listFiles()
+                    ?.filter { it.name.endsWith(".molaenc") }
+                    ?.forEach { it.delete() }
+            }
             if (hasEncryptedEntries(context)) return false
             clearDecryptedCache(context)
             indexFile(context).delete()
@@ -954,58 +968,80 @@ object MolaVault {
         return restoreEntryAs(context, id, entry.name)
     }
 
+    private fun restoreRelativePath(entry: VaultEntry): String {
+        val fallback = if (entry.video) "Movies/Mola Galery" else "Pictures/Mola Galery"
+        val path = entry.relativePath.trim().trim('/')
+        if (path.isBlank()) return fallback
+        val primary = path.substringBefore('/')
+        val allowed = if (entry.video) {
+            listOf("DCIM", "Movies", "Pictures")
+        } else {
+            listOf("DCIM", "Pictures")
+        }
+        return if (allowed.any { it.equals(primary, ignoreCase = true) }) path else fallback
+    }
+
     private fun restoreEntryAs(context: Context, id: String, displayName: String): Boolean {
         if (!MolaCodeSession.unlocked) return false
         val entry = loadEntries(context).firstOrNull { it.id == id } ?: return false
-        return runCatching {
-            val collection = if (entry.video) {
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            } else {
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            }
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-                put(MediaStore.MediaColumns.MIME_TYPE, entry.mimeType)
-                if (entry.dateTakenMillis > 0) {
-                    put(MediaStore.MediaColumns.DATE_TAKEN, entry.dateTakenMillis)
+        val fallbackPath = if (entry.video) "Movies/Mola Galery" else "Pictures/Mola Galery"
+        val attempts = listOf(
+            restoreRelativePath(entry) to true,
+            fallbackPath to true,
+            fallbackPath to false
+        ).distinct()
+        for ((relativePath, includeDate) in attempts) {
+            val restored = runCatching {
+                val collection = if (entry.video) {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                 }
-                if (Build.VERSION.SDK_INT >= 29) {
-                    put(
-                        MediaStore.MediaColumns.RELATIVE_PATH,
-                        entry.relativePath.ifBlank {
-                            if (entry.video) "Movies/Mola Galery" else "Pictures/Mola Galery"
-                        }
-                    )
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
-            }
-            val newUri = context.contentResolver.insert(collection, values) ?: error("insert failed")
-            try {
-                val sha256 = entryFile(context, id).inputStream().use { input ->
-                    context.contentResolver.openOutputStream(newUri)?.use { output ->
-                        decryptStream(input, output)
-                    } ?: error("cannot write media")
-                }
-                check(MessageDigest.isEqual(
-                    sha256.toByteArray(Charsets.UTF_8),
-                    entry.sha256.toByteArray(Charsets.UTF_8)
-                ))
-                if (Build.VERSION.SDK_INT >= 29) {
-                    val done = ContentValues().apply {
-                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, entry.mimeType)
+                    if (includeDate && entry.dateTakenMillis > 0) {
+                        put(MediaStore.MediaColumns.DATE_TAKEN, entry.dateTakenMillis)
                     }
-                    check(context.contentResolver.update(newUri, done, null, null) > 0)
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
                 }
-            } catch (error: Exception) {
-                runCatching { context.contentResolver.delete(newUri, null, null) }
-                throw error
-            }
-            entryFile(context, id).delete()
-            pendingFile(context, id).delete()
-            clearCacheFor(context, id)
-            saveEntries(context, loadEntries(context).filterNot { it.id == id })
-            true
-        }.getOrDefault(false)
+                val newUri = context.contentResolver.insert(collection, values)
+                    ?: error("insert failed")
+                try {
+                    val sha256 = entryFile(context, id).inputStream().use { input ->
+                        context.contentResolver.openOutputStream(newUri)?.use { output ->
+                            decryptStream(input, output)
+                        } ?: error("cannot write media")
+                    }
+                    check(MessageDigest.isEqual(
+                        sha256.toByteArray(Charsets.UTF_8),
+                        entry.sha256.toByteArray(Charsets.UTF_8)
+                    ))
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val done = ContentValues().apply {
+                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        }
+                        check(context.contentResolver.update(newUri, done, null, null) > 0)
+                    }
+                } catch (error: Exception) {
+                    val removed = runCatching {
+                        context.contentResolver.delete(newUri, null, null) > 0
+                    }.getOrDefault(false)
+                    if (!removed) return false
+                    throw error
+                }
+                entryFile(context, id).delete()
+                pendingFile(context, id).delete()
+                clearCacheFor(context, id)
+                saveEntries(context, loadEntries(context).filterNot { it.id == id })
+                true
+            }.getOrDefault(false)
+            if (restored) return true
+        }
+        return false
     }
 
     fun deleteEntry(context: Context, id: String): Boolean {

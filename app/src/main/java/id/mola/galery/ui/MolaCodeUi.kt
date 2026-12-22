@@ -282,7 +282,11 @@ private fun MolaCodePad(
                         onDone()
                     } else {
                         entered = ""
-                        error = "Incorrect code or decryption failed. Try again."
+                        error = if (verified) {
+                            "Decryption failed. Encrypted files were kept. Try again."
+                        } else {
+                            "Incorrect code. Try again."
+                        }
                     }
                 }
             }
