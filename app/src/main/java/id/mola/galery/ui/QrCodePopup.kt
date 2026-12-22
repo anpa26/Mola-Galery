@@ -226,8 +226,10 @@ fun QrCodePopup(
             .padding(horizontal = 28.dp, vertical = 24.dp),
         contentAlignment = Alignment.Center
     ) {
+        val popupProgress = rememberFluidPopupProgress(true)
         Column(
             modifier = Modifier
+                .fluidGlassPopup(popupProgress, androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.5f))
                 .widthIn(max = 380.dp)
                 .fillMaxWidth()
                 .heightIn(max = 640.dp)
@@ -236,7 +238,8 @@ fun QrCodePopup(
                     RoundedCornerShape(28.dp),
                     useLens = false,
                     tintAlpha = 0.62f,
-                    blurDp = 8f
+                    blurDp = 8f,
+                    transition = popupProgress
                 )
                 .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                 .clickable(

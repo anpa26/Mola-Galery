@@ -179,11 +179,6 @@ fun widgetSizeDp(
     return fallbackWidth to fallbackHeight
 }
 
-fun showWidgetLabel(context: Context): Boolean {
-    return context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-        .getBoolean("show_widget_name", true)
-}
-
 enum class WidgetTextPlacement {
     INSIDE,
     BELOW,
@@ -199,11 +194,57 @@ enum class WidgetTextSize(val sp: Float) {
 const val WIDGET_DEFAULT_TEXT = "Mola Galery"
 const val WIDGET_MAX_TEXT_LENGTH = 32
 
+private val legacyWidgetTextMigrationLock = Any()
+
+private fun migrateLegacyWidgetTextPlacement(context: Context, requestedWidgetId: Int) {
+    synchronized(legacyWidgetTextMigrationLock) {
+        val appContext = context.applicationContext
+        val legacyPreferences = appContext.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        if (!legacyPreferences.contains("show_widget_name")) return
+        val placement = if (legacyPreferences.getBoolean("show_widget_name", true)) {
+            WidgetTextPlacement.BELOW
+        } else {
+            WidgetTextPlacement.NONE
+        }
+        val manager = AppWidgetManager.getInstance(appContext)
+        val widgetIds = mutableSetOf<Int>()
+        var providersLoaded = true
+        listOf(
+            MediaWidgetSmallProvider::class.java,
+            MediaWidgetLargeProvider::class.java,
+            MediaWidgetWideProvider::class.java
+        ).forEach { provider ->
+            runCatching {
+                manager.getAppWidgetIds(ComponentName(appContext, provider))
+            }.onSuccess { ids ->
+                widgetIds.addAll(ids.toList())
+            }.onFailure {
+                providersLoaded = false
+            }
+        }
+        if (requestedWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            widgetIds.add(requestedWidgetId)
+        }
+        val widgetPreferences = appContext.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
+        val editor = widgetPreferences.edit()
+        widgetIds.forEach { widgetId ->
+            if (!widgetPreferences.contains("label_placement_$widgetId")) {
+                editor.putString("label_placement_$widgetId", placement.name)
+            }
+        }
+        editor.apply()
+        if (providersLoaded) {
+            legacyPreferences.edit().remove("show_widget_name").apply()
+        }
+    }
+}
+
 fun loadWidgetTextPlacement(context: Context, widgetId: Int): WidgetTextPlacement {
+    migrateLegacyWidgetTextPlacement(context, widgetId)
     val stored = context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
         .getString("label_placement_$widgetId", null)
     return WidgetTextPlacement.entries.firstOrNull { it.name == stored }
-        ?: if (showWidgetLabel(context)) WidgetTextPlacement.BELOW else WidgetTextPlacement.NONE
+        ?: WidgetTextPlacement.BELOW
 }
 
 fun loadWidgetCustomText(context: Context, widgetId: Int): String {
@@ -323,15 +364,6 @@ private fun scheduleWidgetVideoStop(context: Context, widgetId: Int, delayMs: Lo
             pending
         )
     }
-}
-
-fun clearWidgetTextPlacements(context: Context) {
-    val prefs = context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
-    val editor = prefs.edit()
-    prefs.all.keys
-        .filter { it.startsWith("label_placement_") }
-        .forEach { editor.remove(it) }
-    editor.apply()
 }
 
 fun widgetContentSizeDp(

@@ -58,6 +58,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -159,8 +162,6 @@ import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import java.io.File
 import id.mola.galery.data.AiEraserModel
-import id.mola.galery.clearWidgetTextPlacements
-import id.mola.galery.updateAllMediaWidgets
 import id.mola.galery.data.FeatureModel
 import id.mola.galery.data.StabilizerModel
 import id.mola.galery.data.IndexingModel
@@ -395,6 +396,10 @@ fun MolaScreen() {
     var contextPeopleOpen by remember { mutableStateOf(false) }
     var contextMovePersonOpen by remember { mutableStateOf(false) }
     var contextRatingOpen by remember { mutableStateOf(false) }
+    var contextPeopleAnchor by remember { mutableStateOf<IntRect?>(null) }
+    var contextMovePersonAnchor by remember { mutableStateOf<IntRect?>(null) }
+    var contextWallpaperAnchor by remember { mutableStateOf<IntRect?>(null) }
+    var contextRatingAnchor by remember { mutableStateOf<IntRect?>(null) }
     var inCollections by remember { mutableStateOf(false) }
     var collectionsDetail by remember { mutableStateOf(false) }
     var collectionsSectionPageOpen by remember { mutableStateOf(false) }
@@ -430,6 +435,10 @@ fun MolaScreen() {
     var selectMenuOpen by remember { mutableStateOf(false) }
     var selectRatingOpen by remember { mutableStateOf(false) }
     var selectPeopleOpen by remember { mutableStateOf(false) }
+    var filterSubmenuAnchor by remember { mutableStateOf<IntRect?>(null) }
+    var selectPeopleAnchor by remember { mutableStateOf<IntRect?>(null) }
+    var selectMovePersonAnchor by remember { mutableStateOf<IntRect?>(null) }
+    var selectRatingAnchor by remember { mutableStateOf<IntRect?>(null) }
     var selectMovePersonOpen by remember { mutableStateOf(false) }
     val preferences = remember { context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE) }
     var collectionsCardSize by remember { mutableIntStateOf(preferences.getInt("collections_size", 1)) }
@@ -440,9 +449,6 @@ fun MolaScreen() {
     var loopVideo by remember { mutableStateOf(preferences.getBoolean("loop_video", true)) }
     var showRatingControls by remember {
         mutableStateOf(preferences.getBoolean("show_rating_controls", false))
-    }
-    var showWidgetName by remember {
-        mutableStateOf(preferences.getBoolean("show_widget_name", true))
     }
     var mediaRatings by remember { mutableStateOf(loadMediaRatings(context)) }
     var mediaInfoMetadata by remember { mutableStateOf(loadMediaInfoMetadata(context)) }
@@ -1024,9 +1030,6 @@ fun MolaScreen() {
     LaunchedEffect(loopVideo) { preferences.edit().putBoolean("loop_video", loopVideo).apply() }
     LaunchedEffect(showRatingControls) {
         preferences.edit().putBoolean("show_rating_controls", showRatingControls).apply()
-    }
-    LaunchedEffect(showWidgetName) {
-        preferences.edit().putBoolean("show_widget_name", showWidgetName).apply()
     }
     LaunchedEffect(hideDamagedFiles) {
         preferences.edit().putBoolean("hide_damaged_files", hideDamagedFiles).apply()
@@ -2275,13 +2278,6 @@ fun MolaScreen() {
                     onLoopVideoChange = { loopVideo = it },
                     showRatingControls = showRatingControls,
                     onShowRatingControlsChange = { showRatingControls = it },
-                    showWidgetName = showWidgetName,
-                    onShowWidgetNameChange = {
-                        showWidgetName = it
-                        preferences.edit().putBoolean("show_widget_name", it).apply()
-                        clearWidgetTextPlacements(context)
-                        updateAllMediaWidgets(context)
-                    },
                     hideDamagedFiles = hideDamagedFiles,
                     onHideDamagedFilesChange = { hideDamagedFiles = it },
                     hideDuplicateFiles = hideDuplicateFiles,
@@ -2525,17 +2521,19 @@ fun MolaScreen() {
             }
             AnimatedVisibility(
                 visible = selectMenuOpen,
-                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(240)),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(top = 8.dp, end = 96.dp)
             ) {
+                val menuProgress = rememberFluidPopupProgress(selectMenuOpen)
                 Column(
                     modifier = Modifier
+                        .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                         .width(262.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = menuProgress)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .heightIn(max = 520.dp)
                         .verticalScroll(rememberScrollState())
@@ -2599,10 +2597,12 @@ fun MolaScreen() {
                                 panah = true,
                                 icon = {
                                     PersonIcon(AppTheme.text, Modifier.size(17.dp))
+                                },
+                                onClickAt = { anchor ->
+                                    selectPeopleAnchor = anchor
+                                    selectPeopleOpen = true
                                 }
-                            ) {
-                                selectPeopleOpen = true
-                            }
+                            ) {}
                         }
                     }
                     if (showRatingControls && selectedUris.isNotEmpty()) {
@@ -2612,9 +2612,11 @@ fun MolaScreen() {
                                 modifier = Modifier.size(17.dp),
                                 filled = true
                             )
-                        }) {
+                        },
+                        onClickAt = { anchor ->
+                            selectRatingAnchor = anchor
                             selectRatingOpen = true
-                        }
+                        }) {}
                     }
                     MenuRow("Deselect All", false, icon = {
                         CloseIcon(AppTheme.text, Modifier.size(15.dp))
@@ -2637,17 +2639,19 @@ fun MolaScreen() {
             }
             AnimatedVisibility(
                 visible = filterMenuOpen,
-                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(240)),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(top = 8.dp, end = 96.dp)
             ) {
+                val menuProgress = rememberFluidPopupProgress(filterMenuOpen)
                 Column(
                     modifier = Modifier
+                        .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                         .width(262.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = menuProgress)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(10.dp)
                 ) {
@@ -2789,9 +2793,11 @@ fun MolaScreen() {
                             }
                             MenuRow("Media Types", false, panah = true, icon = {
                                 VideoCameraIcon(AppTheme.text, Modifier.size(19.dp))
-                            }) {
+                            },
+                            onClickAt = { anchor ->
+                                filterSubmenuAnchor = anchor
                                 submenuIndex = 1
-                            }
+                            }) {}
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2801,9 +2807,11 @@ fun MolaScreen() {
                             )
                             MenuRow("View Options", false, panah = true, icon = {
                                 LibraryIcon(AppTheme.text, Modifier.size(19.dp))
-                            }) {
+                            },
+                            onClickAt = { anchor ->
+                                filterSubmenuAnchor = anchor
                                 submenuIndex = 2
-                            }
+                            }) {}
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2817,46 +2825,31 @@ fun MolaScreen() {
                                     Modifier.size(19.dp),
                                     filled = ratingFilter > 0
                                 )
-                            }) {
+                            },
+                            onClickAt = { anchor ->
+                                filterSubmenuAnchor = anchor
                                 submenuIndex = 3
-                            }
+                            }) {}
                         }
                     }
                 }
             }
 
-            if (submenuIndex != 0) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { submenuIndex = 0 }
-                )
-            }
             var lastSubmenuIndex by remember { mutableIntStateOf(1) }
             if (submenuIndex != 0) lastSubmenuIndex = submenuIndex
-            AnimatedVisibility(
+            StackedGlassPopup(
                 visible = submenuIndex != 0,
-                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(
-                        top = when (lastSubmenuIndex) {
-                            1 -> 327.dp
-                            2 -> 375.dp
-                            else -> 423.dp
-                        },
-                        end = 96.dp
-                    )
-            ) {
+                anchor = filterSubmenuAnchor,
+                widthDp = 262,
+                estimatedHeightDp = when (lastSubmenuIndex) { 1 -> 208; 2 -> 631; else -> 302 },
+                horizontalInsetDp = 10,
+                verticalInsetDp = 10,
+                onDismiss = { submenuIndex = 0 }
+            ) { progress ->
                 Column(
                     modifier = Modifier
                         .width(262.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = progress)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(10.dp)
                 ) {
@@ -3412,15 +3405,25 @@ fun MolaScreen() {
                             }
                             if (!menuItem.video) {
                                 ContextMenuDivider()
-                                ContextMenuRow("Add to People & Pets", false, { PersonIcon(AppTheme.text, Modifier.size(20.dp)) }) {
-                                    contextPeopleOpen = true
-                                }
+                                ContextMenuRow(
+                                    "Add to People & Pets", false,
+                                    { PersonIcon(AppTheme.text, Modifier.size(20.dp)) },
+                                    onClickAt = { anchor ->
+                                        contextPeopleAnchor = anchor
+                                        contextPeopleOpen = true
+                                    }
+                                ) {}
                             }
                             if (!menuItem.video) {
                                 ContextMenuDivider()
-                                ContextMenuRow("Set as Wallpaper", false, { LibraryIcon(AppTheme.text, Modifier.size(20.dp)) }) {
-                                    contextWallpaperOpen = true
-                                }
+                                ContextMenuRow(
+                                    "Set as Wallpaper", false,
+                                    { LibraryIcon(AppTheme.text, Modifier.size(20.dp)) },
+                                    onClickAt = { anchor ->
+                                        contextWallpaperAnchor = anchor
+                                        contextWallpaperOpen = true
+                                    }
+                                ) {}
                             }
                             if (!menuItem.video) {
                                 ContextMenuDivider()
@@ -3440,9 +3443,14 @@ fun MolaScreen() {
                             }
                             if (menuItem.video) {
                                 ContextMenuDivider()
-                                ContextMenuRow("Set Live Wallpaper", false, { PlayIcon(AppTheme.text, Modifier.size(20.dp)) }) {
-                                    contextWallpaperOpen = true
-                                }
+                                ContextMenuRow(
+                                    "Set Live Wallpaper", false,
+                                    { PlayIcon(AppTheme.text, Modifier.size(20.dp)) },
+                                    onClickAt = { anchor ->
+                                        contextWallpaperAnchor = anchor
+                                        contextWallpaperOpen = true
+                                    }
+                                ) {}
                             }
                             if (menuItem.video) {
                                 ContextMenuDivider()
@@ -3475,9 +3483,12 @@ fun MolaScreen() {
                                             filled = true
                                         )
                                     }
-                                ) {
-                                    contextRatingOpen = true
-                                }
+                                ,
+                                    onClickAt = { anchor ->
+                                        contextRatingAnchor = anchor
+                                        contextRatingOpen = true
+                                    }
+                                ) {}
                             }
                             ContextMenuDivider()
                             ContextMenuRow("Remove", true, { TrashIcon(Color(0xFFFF6B61), Modifier.size(20.dp)) }) {
@@ -3494,26 +3505,22 @@ fun MolaScreen() {
                         }
                     }
 
-                    if (contextPeopleOpen && !menuItem.video) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    contextPeopleOpen = false
-                                }
-                        )
-                        AnimatedVisibility(
+                    if (!menuItem.video) {
+                        StackedGlassPopup(
                             visible = contextPeopleOpen,
-                            enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                            exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                            modifier = Modifier.align(Alignment.Center)
-                        ) {
+                            anchor = contextPeopleAnchor,
+                            widthDp = 270,
+                            estimatedHeightDp = 220,
+                            horizontalInsetDp = 0,
+                            verticalInsetDp = 0,
+                            onDismiss = { contextPeopleOpen = false }
+                        ) { progress ->
                             Column(
                                 modifier = Modifier
                                     .width(270.dp)
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
+                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false, transition = progress)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             ) {
@@ -3560,31 +3567,29 @@ fun MolaScreen() {
                                         if (currentGroup != null) "Move to Person" else "Add to Person",
                                         false,
                                         { PersonIcon(AppTheme.text, Modifier.size(20.dp)) }
-                                    ) {
-                                        contextMovePersonOpen = true
-                                    }
+                                    ,
+                                        onClickAt = { anchor ->
+                                            contextMovePersonAnchor = anchor
+                                            contextMovePersonOpen = true
+                                        }
+                                    ) {}
                                 }
                             }
                         }
                     }
-                    if (contextWallpaperOpen) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    contextWallpaperOpen = false
-                                }
-                        )
-                        AnimatedVisibility(
+                        StackedGlassPopup(
                             visible = contextWallpaperOpen,
-                            enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                            exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                            modifier = Modifier.align(Alignment.Center)
-                        ) {
+                            anchor = contextWallpaperAnchor,
+                            widthDp = 270,
+                            estimatedHeightDp = 120,
+                            horizontalInsetDp = 0,
+                            verticalInsetDp = 0,
+                            onDismiss = { contextWallpaperOpen = false }
+                        ) { progress ->
                             Column(
                                 modifier = Modifier
                                     .width(270.dp)
-                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
+                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false, transition = progress)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             ) {
@@ -3620,27 +3625,22 @@ fun MolaScreen() {
                                 }
                             }
                         }
-                    }
-                    if (contextMovePersonOpen && !menuItem.video) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    contextMovePersonOpen = false
-                                }
-                        )
-                        AnimatedVisibility(
+                    if (!menuItem.video) {
+                        StackedGlassPopup(
                             visible = contextMovePersonOpen,
-                            enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                            exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                            modifier = Modifier.align(Alignment.Center)
-                        ) {
+                            anchor = contextMovePersonAnchor,
+                            widthDp = 270,
+                            estimatedHeightDp = 320,
+                            horizontalInsetDp = 0,
+                            verticalInsetDp = 0,
+                            onDismiss = { contextMovePersonOpen = false }
+                        ) { progress ->
                             Column(
                                 modifier = Modifier
                                     .width(270.dp)
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
+                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false, transition = progress)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             ) {
@@ -3671,7 +3671,7 @@ fun MolaScreen() {
                             }
                         }
                     }
-                    if (contextRatingOpen && showRatingControls) {
+                    if (showRatingControls) {
                         val currentRating = mediaRatings[menuItem.uriString] ?: 0
                         fun applyContextRating(rating: Int) {
                             val updated = mediaRatings.toMutableMap()
@@ -3684,19 +3684,15 @@ fun MolaScreen() {
                             saveMediaRatings(context, updated)
                             contextRatingOpen = false
                         }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    contextRatingOpen = false
-                                }
-                        )
-                        AnimatedVisibility(
+                        StackedGlassPopup(
                             visible = contextRatingOpen,
-                            enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                            exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                            modifier = Modifier.align(Alignment.Center)
-                        ) {
+                            anchor = contextRatingAnchor,
+                            widthDp = 270,
+                            estimatedHeightDp = 340,
+                            horizontalInsetDp = 0,
+                            verticalInsetDp = 0,
+                            onDismiss = { contextRatingOpen = false }
+                        ) { progress ->
                             Column(
                                 modifier = Modifier
                                     .width(270.dp)
@@ -3704,8 +3700,7 @@ fun MolaScreen() {
                                         RoundedCornerShape(28.dp),
                                         useLens = false,
                                         tintAlpha = 0.52f,
-                                        brightness = -0.12f
-                                    )
+                                        brightness = -0.12f, transition = progress)
                                     .border(
                                         0.5.dp,
                                         Color.White.copy(alpha = 0.22f),
@@ -3944,7 +3939,7 @@ fun MolaScreen() {
                 if (showSelectedOpen && selectedUris.isEmpty()) showSelectedOpen = false
             }
 
-            if ((selectPeopleOpen || selectMovePersonOpen) && selectedUris.isNotEmpty()) {
+            if (selectedUris.isNotEmpty()) {
                 val selectedPhotoUris = visibleItems
                     .filter { it.uri in selectedUris && !it.video }
                     .map { it.uriString }
@@ -3968,30 +3963,21 @@ fun MolaScreen() {
                             selectedUris = emptySet()
                         }
                     }
-                    if (selectPeopleOpen) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { selectPeopleOpen = false }
-                        )
-                        AnimatedVisibility(
+                        StackedGlassPopup(
                             visible = selectPeopleOpen,
-                            enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                            exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .statusBarsPadding()
-                                .padding(top = 190.dp, end = 96.dp)
-                        ) {
+                            anchor = selectPeopleAnchor,
+                            widthDp = 262,
+                            estimatedHeightDp = 190,
+                            horizontalInsetDp = 10,
+                            verticalInsetDp = 10,
+                            onDismiss = { selectPeopleOpen = false }
+                        ) { progress ->
                             Column(
                                 modifier = Modifier
                                     .width(262.dp)
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                                    .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = progress)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                                     .padding(10.dp)
@@ -4025,37 +4011,30 @@ fun MolaScreen() {
                                         icon = {
                                             PersonIcon(AppTheme.text, Modifier.size(17.dp))
                                         }
-                                    ) {
-                                        selectMovePersonOpen = true
-                                    }
+                                    ,
+                                        onClickAt = { anchor ->
+                                            selectMovePersonAnchor = anchor
+                                            selectMovePersonOpen = true
+                                        }
+                                    ) {}
                                 }
                             }
                         }
-                    }
-                    if (selectMovePersonOpen) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { selectMovePersonOpen = false }
-                        )
-                        AnimatedVisibility(
+                        StackedGlassPopup(
                             visible = selectMovePersonOpen,
-                            enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                            exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .statusBarsPadding()
-                                .padding(top = 280.dp, end = 96.dp)
-                        ) {
+                            anchor = selectMovePersonAnchor,
+                            widthDp = 262,
+                            estimatedHeightDp = 320,
+                            horizontalInsetDp = 10,
+                            verticalInsetDp = 10,
+                            onDismiss = { selectMovePersonOpen = false }
+                        ) { progress ->
                             Column(
                                 modifier = Modifier
                                     .width(262.dp)
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                                    .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = progress)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                                     .padding(10.dp)
@@ -4076,10 +4055,9 @@ fun MolaScreen() {
                                 }
                             }
                         }
-                    }
                 }
             }
-            if (selectRatingOpen && selectedUris.isNotEmpty()) {
+            if (selectedUris.isNotEmpty()) {
                 val selectedRatings = selectedUris.map {
                     mediaRatings[it.toString()] ?: 0
                 }
@@ -4100,23 +4078,15 @@ fun MolaScreen() {
                     saveMediaRatings(context, updated)
                     selectRatingOpen = false
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { selectRatingOpen = false }
-                )
-                AnimatedVisibility(
+                StackedGlassPopup(
                     visible = selectRatingOpen,
-                    enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                    exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 96.dp, end = 96.dp)
-                ) {
+                    anchor = selectRatingAnchor,
+                    widthDp = 262,
+                    estimatedHeightDp = 320,
+                    horizontalInsetDp = 10,
+                    verticalInsetDp = 10,
+                    onDismiss = { selectRatingOpen = false }
+                ) { progress ->
                     Column(
                         modifier = Modifier
                             .width(262.dp)
@@ -4124,8 +4094,7 @@ fun MolaScreen() {
                                 RoundedCornerShape(28.dp),
                                 useLens = false,
                                 tintAlpha = 0.52f,
-                                brightness = -0.12f
-                            )
+                                brightness = -0.12f, transition = progress)
                             .border(
                                 0.5.dp,
                                 Color.White.copy(alpha = 0.22f),
@@ -4440,14 +4409,34 @@ fun MenuRow(
     selected: Boolean,
     panah: Boolean = false,
     icon: (@Composable () -> Unit)? = null,
+    onClickAt: ((IntRect) -> Unit)? = null,
     onClick: () -> Unit
 ) {
+    var rowAnchor by remember { mutableStateOf<IntRect?>(null) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(47.dp)
+            .then(
+                if (onClickAt != null) {
+                    Modifier.onGloballyPositioned { coordinates ->
+                        val position = coordinates.positionInRoot()
+                        rowAnchor = IntRect(
+                            position.x.toInt(),
+                            position.y.toInt(),
+                            position.x.toInt() + coordinates.size.width,
+                            position.y.toInt() + coordinates.size.height
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clip(RoundedCornerShape(15.dp))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                val anchor = rowAnchor
+                if (onClickAt != null && anchor != null) onClickAt(anchor) else onClick()
+            }
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -5951,8 +5940,6 @@ fun CollectionsOverlay(
     onLoopVideoChange: (Boolean) -> Unit,
     showRatingControls: Boolean,
     onShowRatingControlsChange: (Boolean) -> Unit,
-    showWidgetName: Boolean,
-    onShowWidgetNameChange: (Boolean) -> Unit,
     hideDamagedFiles: Boolean,
     onHideDamagedFilesChange: (Boolean) -> Unit,
     hideDuplicateFiles: Boolean,
@@ -6101,17 +6088,19 @@ fun CollectionsOverlay(
     }
     AnimatedVisibility(
         visible = collectionsMenuOpen,
-        enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-        exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(240)),
         modifier = Modifier
             .align(Alignment.TopEnd)
             .statusBarsPadding()
             .padding(top = 8.dp, end = 68.dp)
     ) {
+        val menuProgress = rememberFluidPopupProgress(collectionsMenuOpen)
         Column(
             modifier = Modifier
+                .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                 .width(240.dp)
-                .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = menuProgress)
                 .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                 .padding(10.dp)
         ) {
@@ -6303,13 +6292,6 @@ fun CollectionsOverlay(
             SettingsRow("Show Rating Controls", showRatingControls, onShowRatingControlsChange, profileSheetBackdrop)
             Text(
                 text = "Add Rating to the three-dot menu in the viewer, select mode, and the press-and-hold grid menu so you can rate photos and videos from 1 to 5 stars.",
-                color = GrayColor,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
-            )
-            SettingsRow("Show Mola Galery on Widgets", showWidgetName, onShowWidgetNameChange, profileSheetBackdrop)
-            Text(
-                text = "Show the Mola Galery name below the picture on home screen widgets. While cropping a widget you can move the text inside it, hide it, or use your own text.",
                 color = GrayColor,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
@@ -7384,13 +7366,33 @@ fun ContextMenuRow(
     name: String,
     destructive: Boolean,
     icon: @Composable () -> Unit,
+    onClickAt: ((IntRect) -> Unit)? = null,
     onClick: () -> Unit
 ) {
+    var rowAnchor by remember { mutableStateOf<IntRect?>(null) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .then(
+                if (onClickAt != null) {
+                    Modifier.onGloballyPositioned { coordinates ->
+                        val position = coordinates.positionInRoot()
+                        rowAnchor = IntRect(
+                            position.x.toInt(),
+                            position.y.toInt(),
+                            position.x.toInt() + coordinates.size.width,
+                            position.y.toInt() + coordinates.size.height
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                val anchor = rowAnchor
+                if (onClickAt != null && anchor != null) onClickAt(anchor) else onClick()
+            }
             .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

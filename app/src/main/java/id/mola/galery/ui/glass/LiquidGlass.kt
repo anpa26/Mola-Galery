@@ -103,7 +103,8 @@ fun Modifier.liquidGlass(
     highlightAlpha: Float = 1f,
     exportedBackdrop: LayerBackdrop? = null,
     showShadow: Boolean = true,
-    pressEffect: Boolean = false
+    pressEffect: Boolean = false,
+    transition: Float = 1f
 ): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     var touchPosition by remember { mutableStateOf(Offset.Zero) }
@@ -130,7 +131,8 @@ fun Modifier.liquidGlass(
         tintColor,
         highlightAlpha,
         exportedBackdrop,
-        showShadow
+        showShadow,
+        transition
     )
     if (!pressEffect) {
         return@composed base
@@ -193,12 +195,13 @@ private fun Modifier.liquidGlassBase(
     tintColor: Color? = null,
     highlightAlpha: Float = 1f,
     exportedBackdrop: LayerBackdrop? = null,
-    showShadow: Boolean = true
+    showShadow: Boolean = true,
+    transition: Float = 1f
 ): Modifier {
     val light = light || !AppTheme.dark
     if (!glassSupported()) {
         return background(
-            tintColor?.copy(alpha = tintAlpha ?: 0.80f)
+            tintColor?.copy(alpha = (tintAlpha ?: 0.80f) * (0.35f + 0.65f * transition.coerceIn(0f, 1f)))
                 ?: if (light) Color.White.copy(alpha = 0.55f) else Color(0xFF121212).copy(alpha = tintAlpha ?: 0.80f),
             shape
         ).then(
@@ -211,17 +214,23 @@ private fun Modifier.liquidGlassBase(
     }
     val backdrop = backdropOverride ?: LocalGlassBackdrop.current
     val density = LocalDensity.current
+    val morph = transition.coerceIn(0f, 1f)
     val blurPx = with(density) {
         (blurDp ?: if (useLens) BLUR_DP else 2.5f).dp.toPx()
-    }
-    val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP * lensScale).dp.toPx() }
-    val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP * lensScale).dp.toPx() }
+    } * (2.4f - 1.4f * morph)
+    val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP * lensScale).dp.toPx() } *
+        (1f + 0.7f * (1f - morph))
+    val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP * lensScale).dp.toPx() } *
+        (1f + 0.9f * (1f - morph))
+    val tintMorph = 0.35f + 0.65f * morph
     val glassTint = if (tintColor != null) {
-        tintColor.copy(alpha = tintAlpha ?: 0.55f)
+        tintColor.copy(alpha = (tintAlpha ?: 0.55f) * tintMorph)
     } else if (light) {
-        Color.White.copy(alpha = tintAlpha ?: if (useLens) 0.18f else 0.50f)
+        Color.White.copy(alpha = (tintAlpha ?: if (useLens) 0.18f else 0.50f) * tintMorph)
     } else {
-        Color(0xFF1C1C1E).copy(alpha = tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.38f)
+        Color(0xFF1C1C1E).copy(
+            alpha = (tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.38f) * tintMorph
+        )
     }
 
     return drawBackdrop(
@@ -240,7 +249,7 @@ private fun Modifier.liquidGlassBase(
             }
         },
         highlight = if (useLens) {
-            { Highlight(alpha = highlightAlpha) }
+            { Highlight(alpha = highlightAlpha * (0.4f + 0.6f * morph)) }
         } else {
             null
         },

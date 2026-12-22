@@ -145,6 +145,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -314,6 +315,10 @@ fun MediaViewer(
     var addToSubmenuOpen by remember { mutableStateOf(false) }
     var wallpaperSubmenuOpen by remember { mutableStateOf(false) }
     var adjustInfoSubmenuOpen by remember { mutableStateOf(false) }
+    var wallpaperSubmenuAnchor by remember { mutableStateOf<IntRect?>(null) }
+    var addToSubmenuAnchor by remember { mutableStateOf<IntRect?>(null) }
+    var adjustInfoSubmenuAnchor by remember { mutableStateOf<IntRect?>(null) }
+    var ratingPopupAnchor by remember { mutableStateOf<IntRect?>(null) }
     var saveFrameItem by remember { mutableStateOf<MediaItem?>(null) }
     var saveFrameStartMs by remember { mutableLongStateOf(0L) }
     var adjustOpen by remember { mutableStateOf(false) }
@@ -1883,16 +1888,18 @@ fun MediaViewer(
             AnimatedVisibility(
                 visible = ellipsisMenuOpen,
                 enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(140)),
+                exit = fadeOut(tween(240)),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(top = 6.dp, end = 16.dp)
             ) {
+                val menuProgress = rememberFluidPopupProgress(ellipsisMenuOpen)
                 Column(
                     modifier = Modifier
+                        .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                         .width(300.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f, transition = menuProgress)
                         .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(14.dp)
                 ) {
@@ -1987,22 +1994,33 @@ fun MediaViewer(
                                 filled = currentRating > 0
                             )
                         }
-                    ) {
-                        chromeVisible = true
-                        ratingPopupOpen = true
-                    }
+                    ,
+                        onClickAt = { anchor ->
+                            ratingPopupAnchor = anchor
+                            chromeVisible = true
+                            ratingPopupOpen = true
+                        }
+                    ) {}
                     }
                     if (currentItem.video) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Set Live Wallpaper", false, panah = true, icon = {
                             PlayIcon(Color.White, Modifier.size(19.dp))
-                        }) { wallpaperSubmenuOpen = true }
+                        },
+                        onClickAt = { anchor ->
+                            wallpaperSubmenuAnchor = anchor
+                            wallpaperSubmenuOpen = true
+                        }) {}
                     }
                     if (!currentItem.video) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Set as Wallpaper", false, panah = true, icon = {
                             LibraryIcon(Color.White, Modifier.size(19.dp))
-                        }) { wallpaperSubmenuOpen = true }
+                        },
+                        onClickAt = { anchor ->
+                            wallpaperSubmenuAnchor = anchor
+                            wallpaperSubmenuOpen = true
+                        }) {}
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Set Live Wallpaper", false, icon = {
                             PlayIcon(Color.White, Modifier.size(19.dp))
@@ -2089,36 +2107,34 @@ fun MediaViewer(
                     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                     MenuRow("Add To", false, panah = true, icon = {
                         LibraryIcon(Color.White, Modifier.size(19.dp))
-                    }) { addToSubmenuOpen = true }
+                    },
+                    onClickAt = { anchor ->
+                        addToSubmenuAnchor = anchor
+                        addToSubmenuOpen = true
+                    }) {}
                     MenuRow("Adjust Info", false, panah = true, icon = {
                         InfoIcon(Color.White, Modifier.size(19.dp))
-                    }) { adjustInfoSubmenuOpen = true }
+                    },
+                    onClickAt = { anchor ->
+                        adjustInfoSubmenuAnchor = anchor
+                        adjustInfoSubmenuOpen = true
+                    }) {}
                 }
             }
 
-            if (wallpaperSubmenuOpen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { wallpaperSubmenuOpen = false }
-                )
-            }
-            AnimatedVisibility(
+            StackedGlassPopup(
                 visible = wallpaperSubmenuOpen,
-                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 260.dp, end = 16.dp)
-            ) {
+                anchor = wallpaperSubmenuAnchor,
+                widthDp = 300,
+                estimatedHeightDp = 140,
+                horizontalInsetDp = 14,
+                verticalInsetDp = 14,
+                onDismiss = { wallpaperSubmenuOpen = false }
+            ) { progress ->
                 Column(
                     modifier = Modifier
                         .width(300.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f, transition = progress)
                         .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(14.dp)
@@ -2153,31 +2169,21 @@ fun MediaViewer(
                     }
                 }
             }
-            if (addToSubmenuOpen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { addToSubmenuOpen = false }
-                )
-            }
-            AnimatedVisibility(
+            StackedGlassPopup(
                 visible = addToSubmenuOpen,
-                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 420.dp, end = 16.dp)
-            ) {
+                anchor = addToSubmenuAnchor,
+                widthDp = 300,
+                estimatedHeightDp = 340,
+                horizontalInsetDp = 14,
+                verticalInsetDp = 14,
+                onDismiss = { addToSubmenuOpen = false }
+            ) { progress ->
                 Column(
                     modifier = Modifier
                         .width(300.dp)
                         .heightIn(max = 340.dp)
                         .verticalScroll(rememberScrollState())
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f, transition = progress)
                         .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(14.dp)
@@ -2210,29 +2216,19 @@ fun MediaViewer(
                 }
             }
 
-            if (adjustInfoSubmenuOpen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { adjustInfoSubmenuOpen = false }
-                )
-            }
-            AnimatedVisibility(
+            StackedGlassPopup(
                 visible = adjustInfoSubmenuOpen,
-                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 430.dp, end = 16.dp)
-            ) {
+                anchor = adjustInfoSubmenuAnchor,
+                widthDp = 300,
+                estimatedHeightDp = 140,
+                horizontalInsetDp = 14,
+                verticalInsetDp = 14,
+                onDismiss = { adjustInfoSubmenuOpen = false }
+            ) { progress ->
                 Column(
                     modifier = Modifier
                         .width(300.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f, transition = progress)
                         .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(14.dp)
@@ -2254,25 +2250,15 @@ fun MediaViewer(
                     }
                 }
             }
-            if (ratingPopupOpen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { ratingPopupOpen = false }
-                )
-            }
-            AnimatedVisibility(
+            StackedGlassPopup(
                 visible = ratingPopupOpen,
-                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
-                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 132.dp, end = 16.dp)
-            ) {
+                anchor = ratingPopupAnchor,
+                widthDp = 300,
+                estimatedHeightDp = 340,
+                horizontalInsetDp = 14,
+                verticalInsetDp = 14,
+                onDismiss = { ratingPopupOpen = false }
+            ) { progress ->
                     Column(
                         modifier = Modifier
                             .width(300.dp)
@@ -2280,8 +2266,7 @@ fun MediaViewer(
                                 RoundedCornerShape(28.dp),
                                 useLens = false,
                                 tintAlpha = 0.52f,
-                                brightness = -0.12f
-                            )
+                                brightness = -0.12f, transition = progress)
                             .border(
                                 0.5.dp,
                                 Color.White.copy(alpha = 0.22f),

@@ -8,10 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +53,133 @@ import androidx.compose.ui.unit.sp
 import id.mola.galery.data.AppUpdateChecker
 import id.mola.galery.ui.glass.liquidGlass
 import java.io.File
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+
+@Composable
+fun rememberFluidPopupProgress(visible: Boolean): Float {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        progress.animateTo(
+            targetValue = if (visible) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = if (visible) 340 else 230,
+                easing = FastOutSlowInEasing
+            )
+        )
+    }
+    return progress.value
+}
+
+fun Modifier.fluidGlassPopup(
+    progress: Float,
+    origin: TransformOrigin = TransformOrigin(0.5f, 0.5f)
+): Modifier {
+    val morph = progress.coerceIn(0f, 1f)
+    return graphicsLayer {
+        val settle = morph.pow(0.82f)
+        scaleX = 0.86f + 0.14f * settle
+        scaleY = 0.68f + 0.32f * morph
+        alpha = (morph * 1.35f).coerceIn(0f, 1f)
+        translationX = (1f - morph) * (0.5f - origin.pivotFractionX) * 28f
+        translationY = (1f - morph) * (0.5f - origin.pivotFractionY) * 36f
+        transformOrigin = origin
+    }
+}
+
+@Composable
+fun BoxScope.StackedGlassPopup(
+    visible: Boolean,
+    anchor: IntRect?,
+    widthDp: Int,
+    estimatedHeightDp: Int,
+    horizontalInsetDp: Int,
+    verticalInsetDp: Int,
+    onDismiss: () -> Unit,
+    content: @Composable (Float) -> Unit
+) {
+    var lastAnchor by remember { mutableStateOf<IntRect?>(null) }
+    if (anchor != null) lastAnchor = anchor
+    var measuredHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val screenWidthPx = with(density) { configuration.screenWidthDp.dp.roundToPx() }
+    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.roundToPx() }
+    val widthPx = with(density) { widthDp.dp.roundToPx() }
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val heightPx = if (measuredHeightPx > 0) {
+        measuredHeightPx
+    } else {
+        with(density) { estimatedHeightDp.dp.roundToPx() }
+    }
+    val target = lastAnchor
+    val rawX = if (target != null) {
+        target.right + with(density) { horizontalInsetDp.dp.roundToPx() } - widthPx
+    } else {
+        screenWidthPx - widthPx - marginPx
+    }
+    val rawY = if (target != null) {
+        target.top - with(density) { verticalInsetDp.dp.roundToPx() }
+    } else {
+        marginPx * 4
+    }
+    val popupX = rawX.coerceIn(
+        marginPx,
+        (screenWidthPx - widthPx - marginPx).coerceAtLeast(marginPx)
+    )
+    val popupY = rawY.coerceIn(
+        marginPx,
+        (screenHeightPx - heightPx - marginPx).coerceAtLeast(marginPx)
+    )
+    val origin = if (target != null && heightPx > 0) {
+        TransformOrigin(
+            ((target.left + target.right) / 2f - popupX) / widthPx.toFloat(),
+            ((target.top + target.bottom) / 2f - popupY) / heightPx.toFloat()
+        )
+    } else {
+        TransformOrigin(0.92f, 0.03f)
+    }
+    if (visible) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+        )
+    }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(240)),
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .offset { IntOffset(popupX, popupY) }
+    ) {
+        val progress = rememberFluidPopupProgress(visible)
+        Box(
+            modifier = Modifier
+                .fluidGlassPopup(progress, origin)
+                .onSizeChanged { measuredHeightPx = it.height }
+        ) {
+            content(progress)
+        }
+    }
+}
 
 data class GlassConfirm(
     val title: String,
@@ -118,7 +241,7 @@ fun GlassConfirmPopup(confirm: GlassConfirm?, onDismiss: () -> Unit) {
     AnimatedVisibility(
         visible = confirm != null,
         enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(140))
+        exit = fadeOut(tween(240))
     ) {
         val current = lastConfirm ?: return@AnimatedVisibility
         Box(
@@ -132,24 +255,13 @@ fun GlassConfirmPopup(confirm: GlassConfirm?, onDismiss: () -> Unit) {
                 .padding(horizontal = 28.dp),
             contentAlignment = Alignment.Center
         ) {
-            AnimatedVisibility(
-                visible = confirm != null,
-                enter = scaleIn(
-                    animationSpec = tween(200),
-                    initialScale = 0.94f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeIn(tween(160)),
-                exit = scaleOut(
-                    animationSpec = tween(150),
-                    targetScale = 0.96f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeOut(tween(130))
-            ) {
+            val popupProgress = rememberFluidPopupProgress(confirm != null)
                 Column(
                     modifier = Modifier
+                        .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 0.5f))
                         .widthIn(max = 360.dp)
                         .fillMaxWidth()
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = popupProgress)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -195,7 +307,6 @@ fun GlassConfirmPopup(confirm: GlassConfirm?, onDismiss: () -> Unit) {
                         }
                     }
                 }
-            }
         }
     }
 }
@@ -206,7 +317,7 @@ fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(140))
+        exit = fadeOut(tween(240))
     ) {
         Box(
             modifier = Modifier
@@ -219,21 +330,10 @@ fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
                 .padding(horizontal = 28.dp),
             contentAlignment = Alignment.Center
         ) {
-            AnimatedVisibility(
-                visible = visible,
-                enter = scaleIn(
-                    animationSpec = tween(200),
-                    initialScale = 0.94f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeIn(tween(160)),
-                exit = scaleOut(
-                    animationSpec = tween(150),
-                    targetScale = 0.96f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeOut(tween(130))
-            ) {
+            val popupProgress = rememberFluidPopupProgress(visible)
                 Column(
                     modifier = Modifier
+                        .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 0.5f))
                         .widthIn(max = 360.dp)
                         .fillMaxWidth()
                         .liquidGlass(
@@ -241,8 +341,7 @@ fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
                             useLens = false,
                             tintAlpha = 0.68f,
                             blurDp = 28f,
-                            brightness = -0.14f
-                        )
+                            brightness = -0.14f, transition = popupProgress)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -332,7 +431,6 @@ fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                     ) { onDismiss() }
                 }
-            }
         }
     }
 }
@@ -355,7 +453,7 @@ fun ExtractedTextPopup(
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(140))
+        exit = fadeOut(tween(240))
     ) {
         Box(
             modifier = Modifier
@@ -368,24 +466,13 @@ fun ExtractedTextPopup(
                 .padding(horizontal = 28.dp),
             contentAlignment = Alignment.Center
         ) {
-            AnimatedVisibility(
-                visible = visible,
-                enter = scaleIn(
-                    animationSpec = tween(200),
-                    initialScale = 0.94f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeIn(tween(160)),
-                exit = scaleOut(
-                    animationSpec = tween(150),
-                    targetScale = 0.96f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeOut(tween(130))
-            ) {
+            val popupProgress = rememberFluidPopupProgress(visible)
                 Column(
                     modifier = Modifier
+                        .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 0.5f))
                         .widthIn(max = 380.dp)
                         .fillMaxWidth()
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = popupProgress)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -468,7 +555,6 @@ fun ExtractedTextPopup(
                         }
                     }
                 }
-            }
         }
     }
 }
@@ -479,7 +565,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(220)),
-        exit = fadeOut(tween(180))
+        exit = fadeOut(tween(240))
     ) {
         Box(
             modifier = Modifier
@@ -491,14 +577,11 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                 ) {},
             contentAlignment = Alignment.BottomCenter
         ) {
-            AnimatedVisibility(
-                visible = visible,
-                enter = slideInVertically(tween(340)) { it } + fadeIn(tween(220)),
-                exit = slideOutVertically(tween(240)) { it } + fadeOut(tween(160))
-            ) {
+            val popupProgress = rememberFluidPopupProgress(visible)
                 val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                 Column(
                     modifier = Modifier
+                        .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 1f))
                         .fillMaxWidth()
                         .fillMaxHeight(0.75f)
                         .liquidGlass(
@@ -508,8 +591,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             blurDp = 4f,
                             lensScale = 0.35f,
                             brightness = -0.08f,
-                            highlightAlpha = 0f
-                        )
+                            highlightAlpha = 0f, transition = popupProgress)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -624,7 +706,6 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         )
                     }
                 }
-            }
         }
     }
 }
@@ -725,7 +806,7 @@ fun WhatsNewPopup(
     AnimatedVisibility(
         visible = info != null,
         enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(140))
+        exit = fadeOut(tween(240))
     ) {
         val current = lastInfo ?: return@AnimatedVisibility
         Box(
@@ -739,21 +820,10 @@ fun WhatsNewPopup(
                 .padding(horizontal = 28.dp),
             contentAlignment = Alignment.Center
         ) {
-            AnimatedVisibility(
-                visible = info != null,
-                enter = scaleIn(
-                    animationSpec = tween(200),
-                    initialScale = 0.94f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeIn(tween(160)),
-                exit = scaleOut(
-                    animationSpec = tween(150),
-                    targetScale = 0.96f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeOut(tween(130))
-            ) {
+            val popupProgress = rememberFluidPopupProgress(info != null)
                 Column(
                     modifier = Modifier
+                        .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 0.5f))
                         .widthIn(max = 380.dp)
                         .fillMaxWidth()
                         .liquidGlass(
@@ -761,8 +831,7 @@ fun WhatsNewPopup(
                             useLens = false,
                             tintAlpha = 0.68f,
                             blurDp = 28f,
-                            brightness = -0.14f
-                        )
+                            brightness = -0.14f, transition = popupProgress)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -793,7 +862,6 @@ fun WhatsNewPopup(
                         modifier = Modifier.fillMaxWidth()
                     ) { onDismiss() }
                 }
-            }
         }
     }
 }
@@ -819,7 +887,7 @@ fun UpdateAvailablePopup(
     AnimatedVisibility(
         visible = info != null,
         enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(140))
+        exit = fadeOut(tween(240))
     ) {
         val current = lastInfo ?: return@AnimatedVisibility
         Box(
@@ -835,21 +903,10 @@ fun UpdateAvailablePopup(
                 .padding(horizontal = 28.dp),
             contentAlignment = Alignment.Center
         ) {
-            AnimatedVisibility(
-                visible = info != null,
-                enter = scaleIn(
-                    animationSpec = tween(200),
-                    initialScale = 0.94f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeIn(tween(160)),
-                exit = scaleOut(
-                    animationSpec = tween(150),
-                    targetScale = 0.96f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + fadeOut(tween(130))
-            ) {
+            val popupProgress = rememberFluidPopupProgress(info != null)
                 Column(
                     modifier = Modifier
+                        .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 0.5f))
                         .widthIn(max = 380.dp)
                         .fillMaxWidth()
                         .liquidGlass(
@@ -857,8 +914,7 @@ fun UpdateAvailablePopup(
                             useLens = false,
                             tintAlpha = 0.68f,
                             blurDp = 28f,
-                            brightness = -0.14f
-                        )
+                            brightness = -0.14f, transition = popupProgress)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -984,7 +1040,6 @@ fun UpdateAvailablePopup(
                         }
                     }
                 }
-            }
         }
     }
 }
