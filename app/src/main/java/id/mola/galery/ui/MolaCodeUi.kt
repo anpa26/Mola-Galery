@@ -87,6 +87,7 @@ import id.mola.galery.ui.glass.LiquidSwitch
 import id.mola.galery.ui.glass.glassSource
 import id.mola.galery.ui.glass.liquidGlass
 import id.mola.galery.ui.glass.rememberGlassBackdrop
+import id.mola.galery.ui.glass.rememberSolidGlassBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -152,6 +153,7 @@ private fun MolaCodePad(
     val textColor = if (darkAppearance) Color.White else Color(0xFF111114)
     val secondaryColor = if (darkAppearance) Color(0xFFC7C7CC) else Color(0xFF5A5A60)
     val overlayColor = if (darkAppearance) Color.White else Color.Black
+    val solidBackdrop = rememberSolidGlassBackdrop(backgroundColor)
 
     DisposableEffect(darkAppearance) {
         var activityContext: android.content.Context? = context
@@ -338,103 +340,109 @@ private fun MolaCodePad(
         modifier = Modifier
             .fillMaxSize()
             .background(backgroundColor)
-            .glassSource(backdrop)
-    )
-    CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 28.dp, vertical = 24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
+                .background(backgroundColor)
+                .glassSource(backdrop)
+        )
+        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 28.dp, vertical = 24.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = heading(),
-                    color = textColor,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = error ?: detail(),
-                    color = if (error != null) Color(0xFFFF453A) else secondaryColor,
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    repeat(6) { index ->
-                        Box(
-                            modifier = Modifier
-                                .size(13.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (index < entered.length) textColor
-                                    else overlayColor.copy(alpha = 0.22f)
-                                )
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(28.dp))
-                val rows = listOf(
-                    listOf("1", "2", "3"),
-                    listOf("4", "5", "6"),
-                    listOf("7", "8", "9"),
-                    listOf("Cancel", "0", "Delete")
-                )
-                rows.forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        row.forEach { label ->
-                            val isAction = label.length > 1
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = heading(),
+                        color = textColor,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = error ?: detail(),
+                        color = if (error != null) Color(0xFFFF453A) else secondaryColor,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        repeat(6) { index ->
                             Box(
                                 modifier = Modifier
-                                    .size(72.dp)
+                                    .size(13.dp)
                                     .clip(CircleShape)
-                                    .liquidGlass(CircleShape, light = !darkAppearance, tintAlpha = 0.16f, blurDp = 2f, pressEffect = true)
-                                    .border(0.5.dp, overlayColor.copy(alpha = 0.20f), CircleShape)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        enabled = !busy && (label != "Cancel" || onCancel != null)
-                                    ) {
-                                        when (label) {
-                                            "Cancel" -> onCancel?.invoke()
-                                            "Delete" -> {
-                                                error = null
-                                                entered = entered.dropLast(1)
-                                            }
-                                            else -> pressDigit(label)
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = when (label) {
-                                        "Delete" -> "⌫"
-                                        else -> label
-                                    },
-                                    color = if (label == "Cancel" && onCancel == null) {
-                                        secondaryColor.copy(alpha = 0.35f)
-                                    } else {
-                                        textColor
-                                    },
-                                    fontSize = if (isAction) 14.sp else 28.sp,
-                                    fontWeight = if (isAction) FontWeight.SemiBold else FontWeight.Medium
-                                )
-                            }
+                                    .background(
+                                        if (index < entered.length) textColor
+                                        else overlayColor.copy(alpha = 0.22f)
+                                    )
+                            )
                         }
                     }
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(28.dp))
+                    val rows = listOf(
+                        listOf("1", "2", "3"),
+                        listOf("4", "5", "6"),
+                        listOf("7", "8", "9"),
+                        listOf("Cancel", "0", "Delete")
+                    )
+                    rows.forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                            row.forEach { label ->
+                                val isAction = label.length > 1
+                                Box(
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .liquidGlass(CircleShape, light = !darkAppearance, tintAlpha = 0.55f, blurDp = 2f, pressEffect = true, backdropOverride = solidBackdrop)
+                                        .border(0.5.dp, overlayColor.copy(alpha = 0.20f), CircleShape)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = !busy && (label != "Cancel" || onCancel != null)
+                                        ) {
+                                            when (label) {
+                                                "Cancel" -> onCancel?.invoke()
+                                                "Delete" -> {
+                                                    error = null
+                                                    entered = entered.dropLast(1)
+                                                }
+                                                else -> pressDigit(label)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = when (label) {
+                                            "Delete" -> "⌫"
+                                            else -> label
+                                        },
+                                        color = if (label == "Cancel" && onCancel == null) {
+                                            secondaryColor.copy(alpha = 0.35f)
+                                        } else {
+                                            textColor
+                                        },
+                                        fontSize = if (isAction) 14.sp else 28.sp,
+                                        fontWeight = if (isAction) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
                 }
             }
         }
