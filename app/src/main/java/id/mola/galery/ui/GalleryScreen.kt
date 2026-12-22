@@ -394,6 +394,7 @@ fun MolaScreen() {
     var saveFrameItem by remember { mutableStateOf<MediaItem?>(null) }
     var contextPeopleOpen by remember { mutableStateOf(false) }
     var contextMovePersonOpen by remember { mutableStateOf(false) }
+    var contextRatingOpen by remember { mutableStateOf(false) }
     var inCollections by remember { mutableStateOf(false) }
     var collectionsDetail by remember { mutableStateOf(false) }
     var collectionsSectionPageOpen by remember { mutableStateOf(false) }
@@ -605,7 +606,7 @@ fun MolaScreen() {
     var dateFilter by remember { mutableIntStateOf(0) }
     var navCollapsed by remember { mutableStateOf(false) }
     var sortByAdded by remember { mutableStateOf(true) }
-    var gridColumns by remember { mutableIntStateOf(preferences.getInt("grid_columns", 3).coerceIn(3, 8)) }
+    var gridColumns by remember { mutableIntStateOf(preferences.getInt("grid_columns", 3).coerceIn(3, 15)) }
     val gridThumbPx = remember(gridColumns) {
         gridThumbSize(context.resources.displayMetrics.widthPixels, gridColumns)
     }
@@ -1825,7 +1826,7 @@ fun MolaScreen() {
                                                         if (zoomAccumulator > 1.25f && gridColumns > 3) {
                                                             gridColumns -= 1
                                                             zoomAccumulator = 1f
-                                                        } else if (zoomAccumulator < 0.8f && gridColumns < 8) {
+                                                        } else if (zoomAccumulator < 0.8f && gridColumns < 15) {
                                                             gridColumns += 1
                                                             zoomAccumulator = 1f
                                                         }
@@ -2313,7 +2314,7 @@ fun MolaScreen() {
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .size(44.dp)
-                            .liquidGlass(CircleShape)
+                            .liquidGlass(CircleShape, pressEffect = true)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { sectionHeader.onBack() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -2353,7 +2354,7 @@ fun MolaScreen() {
                                 .align(Alignment.CenterEnd)
                                 .height(44.dp)
                                 .widthIn(min = 44.dp)
-                                .liquidGlass(RoundedCornerShape(50))
+                                .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { sectionHeader.onRightAction.invoke() }
                                 .padding(horizontal = if (sectionHeader.rightLabel == "+") 0.dp else 14.dp),
                             contentAlignment = Alignment.Center
@@ -2418,7 +2419,7 @@ fun MolaScreen() {
                         Row(
                             modifier = Modifier
                                 .height(44.dp)
-                                .liquidGlass(RoundedCornerShape(50))
+                                .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                                 .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -2456,7 +2457,7 @@ fun MolaScreen() {
                         Box(
                             modifier = Modifier
                                 .height(44.dp)
-                                .liquidGlass(RoundedCornerShape(50))
+                                .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     if (selectMode) {
                                             selectMode = false
@@ -2486,7 +2487,7 @@ fun MolaScreen() {
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 16.dp, top = 119.dp)
-                        .liquidGlass(RoundedCornerShape(50))
+                        .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                         .padding(3.dp)
                 ) {
                     SegmentOption("Photos", searchSegment == 0, Modifier.weight(1f)) {
@@ -2700,7 +2701,7 @@ fun MolaScreen() {
                                     ChevronIcon(GrayColor, Modifier.size(15.dp), down = true)
                                 }
                             }
-                            listOf(3, 4, 5, 6, 7, 8).forEach { columns ->
+                            (3..15).toList().forEach { columns ->
                                 MenuRow("$columns Columns", gridColumns == columns) {
                                     gridColumns = columns
                                 }
@@ -2869,7 +2870,7 @@ fun MolaScreen() {
                                 }
                         }
                         2 -> {
-                            listOf(3, 4, 5, 6, 7, 8).forEach { columns ->
+                            (3..15).toList().forEach { columns ->
                                 MenuRow("$columns Columns", gridColumns == columns) {
                                     gridColumns = columns
                                 }
@@ -2916,7 +2917,7 @@ fun MolaScreen() {
                             modifier = Modifier
                                 .size(53.dp)
                                 .alpha(if (count > 0) 1f else 0.55f)
-                                .liquidGlass(CircleShape)
+                                .liquidGlass(CircleShape, pressEffect = true)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = count > 0) {
                                     shareMedia(selectedUris)
                                 },
@@ -2929,7 +2930,7 @@ fun MolaScreen() {
                             modifier = Modifier
                                 .height(49.dp)
                                 .alpha(if (count > 0) 1f else 0.55f)
-                                .liquidGlass(RoundedCornerShape(50))
+                                .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = count > 0) {
                                     showSelectedOpen = true
                                 }
@@ -2948,7 +2949,7 @@ fun MolaScreen() {
                             modifier = Modifier
                                 .size(53.dp)
                                 .alpha(if (count > 0) 1f else 0.55f)
-                                .liquidGlass(CircleShape)
+                                .liquidGlass(CircleShape, pressEffect = true)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = count > 0) {
                                     val deleteUris = selectedUris.toList()
                                     pendingConfirm = GlassConfirm(
@@ -2977,7 +2978,7 @@ fun MolaScreen() {
                         Box(
                             modifier = Modifier
                                 .size(53.dp)
-                                .liquidGlass(CircleShape, tintAlpha = 0.10f)
+                                .liquidGlass(CircleShape, tintAlpha = 0.10f, pressEffect = true)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     searchMode = false
                                     searchQuery = ""
@@ -3027,7 +3028,7 @@ fun MolaScreen() {
                         Box(
                             modifier = Modifier
                                 .size(53.dp)
-                                .liquidGlass(CircleShape, tintAlpha = 0.10f)
+                                .liquidGlass(CircleShape, tintAlpha = 0.10f, pressEffect = true)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     searchMode = false
                                     searchQuery = ""
@@ -3084,7 +3085,7 @@ fun MolaScreen() {
                                     Box(
                                         modifier = Modifier
                                             .size(53.dp)
-                                            .liquidGlass(CircleShape, tintAlpha = 0.10f)
+                                            .liquidGlass(CircleShape, tintAlpha = 0.10f, pressEffect = true)
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null
@@ -3122,7 +3123,7 @@ fun MolaScreen() {
                         Box(
                             modifier = Modifier
                                 .size(searchNavSize)
-                                .liquidGlass(CircleShape, tintAlpha = 0.10f)
+                                .liquidGlass(CircleShape, tintAlpha = 0.10f, pressEffect = true)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
@@ -3266,6 +3267,7 @@ fun MolaScreen() {
             if (menuItem != null) {
                 BackHandler {
                     when {
+                        contextRatingOpen -> contextRatingOpen = false
                         contextMovePersonOpen -> contextMovePersonOpen = false
                         contextPeopleOpen -> contextPeopleOpen = false
                         contextWallpaperOpen -> contextWallpaperOpen = false
@@ -3461,6 +3463,22 @@ fun MolaScreen() {
                                     confirmRemoveFromCollection(setOf(menuItem.uri))
                                 }
                             }
+                            if (showRatingControls) {
+                                ContextMenuDivider()
+                                ContextMenuRow(
+                                    "Rating",
+                                    false,
+                                    {
+                                        StarIcon(
+                                            color = Color(0xFFFFC107),
+                                            modifier = Modifier.size(20.dp),
+                                            filled = true
+                                        )
+                                    }
+                                ) {
+                                    contextRatingOpen = true
+                                }
+                            }
                             ContextMenuDivider()
                             ContextMenuRow("Remove", true, { TrashIcon(Color(0xFFFF6B61), Modifier.size(20.dp)) }) {
                                 contextItem = null
@@ -3650,6 +3668,160 @@ fun MolaScreen() {
                                             }
                                         }
                                     }
+                            }
+                        }
+                    }
+                    if (contextRatingOpen && showRatingControls) {
+                        val currentRating = mediaRatings[menuItem.uriString] ?: 0
+                        fun applyContextRating(rating: Int) {
+                            val updated = mediaRatings.toMutableMap()
+                            if (rating in 1..5) {
+                                updated[menuItem.uriString] = rating
+                            } else {
+                                updated.remove(menuItem.uriString)
+                            }
+                            mediaRatings = updated
+                            saveMediaRatings(context, updated)
+                            contextRatingOpen = false
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    contextRatingOpen = false
+                                }
+                        )
+                        AnimatedVisibility(
+                            visible = contextRatingOpen,
+                            enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
+                            exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .width(270.dp)
+                                    .liquidGlass(
+                                        RoundedCornerShape(28.dp),
+                                        useLens = false,
+                                        tintAlpha = 0.52f,
+                                        brightness = -0.12f
+                                    )
+                                    .border(
+                                        0.5.dp,
+                                        Color.White.copy(alpha = 0.22f),
+                                        RoundedCornerShape(28.dp)
+                                    )
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {}
+                                    .padding(16.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Rating",
+                                        color = Color.White,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) { contextRatingOpen = false },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CloseIcon(Color.White, Modifier.size(16.dp))
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = displayMolaName(menuItem.name),
+                                    color = Color(0xFFC7C7CC),
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "Choose a star rating for this " +
+                                        if (menuItem.video) {
+                                            "video. Your rating is saved on this device."
+                                        } else {
+                                            "photo. Your rating is saved on this device."
+                                        },
+                                    color = Color(0xFFC7C7CC),
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp
+                                )
+                                Spacer(modifier = Modifier.height(18.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    (1..5).forEach { rating ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null
+                                                ) { applyContextRating(rating) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            StarIcon(
+                                                color = if (rating <= currentRating) {
+                                                    Color(0xFFFFC107)
+                                                } else {
+                                                    Color(0xFF8E8E93)
+                                                },
+                                                modifier = Modifier.size(32.dp),
+                                                filled = rating <= currentRating
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (currentRating > 0) {
+                                                Color(0xFFFF6B61).copy(alpha = 0.16f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.08f)
+                                            }
+                                        )
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = currentRating > 0
+                                        ) { applyContextRating(0) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Remove Rating",
+                                        color = if (currentRating > 0) {
+                                            Color(0xFFFF6B61)
+                                        } else {
+                                            Color(0xFF8E8E93)
+                                        },
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
@@ -5895,7 +6067,7 @@ fun CollectionsOverlay(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .liquidGlass(CircleShape)
+                        .liquidGlass(CircleShape, pressEffect = true)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onCollectionsMenuChange(!collectionsMenuOpen) },
                     contentAlignment = Alignment.Center
                 ) {
@@ -5904,7 +6076,7 @@ fun CollectionsOverlay(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .liquidGlass(CircleShape)
+                        .liquidGlass(CircleShape, pressEffect = true)
                         .combinedClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -6130,7 +6302,7 @@ fun CollectionsOverlay(
             Spacer(modifier = Modifier.height(10.dp))
             SettingsRow("Show Rating Controls", showRatingControls, onShowRatingControlsChange, profileSheetBackdrop)
             Text(
-                text = "Add Rating to the three-dot menu in the viewer and select mode so you can rate photos and videos from 1 to 5 stars.",
+                text = "Add Rating to the three-dot menu in the viewer, select mode, and the press-and-hold grid menu so you can rate photos and videos from 1 to 5 stars.",
                 color = GrayColor,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
@@ -6604,7 +6776,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     .statusBarsPadding()
                     .padding(start = 16.dp, top = 10.dp)
                     .size(44.dp)
-                    .liquidGlass(CircleShape)
+                    .liquidGlass(CircleShape, pressEffect = true)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClose() },
                 contentAlignment = Alignment.Center
             ) { BackIcon(AppTheme.text, Modifier.size(21.dp)) }
@@ -6615,7 +6787,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     .navigationBarsPadding()
                     .padding(end = 16.dp, bottom = 14.dp)
                     .size(57.dp)
-                    .liquidGlass(CircleShape, tintAlpha = 0.10f)
+                    .liquidGlass(CircleShape, tintAlpha = 0.10f, pressEffect = true)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                         importLauncher.launch(arrayOf("*/*"))
                     },
@@ -6960,8 +7132,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                             modelState.downloaded -> Color(0xFFD70015)
                             downloadButtonEnabled -> BlueColor
                             else -> Color(0xFF8E8E93)
-                        }
-                    )
+                        }, pressEffect = true)
                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.35f), RoundedCornerShape(50))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -7331,8 +7502,7 @@ private fun ShowSelectedSheet(
                                 .liquidGlass(
                                     CircleShape,
                                     tintAlpha = 0.22f,
-                                    tintColor = AppTheme.card2
-                                )
+                                    tintColor = AppTheme.card2, pressEffect = true)
                                 .border(
                                     0.5.dp,
                                     AppTheme.overlay.copy(alpha = 0.22f),
@@ -7367,8 +7537,7 @@ private fun ShowSelectedSheet(
                                     .liquidGlass(
                                         RoundedCornerShape(50),
                                         tintAlpha = 0.22f,
-                                        tintColor = AppTheme.card2
-                                    )
+                                        tintColor = AppTheme.card2, pressEffect = true)
                                 .border(
                                     0.5.dp,
                                     AppTheme.overlay.copy(alpha = 0.22f),
@@ -7391,7 +7560,7 @@ private fun ShowSelectedSheet(
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(columns.coerceIn(3, 8)),
+                        columns = GridCells.Fixed(columns.coerceIn(3, 15)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -7435,8 +7604,7 @@ private fun ShowSelectedSheet(
                                     .liquidGlass(
                                         RoundedCornerShape(50),
                                         tintAlpha = 0.22f,
-                                        tintColor = AppTheme.card2
-                                    )
+                                        tintColor = AppTheme.card2, pressEffect = true)
                                 .border(
                                     0.5.dp,
                                     AppTheme.overlay.copy(alpha = 0.22f),
@@ -7474,7 +7642,7 @@ fun MediaCell(
 ) {
     val cellContext = LocalContext.current
     val cellScope = rememberCoroutineScope()
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .aspectRatio(1f)
             .background(AppTheme.card2)
@@ -7514,7 +7682,7 @@ fun MediaCell(
                 onLongClick = onLongClick
             )
     ) {
-        val badgeScale = (thumbSize / 384f).coerceIn(0.62f, 1.15f)
+        val badgeScale = (maxWidth.value / 133f).coerceIn(0.4f, 1.15f)
         ThumbImage(
             item = item,
             sizePx = thumbSize,
@@ -7581,22 +7749,22 @@ fun MediaCell(
                 ),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = if (selectMode) 38.dp else (6f * badgeScale).dp, bottom = (5f * badgeScale).dp)
+                    .padding(end = if (selectMode) (38f * badgeScale).dp else (6f * badgeScale).dp, bottom = (5f * badgeScale).dp)
             )
         }
         if (selectMode) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(7.dp)
-                    .size(25.dp)
+                    .padding((7f * badgeScale).dp)
+                    .size((25f * badgeScale).dp)
                     .clip(CircleShape)
                     .background(if (selected) BlueColor else Color.Black.copy(alpha = 0.45f))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+                    .border((1.5f * badgeScale).dp, Color.White.copy(alpha = 0.9f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 if (selected) {
-                    CheckIcon(AppTheme.text, Modifier.size(14.dp))
+                    CheckIcon(AppTheme.text, Modifier.size((14f * badgeScale).dp))
                 }
             }
         }
@@ -7739,8 +7907,7 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
                         blurDp = 0.5f,
                         lensScale = if (dragging) 0.55f else 0.4f,
                         brightness = 0f,
-                        saturationBoost = 0.15f
-                    )
+                        saturationBoost = 0.15f, pressEffect = true)
                     .border(0.5.dp, AppTheme.overlay.copy(alpha = if (dragging) 0.55f else 0.45f), RoundedCornerShape(50))
             )
         }

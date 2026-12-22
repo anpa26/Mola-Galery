@@ -82,8 +82,7 @@ fun GlassPopupButton(
                 useLens = true,
                 tintAlpha = if (tintColor != null) 0.72f else null,
                 brightness = if (tintColor != null) -0.16f else -0.06f,
-                tintColor = tintColor
-            )
+                tintColor = tintColor, pressEffect = true)
             .border(
                 0.5.dp,
                 (tintColor ?: AppTheme.overlay).copy(alpha = if (tintColor != null) 0.60f else 0.22f),
@@ -556,8 +555,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                                 useLens = true,
                                 tintAlpha = 0.72f,
                                 brightness = -0.16f,
-                                tintColor = Color(0xFF0055D4)
-                            )
+                                tintColor = Color(0xFF0055D4), pressEffect = true)
                             .border(0.5.dp, Color(0xFF0055D4).copy(alpha = 0.60f), RoundedCornerShape(50))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },

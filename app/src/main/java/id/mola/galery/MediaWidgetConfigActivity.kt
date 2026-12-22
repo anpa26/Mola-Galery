@@ -444,7 +444,7 @@ private fun WidgetCropScreen(
             Spacer(modifier = Modifier.width(12.dp))
             Box(
                 modifier = Modifier
-                    .liquidGlass(RoundedCornerShape(50))
+                    .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -1404,7 +1404,7 @@ private fun WidgetGlassSlider(
                     .align(Alignment.CenterStart)
                     .offset(x = thumbCenter - thumbWidth / 2)
                     .size(width = thumbWidth, height = 26.dp)
-                    .liquidGlass(RoundedCornerShape(50), showShadow = false)
+                    .liquidGlass(RoundedCornerShape(50), showShadow = false, pressEffect = true)
                     .border(
                         0.5.dp,
                         Color.White.copy(alpha = 0.45f),

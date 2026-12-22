@@ -57,6 +57,8 @@ object ThumbnailDiskCache {
     }
 
     fun bucketSize(targetPx: Int): Int = when {
+        targetPx <= 96 -> 96
+        targetPx <= 120 -> 120
         targetPx <= 144 -> 144
         targetPx <= 180 -> 180
         targetPx <= 216 -> 216

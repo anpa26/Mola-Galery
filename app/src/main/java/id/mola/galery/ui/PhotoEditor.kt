@@ -786,7 +786,7 @@ fun PhotoEditor(
         ) {
             Row(
                 modifier = Modifier
-                    .liquidGlass(RoundedCornerShape(50))
+                    .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                     .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                     .padding(3.dp)
             ) {
@@ -800,7 +800,7 @@ fun PhotoEditor(
             Spacer(modifier = Modifier.weight(1f))
             Row(
                 modifier = Modifier
-                    .liquidGlass(RoundedCornerShape(50))
+                    .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                     .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                     .padding(3.dp)
             ) {
@@ -915,7 +915,7 @@ fun PhotoEditor(
                                 .align(Alignment.BottomEnd)
                                 .padding(end = 12.dp, bottom = 72.dp)
                                 .size(44.dp)
-                                .liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f)
+                                .liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f, pressEffect = true)
                                 .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                                 .pointerInput(Unit) {
                                     detectTapGestures(
@@ -1164,7 +1164,7 @@ fun PhotoEditor(
                                 .align(Alignment.BottomEnd)
                                 .padding(12.dp)
                                 .size(44.dp)
-                                .liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f)
+                                .liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f, pressEffect = true)
                                 .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                                 .pointerInput(Unit) {
                                     detectTapGestures(
@@ -1287,7 +1287,7 @@ fun PhotoEditor(
                                 ) {
                                     Box(
                                         modifier = Modifier.size(42.dp).then(
-                                            if (selected) Modifier.liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f)
+                                            if (selected) Modifier.liquidGlass(CircleShape, tintAlpha = 0.32f, blurDp = 2f, pressEffect = true)
                                                 .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                                             else Modifier
                                         ),
@@ -1414,7 +1414,7 @@ fun PhotoEditor(
                                         if (selected) {
                                             Modifier.clip(RoundedCornerShape(50)).background(Color.White)
                                         } else {
-                                            Modifier.liquidGlass(RoundedCornerShape(50))
+                                            Modifier.liquidGlass(RoundedCornerShape(50), pressEffect = true)
                                                 .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                                         }
                                     )
@@ -1466,8 +1466,7 @@ fun PhotoEditor(
                                 modifier = Modifier.height(34.dp)
                                     .liquidGlass(
                                         RoundedCornerShape(50), tintAlpha = 0.55f, blurDp = 2f,
-                                        tintColor = if (enhanceProgress != null) Color(0xFF48484A) else Color(0xFF0A84FF)
-                                    )
+                                        tintColor = if (enhanceProgress != null) Color(0xFF48484A) else Color(0xFF0A84FF), pressEffect = true)
                                     .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
@@ -1555,7 +1554,7 @@ fun PhotoEditor(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Row(
                                 modifier = Modifier
-                                    .liquidGlass(RoundedCornerShape(50))
+                                    .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                                     .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                                     .padding(3.dp)
                             ) {
@@ -1626,8 +1625,7 @@ fun PhotoEditor(
                                             Color(0xFF0A84FF)
                                         } else {
                                             Color(0xFF48484A)
-                                        }
-                                    )
+                                        }, pressEffect = true)
                                     .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
@@ -1744,7 +1742,7 @@ fun PhotoEditor(
                                         modifier = Modifier.height(30.dp)
                                             .then(
                                                 if (selected) Modifier.clip(RoundedCornerShape(50)).background(Color.White)
-                                                else Modifier.liquidGlass(RoundedCornerShape(50))
+                                                else Modifier.liquidGlass(RoundedCornerShape(50), pressEffect = true)
                                                     .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                                             )
                                             .clickable(
@@ -1794,7 +1792,7 @@ fun PhotoEditor(
                                     }
                                     Box(
                                         modifier = Modifier.height(30.dp)
-                                            .liquidGlass(RoundedCornerShape(50), tintAlpha = if (enabled) 0.32f else 0.12f, blurDp = 2f)
+                                            .liquidGlass(RoundedCornerShape(50), tintAlpha = if (enabled) 0.32f else 0.12f, blurDp = 2f, pressEffect = true)
                                             .border(0.5.dp, Color.White.copy(alpha = if (enabled) 0.35f else 0.15f), RoundedCornerShape(50))
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
@@ -2060,7 +2058,7 @@ private fun ModelTierPill(tier: ModelTier, enabled: Boolean, onClick: (Rect) -> 
         modifier = Modifier
             .height(34.dp)
             .onGloballyPositioned { anchor = it.boundsInRoot() }
-            .liquidGlass(RoundedCornerShape(50), tintAlpha = if (enabled) 0.32f else 0.12f, blurDp = 2f)
+            .liquidGlass(RoundedCornerShape(50), tintAlpha = if (enabled) 0.32f else 0.12f, blurDp = 2f, pressEffect = true)
             .border(
                 0.5.dp,
                 Color.White.copy(alpha = if (enabled) 0.35f else 0.15f),
@@ -2163,7 +2161,7 @@ private fun EditorPill(name: String, dim: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .height(37.dp)
-            .liquidGlass(RoundedCornerShape(50))
+            .liquidGlass(RoundedCornerShape(50), pressEffect = true)
             .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
             .padding(horizontal = 17.dp),
@@ -2218,7 +2216,7 @@ private fun AxisButton(index: Int, selectedAxis: Int, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(55.dp)
-            .liquidGlass(CircleShape)
+            .liquidGlass(CircleShape, pressEffect = true)
             .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent, CircleShape)
             .border(
                 1.dp,
@@ -2406,7 +2404,7 @@ private fun GlassSlider(
                 .offset(x = maxWidth * fraction - 11.dp)
                 .size(22.dp)
                 .shadow(8.dp, CircleShape, clip = false)
-                .liquidGlass(CircleShape)
+                .liquidGlass(CircleShape, pressEffect = true)
                 .border(0.5.dp, Color.White.copy(alpha = 0.45f), CircleShape)
         )
     }

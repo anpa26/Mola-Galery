@@ -785,8 +785,7 @@ fun LocationMapPicker(
                                 tintAlpha = 0.42f,
                                 blurDp = 2f,
                                 lensScale = 1.7f,
-                                saturationBoost = 0.9f
-                            )
+                                saturationBoost = 0.9f, pressEffect = true)
                             .border(
                                 0.5.dp,
                                 Color.White.copy(alpha = 0.14f),
@@ -848,8 +847,7 @@ fun LocationMapPicker(
                                 tintAlpha = 0.42f,
                                 blurDp = 2f,
                                 lensScale = 1.7f,
-                                saturationBoost = 0.9f
-                            )
+                                saturationBoost = 0.9f, pressEffect = true)
                             .border(
                                 0.5.dp,
                                 Color.White.copy(alpha = 0.14f),

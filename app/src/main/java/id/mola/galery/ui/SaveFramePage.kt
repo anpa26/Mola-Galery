@@ -38,9 +38,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -183,43 +186,86 @@ fun SaveFramePage(
         mutableLongStateOf(startMs.coerceAtLeast(0L))
     }
     var playing by remember(item.uri) { mutableStateOf(false) }
-    var preview by remember(item.uri) { mutableStateOf<Bitmap?>(null) }
+    var videoRatio by remember(item.uri) {
+        mutableFloatStateOf(
+            if (item.widthPx > 0 && item.heightPx > 0) {
+                item.widthPx.toFloat() / item.heightPx.toFloat()
+            } else {
+                16f / 9f
+            }
+        )
+    }
     var marks by remember(item.uri) { mutableStateOf<List<Long>>(emptyList()) }
     var markThumbs by remember(item.uri) { mutableStateOf<Map<Long, Bitmap>>(emptyMap()) }
     var saving by remember(item.uri) { mutableStateOf(false) }
     var saveFailed by remember(item.uri) { mutableStateOf(false) }
 
-    LaunchedEffect(item.uri, positionMs) {
-        val target = positionMs
-        delay(if (playing) 0L else 60L)
-        val bitmap = withContext(Dispatchers.IO) {
-            val reader = runCatching { FrameReader(context, item.uri) }.getOrNull()
-                ?: return@withContext null
-            try {
-                if (reader.durationMs > 0L) durationMs = reader.durationMs
-                reader.frameAt(target, 1280)
-            } finally {
-                reader.close()
+    val player = remember(item.uri) {
+        androidx.media3.exoplayer.ExoPlayer.Builder(context)
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(2000, 8000, 500, 1000)
+                    .setTargetBufferBytes(8 * 1024 * 1024)
+                    .build()
+            )
+            .build().apply {
+                volume = 0f
+                repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
+                playWhenReady = false
+                setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
+                setVideoScalingMode(androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                addListener(object : androidx.media3.common.Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == androidx.media3.common.Player.STATE_READY) {
+                            if (duration > 0L) durationMs = duration
+                        } else if (playbackState == androidx.media3.common.Player.STATE_ENDED) {
+                            playing = false
+                            if (duration > 0L) positionMs = duration
+                        }
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            val displayRatio = videoSize.width.toFloat() /
+                                videoSize.height.toFloat() * videoSize.pixelWidthHeightRatio
+                            videoRatio = if (videoSize.unappliedRotationDegrees % 180 != 0) {
+                                1f / displayRatio
+                            } else {
+                                displayRatio
+                            }
+                        }
+                    }
+                })
+                setMediaItem(androidx.media3.common.MediaItem.fromUri(item.uri))
+                prepare()
+                if (startMs > 0L) seekTo(startMs)
             }
-        }
-        if (bitmap != null && target == positionMs) {
-            preview = bitmap
+    }
+    DisposableEffect(player) {
+        onDispose {
+            runCatching { player.pause() }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                { runCatching { player.release() } },
+                150
+            )
         }
     }
-
-    LaunchedEffect(playing, durationMs) {
-        if (!playing) return@LaunchedEffect
-        var last = System.currentTimeMillis()
-        while (playing) {
-            delay(100L)
-            val now = System.currentTimeMillis()
-            val next = positionMs + (now - last)
-            last = now
-            if (durationMs > 0L && next >= durationMs) {
-                positionMs = durationMs
-                playing = false
-            } else {
-                positionMs = next
+    LaunchedEffect(player, playing) {
+        if (playing) {
+            if (player.playbackState == androidx.media3.common.Player.STATE_ENDED) {
+                player.seekTo(0L)
+                positionMs = 0L
+            }
+            player.play()
+            while (playing) {
+                positionMs = player.currentPosition.coerceAtLeast(0L)
+                if (player.duration > 0L) durationMs = player.duration
+                delay(50L)
+            }
+        } else {
+            player.pause()
+            if (player.playbackState != androidx.media3.common.Player.STATE_IDLE) {
+                positionMs = player.currentPosition.coerceAtLeast(0L)
             }
         }
     }
@@ -253,7 +299,7 @@ fun SaveFramePage(
                     Box(
                         modifier = Modifier
                             .height(44.dp)
-                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f)
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f, pressEffect = true)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -276,7 +322,7 @@ fun SaveFramePage(
                     Box(
                         modifier = Modifier
                             .height(44.dp)
-                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f)
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f, pressEffect = true)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -349,25 +395,49 @@ fun SaveFramePage(
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Color.Black),
+                        .background(Color.Black)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = !saving
+                        ) {
+                            if (!playing && durationMs > 0L && positionMs >= durationMs) {
+                                player.seekTo(0L)
+                                positionMs = 0L
+                            }
+                            playing = !playing
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    val bitmap = preview
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    val boxRatio = if (maxHeight.value > 0f) {
+                        maxWidth.value / maxHeight.value
                     } else {
-                        CircularProgressIndicator(color = Color.White)
+                        videoRatio
                     }
+                    val viewWidth = if (videoRatio > boxRatio) {
+                        maxWidth
+                    } else {
+                        maxHeight * videoRatio
+                    }
+                    val viewHeight = if (videoRatio > boxRatio) {
+                        maxWidth / videoRatio
+                    } else {
+                        maxHeight
+                    }
+                    AndroidView(
+                        factory = { viewContext ->
+                            android.view.TextureView(viewContext).also { textureView ->
+                                textureView.isOpaque = false
+                                player.setVideoTextureView(textureView)
+                            }
+                        },
+                        modifier = Modifier.size(viewWidth, viewHeight)
+                    )
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
@@ -377,7 +447,7 @@ fun SaveFramePage(
                     Box(
                         modifier = Modifier
                             .size(48.dp)
-                            .liquidGlass(CircleShape, tintAlpha = 0.28f)
+                            .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -385,6 +455,7 @@ fun SaveFramePage(
                                 enabled = !saving
                             ) {
                                 if (!playing && durationMs > 0L && positionMs >= durationMs) {
+                                    player.seekTo(0L)
                                     positionMs = 0L
                                 }
                                 playing = !playing
@@ -414,7 +485,7 @@ fun SaveFramePage(
                     Box(
                         modifier = Modifier
                             .height(44.dp)
-                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f)
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f, pressEffect = true)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -459,6 +530,7 @@ fun SaveFramePage(
                     onSeek = {
                         playing = false
                         positionMs = it
+                        player.seekTo(it)
                     }
                 )
                 if (marks.isNotEmpty()) {
@@ -482,6 +554,7 @@ fun SaveFramePage(
                                         ) {
                                             playing = false
                                             positionMs = mark
+                                            player.seekTo(mark)
                                         }
                                 ) {
                                     val thumb = markThumbs[mark]

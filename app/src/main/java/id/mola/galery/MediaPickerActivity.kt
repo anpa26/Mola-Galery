@@ -192,7 +192,7 @@ class MediaPickerActivity : ComponentActivity() {
         MolaAdvanceSecurity.apply(this, window)
         val request = parsePickerRequest(intent)
         val prefs = getSharedPreferences("mola", MODE_PRIVATE)
-        val columns = prefs.getInt("grid_columns", 3).coerceIn(3, 8)
+        val columns = prefs.getInt("grid_columns", 3).coerceIn(3, 15)
         setResult(Activity.RESULT_CANCELED)
         setContent {
             AppTheme.systemDark = isSystemInDarkTheme()

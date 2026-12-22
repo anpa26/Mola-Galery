@@ -400,7 +400,7 @@ private fun MolaCodePad(
                                 modifier = Modifier
                                     .size(72.dp)
                                     .clip(CircleShape)
-                                    .liquidGlass(CircleShape, light = !darkAppearance, tintAlpha = 0.16f, blurDp = 2f)
+                                    .liquidGlass(CircleShape, light = !darkAppearance, tintAlpha = 0.16f, blurDp = 2f, pressEffect = true)
                                     .border(0.5.dp, overlayColor.copy(alpha = 0.20f), CircleShape)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
@@ -1040,7 +1040,7 @@ fun IntruderPhotosPage(onClose: () -> Unit) {
                         .statusBarsPadding()
                         .padding(start = 16.dp, top = 10.dp)
                         .size(44.dp)
-                        .liquidGlass(CircleShape)
+                        .liquidGlass(CircleShape, pressEffect = true)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -1133,7 +1133,7 @@ fun IntruderPhotosPage(onClose: () -> Unit) {
                         .statusBarsPadding()
                         .padding(start = 16.dp, top = 10.dp)
                         .size(44.dp)
-                        .liquidGlass(CircleShape)
+                        .liquidGlass(CircleShape, pressEffect = true)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null

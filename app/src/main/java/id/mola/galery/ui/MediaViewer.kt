@@ -895,7 +895,7 @@ fun MediaViewer(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .liquidGlass(CircleShape, tintAlpha = 0.28f)
+                            .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onBack() },
                         contentAlignment = Alignment.Center
@@ -947,7 +947,7 @@ fun MediaViewer(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .liquidGlass(CircleShape, tintAlpha = 0.28f)
+                            .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 chromeVisible = true
@@ -1661,7 +1661,7 @@ fun MediaViewer(
                     Box(
                         modifier = Modifier
                             .size(53.dp)
-                            .liquidGlass(CircleShape, tintAlpha = 0.28f)
+                            .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 val target = currentItem
@@ -1698,7 +1698,7 @@ fun MediaViewer(
                     Row(
                         modifier = Modifier
                             .height(54.dp)
-                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f)
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f, pressEffect = true)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1755,7 +1755,7 @@ fun MediaViewer(
                     Box(
                         modifier = Modifier
                             .size(53.dp)
-                            .liquidGlass(CircleShape, tintAlpha = 0.28f)
+                            .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
                             .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, ) {
                                 val targetUri = currentItem.uri

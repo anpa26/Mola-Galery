@@ -102,17 +102,18 @@ fun Modifier.liquidGlass(
     tintColor: Color? = null,
     highlightAlpha: Float = 1f,
     exportedBackdrop: LayerBackdrop? = null,
-    showShadow: Boolean = true
+    showShadow: Boolean = true,
+    pressEffect: Boolean = false
 ): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     var touchPosition by remember { mutableStateOf(Offset.Zero) }
     val glow by animateFloatAsState(
-        if (pressed) 1f else 0f,
+        if (pressEffect && pressed) 1f else 0f,
         animationSpec = tween(180, easing = FastOutSlowInEasing),
         label = "glassGlow"
     )
     val pressScale by animateFloatAsState(
-        if (pressed && useLens) 0.965f else 1f,
+        if (pressEffect && pressed && useLens) 0.965f else 1f,
         animationSpec = tween(150, easing = FastOutSlowInEasing),
         label = "glassPressScale"
     )
@@ -131,6 +132,9 @@ fun Modifier.liquidGlass(
         exportedBackdrop,
         showShadow
     )
+    if (!pressEffect) {
+        return@composed base
+    }
     Modifier
         .graphicsLayer {
             scaleX = pressScale
