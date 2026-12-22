@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.FileProvider
 import id.mola.galery.model.MediaItem
@@ -19,10 +21,13 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
@@ -108,13 +113,20 @@ object MolaCode {
     private const val ITERATIONS = 210000
     private const val PREF_SALT = "mola_code_salt"
     private const val PREF_WRAPPED_KEY = "mola_code_wrapped_key"
+    private const val PREF_KEYSTORE_WRAPPED_KEY = "mola_code_keystore_wrapped_key"
+    private const val PREF_KEYSTORE_ALIAS = "mola_code_keystore_alias"
     private const val PREF_ITERATIONS = "mola_code_iterations"
+    private const val KEYSTORE_ALIAS = "mola_code_vault_wrap"
+    private const val KEYSTORE_TEE_ALIAS = "mola_code_vault_wrap_tee"
 
     fun prefs(context: Context) =
         context.getSharedPreferences("mola", Context.MODE_PRIVATE)
 
-    fun hasCode(context: Context): Boolean =
-        prefs(context).contains(PREF_WRAPPED_KEY) && prefs(context).contains(PREF_SALT)
+    fun hasCode(context: Context): Boolean {
+        val prefs = prefs(context)
+        return prefs.contains(PREF_SALT) &&
+            (prefs.contains(PREF_WRAPPED_KEY) || prefs.contains(PREF_KEYSTORE_WRAPPED_KEY))
+    }
 
     fun appLockEnabled(context: Context): Boolean =
         hasCode(context) && prefs(context).getBoolean("mola_code_app", false)
@@ -186,6 +198,85 @@ object MolaCode {
         cipher.doFinal(encrypted)
     }.getOrNull()
 
+    private fun keyStore(): KeyStore =
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun existingKeystoreKey(alias: String): SecretKey? =
+        (keyStore().getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
+
+    private fun generateKeystoreKey(alias: String): SecretKey {
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private fun keystoreKey(alias: String): SecretKey =
+        existingKeystoreKey(alias) ?: generateKeystoreKey(alias)
+
+    private fun keystoreWrap(codeWrapped: String, alias: String): String? = runCatching {
+        val plain = Base64.decode(codeWrapped, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, keystoreKey(alias))
+        cipher.updateAAD("MolaCodeKeystoreWrapV1".toByteArray(Charsets.UTF_8))
+        val encrypted = cipher.doFinal(plain)
+        Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
+    }.getOrNull()
+
+    private fun keystoreUnwrap(keystoreWrapped: String, alias: String): String? = runCatching {
+        val key = existingKeystoreKey(alias) ?: return null
+        val bytes = Base64.decode(keystoreWrapped, Base64.NO_WRAP)
+        val iv = bytes.copyOfRange(0, 12)
+        val encrypted = bytes.copyOfRange(12, bytes.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        cipher.updateAAD("MolaCodeKeystoreWrapV1".toByteArray(Charsets.UTF_8))
+        Base64.encodeToString(cipher.doFinal(encrypted), Base64.NO_WRAP)
+    }.getOrNull()
+
+    private fun deleteKeystoreKey(alias: String) {
+        runCatching {
+            val store = keyStore()
+            if (store.containsAlias(alias)) store.deleteEntry(alias)
+        }
+    }
+
+    private fun deleteAllKeystoreKeys() {
+        deleteKeystoreKey(KEYSTORE_ALIAS)
+        deleteKeystoreKey(KEYSTORE_TEE_ALIAS)
+    }
+
+    private fun migrateToKeystore(
+        context: Context,
+        codeWrapped: String,
+        kek: ByteArray,
+        vaultKey: ByteArray
+    ) {
+        runCatching {
+            val keystoreWrapped = keystoreWrap(codeWrapped, KEYSTORE_TEE_ALIAS) ?: return
+            val roundTrip = keystoreUnwrap(keystoreWrapped, KEYSTORE_TEE_ALIAS) ?: return
+            val unwrapped = unwrapKey(kek, roundTrip) ?: return
+            val verified = MessageDigest.isEqual(unwrapped, vaultKey)
+            unwrapped.fill(0)
+            if (!verified) return
+            val saved = prefs(context).edit()
+                .putString(PREF_KEYSTORE_WRAPPED_KEY, keystoreWrapped)
+                .putString(PREF_KEYSTORE_ALIAS, KEYSTORE_TEE_ALIAS)
+                .remove(PREF_WRAPPED_KEY)
+                .commit()
+            if (saved) deleteKeystoreKey(KEYSTORE_ALIAS)
+        }
+    }
+
+    @Synchronized
     fun createCode(context: Context, code: String): Boolean {
         if (hasCode(context) || code.length !in 4..6 || !code.all { it.isDigit() }) return false
         return runCatching {
@@ -194,10 +285,21 @@ object MolaCode {
             val kek = deriveKek(code, salt, ITERATIONS)
             try {
                 val wrapped = wrapKey(kek, vaultKey)
-                val saved = prefs(context).edit()
+                val keystoreWrapped = keystoreWrap(wrapped, KEYSTORE_TEE_ALIAS)
+                    ?.takeIf { keystoreUnwrap(it, KEYSTORE_TEE_ALIAS) == wrapped }
+                val editor = prefs(context).edit()
                     .putString(PREF_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
-                    .putString(PREF_WRAPPED_KEY, wrapped)
                     .putInt(PREF_ITERATIONS, ITERATIONS)
+                if (keystoreWrapped != null) {
+                    editor.putString(PREF_KEYSTORE_WRAPPED_KEY, keystoreWrapped)
+                        .putString(PREF_KEYSTORE_ALIAS, KEYSTORE_TEE_ALIAS)
+                        .remove(PREF_WRAPPED_KEY)
+                } else {
+                    editor.putString(PREF_WRAPPED_KEY, wrapped)
+                        .remove(PREF_KEYSTORE_WRAPPED_KEY)
+                        .remove(PREF_KEYSTORE_ALIAS)
+                }
+                val saved = editor
                     .putBoolean("mola_code_encrypt", true)
                     .putBoolean("mola_code_auto_lock_enabled", false)
                     .putInt("mola_code_auto_lock_seconds", 0)
@@ -214,18 +316,39 @@ object MolaCode {
         }.getOrDefault(false)
     }
 
+    @Synchronized
     fun verifyCode(context: Context, code: String): Boolean {
         if (!hasCode(context)) return false
         return runCatching {
             val prefs = prefs(context)
             val salt = Base64.decode(prefs.getString(PREF_SALT, null), Base64.NO_WRAP)
-            val wrapped = prefs.getString(PREF_WRAPPED_KEY, null) ?: return false
+            val keystoreWrapped = prefs.getString(PREF_KEYSTORE_WRAPPED_KEY, null)
+            val legacyWrapped = prefs.getString(PREF_WRAPPED_KEY, null)
+            val keystoreAlias = prefs.getString(PREF_KEYSTORE_ALIAS, null) ?: KEYSTORE_ALIAS
             val iterations = prefs.getInt(PREF_ITERATIONS, ITERATIONS)
-            val kek = deriveKek(code, salt, iterations)
+            var derivedKek: ByteArray? = null
+            val deriveThread = Thread {
+                derivedKek = runCatching { deriveKek(code, salt, iterations) }.getOrNull()
+            }.apply { start() }
+            val wrapped = when {
+                keystoreWrapped != null -> keystoreUnwrap(keystoreWrapped, keystoreAlias)
+                legacyWrapped != null -> legacyWrapped
+                else -> null
+            }
+            deriveThread.join()
+            val kek = derivedKek ?: return false
             try {
+                if (wrapped == null) return false
                 val vaultKey = unwrapKey(kek, wrapped) ?: return false
                 try {
                     if (vaultKey.size != 32) return false
+                    if (keystoreWrapped == null || keystoreAlias != KEYSTORE_TEE_ALIAS) {
+                        migrateToKeystore(context, wrapped, kek, vaultKey)
+                    } else if (legacyWrapped != null) {
+                        runCatching {
+                            prefs.edit().remove(PREF_WRAPPED_KEY).commit()
+                        }
+                    }
                     MolaCodeSession.unlock(vaultKey)
                     true
                 } finally {
@@ -237,12 +360,15 @@ object MolaCode {
         }.getOrDefault(false)
     }
 
+    @Synchronized
     fun removeCode(context: Context, code: String): Boolean {
         if (!verifyCode(context, code)) return false
         if (!MolaVault.decryptAllToNormal(context)) return false
         val removed = prefs(context).edit()
             .remove(PREF_SALT)
             .remove(PREF_WRAPPED_KEY)
+            .remove(PREF_KEYSTORE_WRAPPED_KEY)
+            .remove(PREF_KEYSTORE_ALIAS)
             .remove(PREF_ITERATIONS)
             .putBoolean("mola_code_app", false)
             .putBoolean("mola_code_hidden", false)
@@ -254,6 +380,7 @@ object MolaCode {
             .putInt("mola_intruder_wrong_count", 0)
             .commit()
         if (removed) {
+            deleteAllKeystoreKeys()
             mutableCodeGeneration.value++
             MolaVault.clearDecryptedCache(context)
             MolaCodeSession.lock()
@@ -261,19 +388,38 @@ object MolaCode {
         return removed
     }
 
+    @Synchronized
     fun changeCode(context: Context, currentCode: String, newCode: String): Boolean {
         if (newCode.length !in 4..6 || !newCode.all { it.isDigit() }) return false
         if (!verifyCode(context, currentCode)) return false
         val vaultKey = MolaCodeSession.vaultKey?.copyOf() ?: return false
         return try {
+            val hadKeystoreWrap = prefs(context).contains(PREF_KEYSTORE_WRAPPED_KEY)
             val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val kek = deriveKek(newCode, salt, ITERATIONS)
             try {
-                prefs(context).edit()
-                    .putString(PREF_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
-                    .putString(PREF_WRAPPED_KEY, wrapKey(kek, vaultKey))
-                    .putInt(PREF_ITERATIONS, ITERATIONS)
-                    .commit()
+                val wrapped = wrapKey(kek, vaultKey)
+                val keystoreWrapped = keystoreWrap(wrapped, KEYSTORE_TEE_ALIAS)
+                    ?.takeIf { keystoreUnwrap(it, KEYSTORE_TEE_ALIAS) == wrapped }
+                if (hadKeystoreWrap && keystoreWrapped == null) {
+                    false
+                } else {
+                    val editor = prefs(context).edit()
+                        .putString(PREF_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
+                        .putInt(PREF_ITERATIONS, ITERATIONS)
+                    if (keystoreWrapped != null) {
+                        editor.putString(PREF_KEYSTORE_WRAPPED_KEY, keystoreWrapped)
+                            .putString(PREF_KEYSTORE_ALIAS, KEYSTORE_TEE_ALIAS)
+                            .remove(PREF_WRAPPED_KEY)
+                    } else {
+                        editor.putString(PREF_WRAPPED_KEY, wrapped)
+                            .remove(PREF_KEYSTORE_WRAPPED_KEY)
+                            .remove(PREF_KEYSTORE_ALIAS)
+                    }
+                    val saved = editor.commit()
+                    if (saved && keystoreWrapped != null) deleteKeystoreKey(KEYSTORE_ALIAS)
+                    saved
+                }
             } finally {
                 kek.fill(0)
             }

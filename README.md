@@ -159,7 +159,7 @@ Hold your profile picture at the top of Collections to open the hidden settings 
   - **Mola Stabilizer Feature** — Light (about 3 MB), Balanced (about 8 MB), or Smart (about 16 MB) for steadier videos.
   - **Mola Eraser Feature** — Light (about 30 MB), Balanced (about 106 MB), Smart (about 170 MB), or Ultra (about 185 MB) for removing objects from photos.
 - **Wallpaper Engine** — turn Gyro Parallax or Panorama Parallax on or off for live photo wallpapers, and adjust how far and how strongly the image moves.
-- **Mola Code** — set a 6-digit code and choose when it is asked: when the app opens, when opening Hidden, and when opening Recently Deleted. You can also turn on encryption so newly hidden or deleted files are locked with your code. Only someone who knows the code can open them.
+- **Mola Code** — set a 6-digit code and choose when it is asked: when the app opens, when opening Hidden, and when opening Recently Deleted. You can also turn on encryption so newly hidden or deleted files are locked with your code and this phone. Only someone who knows the code on this phone can open them. Copying the encrypted files to another phone will not open them there.
 - **Mola Advance Security** — extra protection below Mola Code:
   - **Block Screenshots & Recording** — screenshots, screen recording, and recent-app previews are blocked in Mola. Turning this off asks for your code.
   - **Auto Lock** — locks your code again after you leave Mola, right away or after a short wait you choose.
@@ -193,7 +193,7 @@ Hold your profile picture at the top of Collections to open the hidden settings 
 
 ## Important Notes
 
-- If you use a code with encryption turned on, remember your code. If you forget it, encrypted files cannot be opened again.
+- If you use a code with encryption turned on, remember your code. If you forget it, encrypted files cannot be opened again. Encrypted files are also tied to this phone, so uninstalling the app or resetting the phone means encrypted files cannot be recovered. Turn encryption off and let the files decrypt first if you plan to move to a new phone.
 - Optional AI features need to be downloaded first and will use extra storage space. Larger sizes can take longer and use more battery.
 - Recognizing people, pets, and places needs clear faces or animals in the photo, and location information for Map and Trips. Empty sections are normal when that information is missing.
 - Some features, such as HDR photos and videos, only work when your phone and the file support them.
