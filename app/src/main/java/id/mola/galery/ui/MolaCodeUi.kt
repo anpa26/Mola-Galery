@@ -9,10 +9,13 @@ import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.hardware.fingerprint.FingerprintManager
+import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -82,6 +85,10 @@ import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaIntruderPhoto
 import id.mola.galery.data.MolaVault
+import id.mola.galery.data.encryptExistingHiddenAndTrash
+import id.mola.galery.data.plainHiddenAndTrashItems
+import id.mola.galery.data.removeHiddenPreferenceUris
+import id.mola.galery.data.specificMediaStoreUris
 import id.mola.galery.ui.glass.LocalGlassBackdrop
 import id.mola.galery.ui.glass.LiquidSwitch
 import id.mola.galery.ui.glass.glassSource
@@ -105,7 +112,8 @@ private enum class MolaCodeMode {
     Remove,
     DecryptAll,
     DecryptHidden,
-    DecryptTrash
+    DecryptTrash,
+    EncryptExisting
 }
 
 @Composable
@@ -180,7 +188,8 @@ private fun MolaCodePad(
         MolaCodeMode.Remove -> "Remove Mola Code"
         MolaCodeMode.DecryptAll,
         MolaCodeMode.DecryptHidden,
-        MolaCodeMode.DecryptTrash -> "Enter Mola Code"
+        MolaCodeMode.DecryptTrash,
+        MolaCodeMode.EncryptExisting -> "Enter Mola Code"
     }
 
     fun detail(): String = when (mode) {
@@ -196,6 +205,8 @@ private fun MolaCodePad(
         MolaCodeMode.DecryptHidden,
         MolaCodeMode.DecryptTrash ->
             "Enter your Mola Code.\nEncrypted files will be decrypted."
+        MolaCodeMode.EncryptExisting ->
+            "Existing Hidden and Recently Deleted files will be encrypted."
     }
 
     fun submit() {
@@ -283,14 +294,19 @@ private fun MolaCodePad(
                     } else {
                         entered = ""
                         error = if (verified) {
-                            "Decryption failed. Encrypted files were kept. Try again."
+                            val stage = MolaVault.lastDecryptFailureStage
+                            if (stage.isNullOrBlank()) {
+                                "Decryption failed. Encrypted files were kept. Try again."
+                            } else {
+                                "Decryption failed: $stage. Encrypted files were kept."
+                            }
                         } else {
                             "Incorrect code. Try again."
                         }
                     }
                 }
             }
-            MolaCodeMode.Unlock, MolaCodeMode.CurrentForChange -> {
+            MolaCodeMode.Unlock, MolaCodeMode.CurrentForChange, MolaCodeMode.EncryptExisting -> {
                 busy = true
                 scope.launch {
                     val ok = withContext(Dispatchers.Default) {
@@ -462,7 +478,7 @@ private fun autoLockLabel(seconds: Int): String = when {
 }
 
 @Composable
-fun MolaCodeSettings() {
+fun MolaCodeSettings(onMediaChanged: () -> Unit = {}) {
     val context = LocalContext.current
     val prefs = remember {
         context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE)
@@ -481,7 +497,115 @@ fun MolaCodeSettings() {
         mutableStateOf(hasCode && prefs.getBoolean("mola_code_encrypt", true))
     }
     var padMode by remember { mutableStateOf<MolaCodeMode?>(null) }
+    val settingsScope = remember { kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main) }
+    var encryptBusy by remember { mutableStateOf(false) }
+    var encryptProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var encryptMessage by remember { mutableStateOf<String?>(null) }
+    var encryptMessageFailed by remember { mutableStateOf(false) }
+    var pendingEncryptTotal by remember { mutableStateOf(0) }
+    var pendingEncryptIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingEncryptUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingEncryptDone by remember { mutableStateOf(0) }
+    var pendingEncryptFailed by remember { mutableStateOf(0) }
     val codeGeneration by MolaCode.codeGeneration.collectAsState()
+
+    fun finishEncryptMessage(total: Int, encrypted: Int, failed: Int) {
+        encryptBusy = false
+        encryptProgress = null
+        encryptMessageFailed = failed > 0
+        encryptMessage = when {
+            total == 0 -> null
+            failed == 0 && encrypted == 1 -> "1 existing file was encrypted."
+            failed == 0 -> "$encrypted existing files were encrypted."
+            encrypted == 0 && failed == 1 ->
+                "1 existing file could not be encrypted and was kept as it was. Encryption stays on for new files."
+            encrypted == 0 ->
+                "$failed existing files could not be encrypted and were kept as they were. Encryption stays on for new files."
+            failed == 1 ->
+                "$encrypted existing files were encrypted. 1 file could not be encrypted and was kept as it was. Encryption stays on for new files."
+            else ->
+                "$encrypted existing files were encrypted. $failed files could not be encrypted and were kept as they were. Encryption stays on for new files."
+        }
+        onMediaChanged()
+    }
+
+    val encryptDeleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val ids = pendingEncryptIds
+        val uris = pendingEncryptUris
+        val total = pendingEncryptTotal
+        val doneBefore = pendingEncryptDone
+        val failedBefore = pendingEncryptFailed
+        pendingEncryptIds = emptyList()
+        pendingEncryptUris = emptyList()
+        settingsScope.launch {
+            val approved = result.resultCode == Activity.RESULT_OK
+            withContext(Dispatchers.IO) {
+                if (approved) {
+                    MolaVault.activatePending(context, ids)
+                    removeHiddenPreferenceUris(context, uris)
+                } else {
+                    MolaVault.rollbackPending(context, ids)
+                }
+            }
+            finishEncryptMessage(
+                total = total,
+                encrypted = doneBefore + if (approved) uris.size else 0,
+                failed = failedBefore + if (approved) 0 else uris.size
+            )
+        }
+    }
+
+    fun startEncryptExisting(total: Int) {
+        encryptBusy = true
+        encryptMessage = null
+        encryptMessageFailed = false
+        encryptProgress = 0 to total
+        settingsScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                encryptExistingHiddenAndTrash(context) { done, count ->
+                    encryptProgress = done to count
+                }
+            }
+            if (result == null) {
+                finishEncryptMessage(total, 0, total)
+                return@launch
+            }
+            if (result.pendingUris.isEmpty()) {
+                finishEncryptMessage(result.total, result.encrypted, result.failed)
+                return@launch
+            }
+            val specific = specificMediaStoreUris(result.pendingUris)
+            val request = if (Build.VERSION.SDK_INT >= 30 && specific.isNotEmpty()) {
+                runCatching {
+                    MediaStore.createDeleteRequest(context.contentResolver, specific)
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (request == null) {
+                withContext(Dispatchers.IO) {
+                    MolaVault.rollbackPending(context, result.pendingIds)
+                }
+                finishEncryptMessage(
+                    result.total,
+                    result.encrypted,
+                    result.failed + result.pendingUris.size
+                )
+                return@launch
+            }
+            pendingEncryptTotal = result.total
+            pendingEncryptIds = result.pendingIds
+            pendingEncryptUris = result.pendingUris
+            pendingEncryptDone = result.encrypted
+            pendingEncryptFailed = result.failed
+            encryptProgress = result.total to result.total
+            encryptDeleteLauncher.launch(
+                IntentSenderRequest.Builder(request.intentSender).build()
+            )
+        }
+    }
 
     LaunchedEffect(codeGeneration) {
         hasCode = MolaCode.hasCode(context)
@@ -517,11 +641,43 @@ fun MolaCodeSettings() {
             "mola_code_trash" -> trashLock = value
             "mola_code_encrypt" -> encrypt = value
         }
-        prefs.edit().putBoolean(key, value).apply()
+        prefs.edit().putBoolean(key, value).commit()
     }
 
     fun toggle(key: String, value: Boolean) {
-        if (!hasCode) return
+        if (!hasCode || encryptBusy) return
+        if (key == "mola_code_encrypt" && value) {
+            encryptBusy = true
+            encryptMessage = null
+            encryptMessageFailed = false
+            settingsScope.launch {
+                val total = withContext(Dispatchers.IO) {
+                    plainHiddenAndTrashItems(context)?.size
+                }
+                when {
+                    total == null -> {
+                        encryptBusy = false
+                        encryptMessageFailed = true
+                        encryptMessage =
+                            "Hidden and Recently Deleted could not be checked, so encryption was not turned on."
+                    }
+                    total == 0 -> {
+                        encryptBusy = false
+                        setSwitch(key, true)
+                    }
+                    MolaCodeSession.unlocked -> {
+                        setSwitch(key, true)
+                        startEncryptExisting(total)
+                    }
+                    else -> {
+                        encryptBusy = false
+                        pendingEncryptTotal = total
+                        padMode = MolaCodeMode.EncryptExisting
+                    }
+                }
+            }
+            return
+        }
         if (!value && MolaVault.hasEncryptedEntries(context)) {
             padMode = when (key) {
                 "mola_code_encrypt" -> MolaCodeMode.DecryptAll
@@ -551,7 +707,8 @@ fun MolaCodeSettings() {
                 .fillMaxWidth()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
-                    indication = null
+                    indication = null,
+                    enabled = !encryptBusy
                 ) {
                     padMode = if (hasCode) {
                         MolaCodeMode.CurrentForChange
@@ -579,20 +736,22 @@ fun MolaCodeSettings() {
         }
         if (hasCode) {
             WallpaperDivider()
-            MolaCodeSwitchRow("Require Code at App Start", appLock, hasCode) {
+            MolaCodeSwitchRow("Require Code at App Start", appLock, hasCode && !encryptBusy) {
                 toggle("mola_code_app", it)
             }
             WallpaperDivider()
-            MolaCodeSwitchRow("Require Code for Hidden", hiddenLock, hasCode) {
+            MolaCodeSwitchRow("Require Code for Hidden", hiddenLock, hasCode && !encryptBusy) {
                 toggle("mola_code_hidden", it)
             }
             WallpaperDivider()
-            MolaCodeSwitchRow("Require Code for Recently Deleted", trashLock, hasCode) {
+            MolaCodeSwitchRow("Require Code for Recently Deleted", trashLock, hasCode && !encryptBusy) {
                 toggle("mola_code_trash", it)
             }
             WallpaperDivider()
-            MolaCodeSwitchRow("Encrypt Hidden & Deleted", encrypt, hasCode) {
-                toggle("mola_code_encrypt", it)
+            key(encrypt, padMode) {
+                MolaCodeSwitchRow("Encrypt Hidden & Deleted", encrypt, hasCode && !encryptBusy) {
+                    toggle("mola_code_encrypt", it)
+                }
             }
         }
         if (hasCode) {
@@ -602,7 +761,8 @@ fun MolaCodeSettings() {
                     .fillMaxWidth()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = null
+                        indication = null,
+                        enabled = !encryptBusy
                     ) {
                         padMode = MolaCodeMode.Remove
                     }
@@ -626,6 +786,66 @@ fun MolaCodeSettings() {
         fontSize = 13.sp,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
     )
+    val progress = encryptProgress
+    if (encryptBusy && progress != null) {
+        Text(
+            text = "Encrypting existing files... ${progress.first} of ${progress.second}",
+            color = GrayColor,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+        )
+    } else if (encryptBusy) {
+        Text(
+            text = "Checking Hidden and Recently Deleted...",
+            color = GrayColor,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+        )
+    }
+    if (encryptMessage != null) {
+        Text(
+            text = encryptMessage.orEmpty(),
+            color = if (encryptMessageFailed) Color(0xFFFF453A) else GrayColor,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+        )
+    }
+
+    if (encryptBusy) {
+        Dialog(
+            onDismissRequest = {},
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 36.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AppTheme.card)
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Encrypting Existing Files",
+                    color = AppTheme.text,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (progress != null) {
+                        "${progress.first} of ${progress.second} files. Keep Mola open until this finishes."
+                    } else {
+                        "Checking Hidden and Recently Deleted..."
+                    },
+                    color = GrayColor,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
 
     val activePad = padMode
     if (activePad != null) {
@@ -644,6 +864,7 @@ fun MolaCodeSettings() {
                         MolaCodeMode.DecryptAll -> setSwitch("mola_code_encrypt", false)
                         MolaCodeMode.DecryptHidden -> setSwitch("mola_code_hidden", false)
                         MolaCodeMode.DecryptTrash -> setSwitch("mola_code_trash", false)
+                        MolaCodeMode.EncryptExisting -> setSwitch("mola_code_encrypt", true)
                         else -> Unit
                     }
                     hasCode = MolaCode.hasCode(context)
@@ -654,6 +875,11 @@ fun MolaCodeSettings() {
                         encrypt = prefs.getBoolean("mola_code_encrypt", true)
                     }
                     padMode = null
+                    if (activePad == MolaCodeMode.EncryptExisting) {
+                        startEncryptExisting(pendingEncryptTotal)
+                    } else {
+                        onMediaChanged()
+                    }
                 },
                 onCancel = {
                     padMode = null

@@ -3,6 +3,7 @@ package id.mola.galery
 import android.Manifest
 import android.app.Activity
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -363,8 +364,10 @@ private fun MediaPickerScreen(
     LaunchedEffect(granted) {
         if (!granted) return@LaunchedEffect
         items = withContext(Dispatchers.IO) {
+            val hiddenUris = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+                .getStringSet("hidden", emptySet()).orEmpty()
             loadMedia(context).orEmpty().filter { item ->
-                !isMolaHideName(item.name) &&
+                !isMolaHideName(item.name) && item.uriString !in hiddenUris &&
                     if (item.video) {
                         request.wantsVideos && subtypeMatches(item, request.videoSubtypes)
                     } else {

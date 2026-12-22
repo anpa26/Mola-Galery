@@ -49,12 +49,15 @@ class IndexingWorker(
             return Result.success()
         }
         val items = loadMedia(applicationContext) ?: return Result.retry()
-        val hidden = applicationContext
+        val prefs = applicationContext
             .getSharedPreferences("mola", Context.MODE_PRIVATE)
-            .getStringSet("hidden", emptySet()).orEmpty()
+        val hidden = prefs.getStringSet("hidden", emptySet()).orEmpty()
+            .map { canonicalHiddenUri(it).toString() }.toSet()
+        val trash = prefs.getStringSet("mola_trash", emptySet()).orEmpty()
+            .map { canonicalHiddenUri(it).toString() }.toSet()
         val visible = items.filter {
             !it.name.startsWith(".hide-mola.") && !it.name.startsWith(".trash-mola.") &&
-                it.uriString !in hidden
+                it.uriString !in hidden && it.uriString !in trash
         }
         val reindexAlbum = inputData.getString("reindex_album")
         val forceReindexKeys = if (reindexAlbum == null) {

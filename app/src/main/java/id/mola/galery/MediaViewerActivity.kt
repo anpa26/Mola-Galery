@@ -1,6 +1,7 @@
 package id.mola.galery
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -534,8 +535,10 @@ private fun resolveViewerItems(
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     }
     if (!hasPermission || isMolaHideName(name)) return listOf(single) to 0
+    val hiddenUris = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getStringSet("hidden", emptySet()).orEmpty()
     val library = loadMedia(context).orEmpty()
-        .filterNot { isMolaHideName(it.name) }
+        .filterNot { isMolaHideName(it.name) || it.uriString in hiddenUris }
     val index = library.indexOfFirst { it.video == video && sameMedia(it.uri, uri) }
     return if (index >= 0) library to index else listOf(single) to 0
 }

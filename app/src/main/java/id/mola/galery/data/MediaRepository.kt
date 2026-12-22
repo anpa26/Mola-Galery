@@ -39,9 +39,11 @@ fun displayMolaName(name: String): String {
 fun loadMedia(context: Context): List<MediaItem>? {
     val images = loadFromCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false) ?: return null
     val videos = loadFromCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true) ?: return null
-    return (images + videos)
-        .filterNot { it.trashed || isMolaTrashName(it.name) }
-        .sortedByDescending { it.timestampSeconds }
+    val listed = (images + videos).filterNot { it.trashed || isMolaTrashName(it.name) }
+    val listedUris = listed.map { it.uriString }.toSet()
+    val rescued = rescuePlainItems(context, "hidden")
+        .filterNot { it.trashed || isMolaTrashName(it.name) || it.uriString in listedUris }
+    return (listed + rescued).sortedByDescending { it.timestampSeconds }
 }
 
 fun specificMediaStoreUris(uris: List<Uri>): List<Uri> = uris.mapNotNull { uri ->
@@ -68,9 +70,346 @@ fun loadMediaFirst(context: Context, limit: Int = 60): List<MediaItem>? {
 fun loadTrash(context: Context): List<MediaItem>? {
     val images = loadFromCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false) ?: return null
     val videos = loadFromCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true) ?: return null
-    return (images + videos)
-        .filter { it.trashed || isMolaTrashName(it.name) }
-        .sortedByDescending { it.timestampSeconds }
+    val listed = (images + videos).filter { it.trashed || isMolaTrashName(it.name) }
+    val listedUris = listed.map { it.uriString }.toSet()
+    val rescued = rescuePlainItems(context, "trash")
+        .filterNot { it.uriString in listedUris }
+    return (listed + rescued).sortedByDescending { it.timestampSeconds }
+}
+
+fun loadMediaItemByUri(context: Context, uri: Uri): MediaItem? {
+    val video = uri.pathSegments.contains("video")
+    val columns = mutableListOf(
+        MediaStore.MediaColumns._ID,
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+        MediaStore.MediaColumns.DATE_TAKEN,
+        MediaStore.MediaColumns.WIDTH,
+        MediaStore.MediaColumns.HEIGHT,
+        MediaStore.MediaColumns.DATE_MODIFIED,
+        MediaStore.MediaColumns.SIZE
+    )
+    if (video) columns += MediaStore.Video.Media.DURATION
+    if (Build.VERSION.SDK_INT >= 30) {
+        columns += MediaStore.MediaColumns.OWNER_PACKAGE_NAME
+        columns += MediaStore.MediaColumns.IS_TRASHED
+    }
+    if (!video) {
+        columns += MediaStore.Images.Media.LATITUDE
+        columns += MediaStore.Images.Media.LONGITUDE
+    }
+    val cursor = runCatching {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val queryArgs = Bundle().apply {
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+            }
+            context.contentResolver.query(uri, columns.toTypedArray(), queryArgs, null)
+        } else {
+            context.contentResolver.query(uri, columns.toTypedArray(), null, null, null)
+        }
+    }.getOrNull() ?: return loadMediaItemFromFiles(context, uri)
+    return cursor.use { k ->
+        if (!k.moveToFirst()) return@use loadMediaItemFromFiles(context, uri)
+        fun index(name: String) = k.getColumnIndex(name)
+        fun longValue(name: String): Long {
+            val i = index(name)
+            return if (i >= 0 && !k.isNull(i)) k.getLong(i) else 0L
+        }
+        fun intValue(name: String): Int {
+            val i = index(name)
+            return if (i >= 0 && !k.isNull(i)) k.getInt(i) else 0
+        }
+        fun stringValue(name: String): String {
+            val i = index(name)
+            return if (i >= 0) k.getString(i).orEmpty() else ""
+        }
+        val id = longValue(MediaStore.MediaColumns._ID)
+        if (id <= 0) return@use loadMediaItemFromFiles(context, uri)
+        val collection = if (video) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        MediaItem(
+            uri = ContentUris.withAppendedId(collection, id),
+            name = stringValue(MediaStore.MediaColumns.DISPLAY_NAME).ifBlank { "Untitled" },
+            timestampSeconds = longValue(MediaStore.MediaColumns.DATE_ADDED),
+            video = video,
+            durationMs = if (video) longValue(MediaStore.Video.Media.DURATION) else 0L,
+            album = stringValue(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME).ifBlank { "More" },
+            dateTakenMillis = longValue(MediaStore.MediaColumns.DATE_TAKEN),
+            widthPx = intValue(MediaStore.MediaColumns.WIDTH),
+            heightPx = intValue(MediaStore.MediaColumns.HEIGHT),
+            ownerPackage = stringValue(MediaStore.MediaColumns.OWNER_PACKAGE_NAME),
+            lat = if (!video) {
+                val i = index(MediaStore.Images.Media.LATITUDE)
+                if (i >= 0 && !k.isNull(i)) k.getDouble(i) else 0.0
+            } else 0.0,
+            lng = if (!video) {
+                val i = index(MediaStore.Images.Media.LONGITUDE)
+                if (i >= 0 && !k.isNull(i)) k.getDouble(i) else 0.0
+            } else 0.0,
+            modifiedSeconds = longValue(MediaStore.MediaColumns.DATE_MODIFIED),
+            sizeBytes = longValue(MediaStore.MediaColumns.SIZE),
+            trashed = intValue(MediaStore.MediaColumns.IS_TRASHED) != 0
+        )
+    }
+}
+
+private fun loadMediaItemFromFiles(context: Context, uri: Uri): MediaItem? {
+    val id = uri.lastPathSegment?.toLongOrNull() ?: return null
+    if (id <= 0) return null
+    val columns = mutableListOf(
+        MediaStore.MediaColumns._ID,
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+        MediaStore.MediaColumns.DATE_TAKEN,
+        MediaStore.MediaColumns.WIDTH,
+        MediaStore.MediaColumns.HEIGHT,
+        MediaStore.MediaColumns.DATE_MODIFIED,
+        MediaStore.MediaColumns.SIZE,
+        MediaStore.Files.FileColumns.MEDIA_TYPE
+    )
+    if (Build.VERSION.SDK_INT >= 30) {
+        columns += MediaStore.MediaColumns.OWNER_PACKAGE_NAME
+        columns += MediaStore.MediaColumns.IS_TRASHED
+    }
+    val selection = MediaStore.MediaColumns._ID + " = ?"
+    val selectionArgs = arrayOf(id.toString())
+    val cursor = runCatching {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val queryArgs = Bundle().apply {
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                putString(
+                    android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+                    selection
+                )
+                putStringArray(
+                    android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                    selectionArgs
+                )
+            }
+            context.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                columns.toTypedArray(),
+                queryArgs,
+                null
+            )
+        } else {
+            context.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                columns.toTypedArray(),
+                selection,
+                selectionArgs,
+                null
+            )
+        }
+    }.getOrNull() ?: return null
+    return cursor.use { k ->
+        if (!k.moveToFirst()) return@use null
+        fun index(name: String) = k.getColumnIndex(name)
+        fun longValue(name: String): Long {
+            val i = index(name)
+            return if (i >= 0 && !k.isNull(i)) k.getLong(i) else 0L
+        }
+        fun intValue(name: String): Int {
+            val i = index(name)
+            return if (i >= 0 && !k.isNull(i)) k.getInt(i) else 0
+        }
+        fun stringValue(name: String): String {
+            val i = index(name)
+            return if (i >= 0) k.getString(i).orEmpty() else ""
+        }
+        val mediaType = intValue(MediaStore.Files.FileColumns.MEDIA_TYPE)
+        val video = when (mediaType) {
+            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> true
+            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> false
+            else -> uri.pathSegments.contains("video")
+        }
+        val collection = if (video) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        MediaItem(
+            uri = ContentUris.withAppendedId(collection, id),
+            name = stringValue(MediaStore.MediaColumns.DISPLAY_NAME).ifBlank { "Untitled" },
+            timestampSeconds = longValue(MediaStore.MediaColumns.DATE_ADDED),
+            video = video,
+            durationMs = 0L,
+            album = stringValue(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME).ifBlank { "More" },
+            dateTakenMillis = longValue(MediaStore.MediaColumns.DATE_TAKEN),
+            widthPx = intValue(MediaStore.MediaColumns.WIDTH),
+            heightPx = intValue(MediaStore.MediaColumns.HEIGHT),
+            ownerPackage = stringValue(MediaStore.MediaColumns.OWNER_PACKAGE_NAME),
+            modifiedSeconds = longValue(MediaStore.MediaColumns.DATE_MODIFIED),
+            sizeBytes = longValue(MediaStore.MediaColumns.SIZE),
+            trashed = intValue(MediaStore.MediaColumns.IS_TRASHED) != 0
+        )
+    }
+}
+
+fun readableMediaLength(context: Context, uri: Uri): Long? {
+    val statSize = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+    }.getOrNull()
+    if (statSize != null && statSize > 0L) return statSize
+    val firstByte = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { it.read() }
+    }.getOrNull() ?: return statSize?.takeIf { it == 0L }
+    return if (firstByte < 0) 0L else 1L
+}
+
+private fun validatedRescueItem(context: Context, item: MediaItem): MediaItem? {
+    val length = readableMediaLength(context, item.uri)
+    if (length == 0L) return null
+    if (length == null) return item.takeIf { it.sizeBytes > 0L }
+    return if (item.sizeBytes > 0L && length == 1L) item else item.copy(sizeBytes = length)
+}
+
+private fun anchoredRescueItem(context: Context, kind: String, uri: Uri): MediaItem? {
+    val length = readableMediaLength(context, uri) ?: return null
+    if (length <= 0L) return null
+    val video = uri.pathSegments.contains("video")
+    val prefix = if (kind == "hidden") MOLA_HIDE_PREFIX else MOLA_TRASH_PREFIX
+    return MediaItem(
+        uri = uri,
+        name = prefix + if (video) "Recovered.mp4" else "Recovered.jpg",
+        timestampSeconds = 0L,
+        video = video,
+        durationMs = 0L,
+        album = "More",
+        sizeBytes = length
+    )
+}
+
+private fun rescuePreferenceKey(kind: String): String =
+    if (kind == "hidden") "hidden" else "mola_trash"
+
+private fun rescueItemsFromFiles(context: Context, kind: String): List<MediaItem> {
+    val prefix = if (kind == "hidden") MOLA_HIDE_PREFIX else MOLA_TRASH_PREFIX
+    val columns = arrayOf(
+        MediaStore.MediaColumns._ID,
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+        MediaStore.MediaColumns.DATE_TAKEN,
+        MediaStore.MediaColumns.WIDTH,
+        MediaStore.MediaColumns.HEIGHT,
+        MediaStore.MediaColumns.DATE_MODIFIED,
+        MediaStore.MediaColumns.SIZE,
+        MediaStore.Files.FileColumns.MEDIA_TYPE
+    )
+    val selection = MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?"
+    val selectionArgs = arrayOf(prefix + "%")
+    val cursor = runCatching {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val queryArgs = Bundle().apply {
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                putStringArray(
+                    android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                    selectionArgs
+                )
+            }
+            context.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                columns,
+                queryArgs,
+                null
+            )
+        } else {
+            context.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                columns,
+                selection,
+                selectionArgs,
+                null
+            )
+        }
+    }.getOrNull() ?: return emptyList()
+    val result = mutableListOf<MediaItem>()
+    cursor.use { k ->
+        fun index(name: String) = k.getColumnIndex(name)
+        while (k.moveToNext()) {
+            val mediaTypeIndex = index(MediaStore.Files.FileColumns.MEDIA_TYPE)
+            val mediaType = if (mediaTypeIndex >= 0) k.getInt(mediaTypeIndex) else 0
+            val nameIndex = index(MediaStore.MediaColumns.DISPLAY_NAME)
+            val storedName = if (nameIndex >= 0) k.getString(nameIndex).orEmpty() else ""
+            val video = when (mediaType) {
+                MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> true
+                MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> false
+                else -> storedName.substringAfterLast('.', "").lowercase() in
+                    setOf("mp4", "mov", "mkv", "webm", "3gp", "avi")
+            }
+            val idIndex = index(MediaStore.MediaColumns._ID)
+            if (idIndex < 0) continue
+            val id = k.getLong(idIndex)
+            val collection = if (video) {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            val direct = loadMediaItemByUri(
+                context,
+                ContentUris.withAppendedId(collection, id)
+            )
+            if (direct != null) result += direct
+        }
+    }
+    return result
+}
+
+fun rescuePlainItems(context: Context, kind: String): List<MediaItem> {
+    val stored = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getStringSet(rescuePreferenceKey(kind), emptySet())
+        .orEmpty()
+    val emptyAnchors = mutableListOf<Uri>()
+    val fromPreference = stored.mapNotNull { raw ->
+        val uri = canonicalHiddenUri(raw)
+        val direct = loadMediaItemByUri(context, uri)
+            ?.let { validatedRescueItem(context, it) }
+        val rescued = direct ?: anchoredRescueItem(context, kind, uri)
+        if (rescued == null && readableMediaLength(context, uri) == 0L) {
+            emptyAnchors += uri
+        }
+        rescued
+    }
+    if (emptyAnchors.isNotEmpty()) {
+        removeRescuePreferenceUris(context, emptyAnchors)
+    }
+    val fromFiles = rescueItemsFromFiles(context, kind)
+        .mapNotNull { validatedRescueItem(context, it) }
+    return (fromPreference + fromFiles)
+        .distinctBy { it.uriString }
+}
+
+fun saveRescuePreferenceUri(context: Context, kind: String, uri: Uri): Boolean {
+    val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+    val key = rescuePreferenceKey(kind)
+    val kept = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
+    kept += uri.toString()
+    return prefs.edit().putStringSet(key, kept).commit()
+}
+
+fun removeRescuePreferenceUris(context: Context, uris: List<Uri>) {
+    if (uris.isEmpty()) return
+    val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+    val removed = uris.map { it.toString() }.toSet()
+    val editor = prefs.edit()
+    for (key in listOf("hidden", "mola_trash")) {
+        val kept = prefs.getStringSet(key, emptySet())
+            .orEmpty()
+            .filterNot { canonicalHiddenUri(it).toString() in removed }
+            .toSet()
+        editor.putStringSet(key, kept)
+    }
+    editor.commit()
 }
 
 fun loadFromCollection(context: Context, collectionUri: Uri, video: Boolean, limit: Int = 0): List<MediaItem>? {
@@ -282,10 +621,14 @@ fun restoreFromMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
     for (item in vaultItems) {
         MolaVault.restoreEntry(context, item.vaultId!!)
     }
+    val restored = mutableListOf<Uri>()
     for (item in renamed) {
-        renameMedia(context, item, restoredMolaName(item.name))
+        if (renameMedia(context, item, restoredMolaName(item.name))) restored += item.uri
     }
-    remaining += trashMediaDirectly(context, systemTrashed, false)
+    val systemRemaining = trashMediaDirectly(context, systemTrashed, false)
+    restored += systemTrashed.map { it.uri }.filterNot { it in systemRemaining }
+    removeRescuePreferenceUris(context, restored)
+    remaining += systemRemaining
     return remaining
 }
 
@@ -300,5 +643,94 @@ fun hideMedia(context: Context, item: MediaItem, allowEncryption: Boolean = true
 
 fun unhideMedia(context: Context, item: MediaItem): Boolean {
     if (item.vaultId != null) return MolaVault.restoreEntry(context, item.vaultId)
-    return !isMolaHideName(item.name) || renameMedia(context, item, unhiddenMolaName(item.name))
+    val renamed = !isMolaHideName(item.name) ||
+        renameMedia(context, item, unhiddenMolaName(item.name))
+    if (renamed) removeRescuePreferenceUris(context, listOf(item.uri))
+    return renamed
+}
+
+data class ExistingEncryptionResult(
+    val total: Int,
+    val encrypted: Int,
+    val failed: Int,
+    val pendingIds: List<String>,
+    val pendingUris: List<Uri>
+)
+
+fun canonicalHiddenUri(raw: String): Uri {
+    val parsed = Uri.parse(raw)
+    val segments = parsed.pathSegments
+    val id = segments.lastOrNull()?.toLongOrNull() ?: return parsed
+    val collection = when {
+        segments.contains("video") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        segments.contains("images") || segments.contains("image") ->
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        else -> return parsed
+    }
+    return ContentUris.withAppendedId(collection, id)
+}
+
+fun plainHiddenAndTrashItems(context: Context): List<Pair<MediaItem, String>>? {
+    val media = loadMedia(context) ?: return null
+    val trash = loadTrash(context) ?: return null
+    val hiddenUris = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getStringSet("hidden", emptySet())
+        .orEmpty()
+        .map { canonicalHiddenUri(it).toString() }
+        .toSet()
+    val trashUris = trash.map { it.uriString }.toSet()
+    val hidden = media
+        .filter { it.uriString !in trashUris }
+        .filter { isMolaHideName(it.name) || it.uriString in hiddenUris }
+        .map { it to "hidden" }
+    return (trash.map { it to "trash" } + hidden)
+        .distinctBy { it.first.uriString }
+}
+
+fun removeHiddenPreferenceUris(context: Context, uris: List<Uri>) {
+    removeRescuePreferenceUris(context, uris)
+}
+
+fun encryptExistingHiddenAndTrash(
+    context: Context,
+    onProgress: (Int, Int) -> Unit = { _, _ -> }
+): ExistingEncryptionResult? {
+    if (!MolaCodeSession.unlocked) return null
+    val items = plainHiddenAndTrashItems(context) ?: return null
+    var encrypted = 0
+    var failed = 0
+    val pendingIds = mutableListOf<String>()
+    val pendingUris = mutableListOf<Uri>()
+    val encryptedUris = mutableListOf<Uri>()
+    onProgress(0, items.size)
+    for ((index, entry) in items.withIndex()) {
+        val (item, kind) = entry
+        val existingPending = MolaVault.pendingIdsForUris(context, listOf(item.uri))
+        if (existingPending.isNotEmpty()) {
+            pendingIds += existingPending
+            pendingUris += item.uri
+        } else {
+            val result = MolaVault.encryptItem(context, item, kind)
+            when {
+                result == null -> failed++
+                result.second == null -> {
+                    encrypted++
+                    encryptedUris += item.uri
+                }
+                else -> {
+                    pendingIds += result.first
+                    pendingUris += result.second!!
+                }
+            }
+        }
+        onProgress(index + 1, items.size)
+    }
+    removeHiddenPreferenceUris(context, encryptedUris)
+    return ExistingEncryptionResult(
+        total = items.size,
+        encrypted = encrypted,
+        failed = failed,
+        pendingIds = pendingIds.distinct(),
+        pendingUris = pendingUris.distinct()
+    )
 }

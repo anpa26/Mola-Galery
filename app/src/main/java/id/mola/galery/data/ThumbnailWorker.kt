@@ -21,10 +21,12 @@ class ThumbnailWorker(
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val items = loadMedia(applicationContext) ?: return Result.retry()
-        val visible = items.filter {
-            !it.name.startsWith(".hide-mola.") && !it.name.startsWith(".trash-mola.")
-        }.take(1500)
         val preferences = applicationContext.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        val hiddenUris = preferences.getStringSet("hidden", emptySet()).orEmpty()
+        val visible = items.filter {
+            !it.name.startsWith(".hide-mola.") && !it.name.startsWith(".trash-mola.") &&
+                it.uriString !in hiddenUris
+        }.take(1500)
         val columns = preferences.getInt("grid_columns", 3).coerceIn(3, 15)
         val widthPx = applicationContext.resources.displayMetrics.widthPixels
         val size = gridThumbSize(widthPx, columns)

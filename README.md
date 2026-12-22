@@ -159,7 +159,7 @@ Hold your profile picture at the top of Collections to open the hidden settings 
   - **Mola Stabilizer Feature** — Light (about 3 MB), Balanced (about 8 MB), or Smart (about 16 MB) for steadier videos.
   - **Mola Eraser Feature** — Light (about 30 MB), Balanced (about 106 MB), Smart (about 170 MB), or Ultra (about 185 MB) for removing objects from photos.
 - **Wallpaper Engine** — turn Gyro Parallax or Panorama Parallax on or off for live photo wallpapers, and adjust how far and how strongly the image moves.
-- **Mola Code** — set a 6-digit code and choose when it is asked: when the app opens, when opening Hidden, and when opening Recently Deleted. You can also turn on encryption so newly hidden or deleted files are locked with your code and this phone. Only someone who knows the code on this phone can open them. Copying the encrypted files to another phone will not open them there.
+- **Mola Code** — set a 6-digit code and choose when it is asked: when the app opens, when opening Hidden, and when opening Recently Deleted. You can also turn on encryption so hidden or deleted files are locked with your code and this phone. Turning it on also encrypts files that are already in Hidden and Recently Deleted. Only someone who knows the code on this phone can open them. Copying the encrypted files to another phone will not open them there.
 - **Mola Advance Security** — extra protection below Mola Code:
   - **Block Screenshots & Recording** — screenshots, screen recording, and recent-app previews are blocked in Mola. Turning this off asks for your code.
   - **Auto Lock** — locks your code again after you leave Mola, right away or after a short wait you choose.

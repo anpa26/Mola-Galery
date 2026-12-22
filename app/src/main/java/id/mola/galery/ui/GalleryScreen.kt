@@ -636,6 +636,7 @@ fun MolaScreen() {
     var backdropGeneration by remember { mutableIntStateOf(0) }
     var pendingConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
     var showAbout by remember { mutableStateOf(false) }
+    val vaultUnlockGeneration by MolaCodeSession.unlockGeneration.collectAsState()
     var vaultHiddenItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var vaultTrashItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var codePrompt by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -1043,7 +1044,7 @@ fun MolaScreen() {
     LaunchedEffect(favorites) {
         preferences.edit().putStringSet("favorites", favorites.map { it.toString() }.toSet()).apply()
     }
-    LaunchedEffect(showTrash, reloadToken) {
+    LaunchedEffect(showTrash, reloadToken, vaultUnlockGeneration) {
         if (showTrash) {
             val loaded = withContext(Dispatchers.IO) { loadTrash(context) }
             val vaultLoaded = withContext(Dispatchers.IO) {
@@ -1055,7 +1056,7 @@ fun MolaScreen() {
             if (merged != trashItems) trashItems = merged
         }
     }
-    LaunchedEffect(showHidden, reloadToken) {
+    LaunchedEffect(showHidden, reloadToken, vaultUnlockGeneration) {
         if (showHidden) {
             val vaultLoaded = withContext(Dispatchers.IO) {
                 MolaVault.materializeItems(context, "hidden")
@@ -1102,8 +1103,6 @@ fun MolaScreen() {
                 legacy.filter { hideMedia(context, it, allowEncryption = false) }.map { it.uri }
             }
             if (migrated.isNotEmpty()) {
-                hiddenUris = hiddenUris - migrated.toSet()
-                saveHiddenPrefs()
                 reloadToken++
             }
         }
@@ -2291,7 +2290,12 @@ fun MolaScreen() {
                     onSettingsSheetChange = { settingsSheetOpen = it },
                     hiddenSettingsOpen = hiddenSettingsOpen,
                     onHiddenSettingsChange = { hiddenSettingsOpen = it },
-                    onAboutClick = { showAbout = true }
+                    onAboutClick = { showAbout = true },
+                    onMediaChanged = {
+                        hiddenUris = preferences.getStringSet("hidden", emptySet())!!
+                            .map { canonicalMediaUri(it) }.toSet()
+                        reloadToken++
+                    }
                 )
             }
             val sectionHeader = collectionsSectionHeader
@@ -5953,7 +5957,8 @@ fun CollectionsOverlay(
     onSettingsSheetChange: (Boolean) -> Unit,
     hiddenSettingsOpen: Boolean,
     onHiddenSettingsChange: (Boolean) -> Unit,
-    onAboutClick: () -> Unit = {}
+    onAboutClick: () -> Unit = {},
+    onMediaChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val profileSheetBackdrop = rememberGlassBackdrop()
@@ -6416,7 +6421,7 @@ fun CollectionsOverlay(
         }
     }
     if (hiddenSettingsOpen) {
-        HiddenSettingsPage { onHiddenSettingsChange(false) }
+        HiddenSettingsPage({ onHiddenSettingsChange(false) }, onMediaChanged)
     }
     }
 }
@@ -6472,7 +6477,7 @@ fun AppearancePicker() {
 }
 
 @Composable
-fun HiddenSettingsPage(onClose: () -> Unit) {
+fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
     val context = LocalContext.current
     var lighterIndex by remember { mutableStateOf(isMolaLighterIndexEnabled(context)) }
     var lighterStabilizer by remember {
@@ -6662,7 +6667,7 @@ fun HiddenSettingsPage(onClose: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
                 Spacer(modifier = Modifier.height(14.dp))
-                MolaCodeSettings()
+                MolaCodeSettings(onMediaChanged)
                 Spacer(modifier = Modifier.height(14.dp))
                 MolaAdvanceSecuritySettings(
                     intruderPhotosRefresh = intruderPhotosRefresh,
