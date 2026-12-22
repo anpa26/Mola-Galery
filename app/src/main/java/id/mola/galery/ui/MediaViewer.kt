@@ -52,6 +52,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -106,6 +107,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -304,6 +306,9 @@ fun MediaViewer(
     var slideshowPlaying by remember { mutableStateOf(false) }
     var addToSubmenuOpen by remember { mutableStateOf(false) }
     var wallpaperSubmenuOpen by remember { mutableStateOf(false) }
+    var adjustInfoSubmenuOpen by remember { mutableStateOf(false) }
+    var saveFrameItem by remember { mutableStateOf<MediaItem?>(null) }
+    var saveFrameStartMs by remember { mutableLongStateOf(0L) }
     var adjustOpen by remember { mutableStateOf(false) }
     var editorOpen by remember { mutableStateOf(false) }
     var editorItem by remember { mutableStateOf<MediaItem?>(null) }
@@ -370,6 +375,9 @@ fun MediaViewer(
             locationPickerOpen -> locationPickerOpen = false
             pendingConfirm != null -> pendingConfirm = null
             ratingPopupOpen -> ratingPopupOpen = false
+            addToSubmenuOpen -> addToSubmenuOpen = false
+            wallpaperSubmenuOpen -> wallpaperSubmenuOpen = false
+            adjustInfoSubmenuOpen -> adjustInfoSubmenuOpen = false
             personNameOpen -> if (!personNameSaving) personNameOpen = false
             extractedText != null || extractingText -> { extractedText = null; extractingText = false }
             editorOpen -> { editorOpen = false; backdropGeneration++ }
@@ -1788,12 +1796,17 @@ fun MediaViewer(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
-                        ) { ellipsisMenuOpen = false }
+                        ) {
+                            ellipsisMenuOpen = false
+                            addToSubmenuOpen = false
+                            wallpaperSubmenuOpen = false
+                            adjustInfoSubmenuOpen = false
+                        }
                 )
             }
             AnimatedVisibility(
                 visible = ellipsisMenuOpen,
-                enter = fadeIn(tween(160)),
+                enter = fadeIn(tween(220)),
                 exit = fadeOut(tween(140)),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -1907,42 +1920,13 @@ fun MediaViewer(
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Set Live Wallpaper", false, panah = true, icon = {
                             PlayIcon(Color.White, Modifier.size(19.dp))
-                        }) { wallpaperSubmenuOpen = !wallpaperSubmenuOpen }
-                        if (wallpaperSubmenuOpen) {
-                            listOf("Loop" to true, "Play Once" to false).forEach { (label, loop) ->
-                                MenuRow(label, false) {
-                                    wallpaperSubmenuOpen = false
-                                    ellipsisMenuOpen = false
-                                    val targetUri = currentItem.uri
-                                    scope.launch {
-                                        val ok = withContext(Dispatchers.IO) {
-                                            id.mola.galery.data.LiveWallpaper.prepare(context, targetUri, loop)
-                                        }
-                                        if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
-                                    }
-                                }
-                            }
-                        }
+                        }) { wallpaperSubmenuOpen = true }
                     }
                     if (!currentItem.video) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Set as Wallpaper", false, panah = true, icon = {
                             LibraryIcon(Color.White, Modifier.size(19.dp))
-                        }) { wallpaperSubmenuOpen = !wallpaperSubmenuOpen }
-                        if (wallpaperSubmenuOpen) {
-                            listOf("Home Screen" to false, "Lock Screen" to true).forEach { (label, lock) ->
-                                MenuRow(label, false) {
-                                    wallpaperSubmenuOpen = false
-                                    ellipsisMenuOpen = false
-                                    val targetUri = currentItem.uri
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            id.mola.galery.data.StaticWallpaper.set(context, targetUri, lock)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        }) { wallpaperSubmenuOpen = true }
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Set Live Wallpaper", false, icon = {
                             PlayIcon(Color.White, Modifier.size(19.dp))
@@ -2009,12 +1993,114 @@ fun MediaViewer(
                             }
                         }
                     }
+                    if (currentItem.video) {
+                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                        MenuRow("Save Frame as Photo", false, icon = {
+                            LibraryIcon(Color.White, Modifier.size(19.dp))
+                        }) {
+                            ellipsisMenuOpen = false
+                            saveFrameStartMs = videoPositionMs.toLong()
+                            saveFrameItem = currentItem
+                        }
+                    }
                     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                     MenuRow("Add To", false, panah = true, icon = {
                         LibraryIcon(Color.White, Modifier.size(19.dp))
-                    }) { addToSubmenuOpen = !addToSubmenuOpen }
-                    if (addToSubmenuOpen) {
-                        items.map { it.album }.distinct().filter { it.isNotBlank() }.take(6).forEach { targetAlbum ->
+                    }) { addToSubmenuOpen = true }
+                    MenuRow("Adjust Info", false, panah = true, icon = {
+                        InfoIcon(Color.White, Modifier.size(19.dp))
+                    }) { adjustInfoSubmenuOpen = true }
+                }
+            }
+
+            if (wallpaperSubmenuOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { wallpaperSubmenuOpen = false }
+                )
+            }
+            AnimatedVisibility(
+                visible = wallpaperSubmenuOpen,
+                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
+                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 260.dp, end = 16.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(300.dp)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
+                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                        .padding(14.dp)
+                ) {
+                    if (currentItem.video) {
+                        listOf("Loop" to true, "Play Once" to false).forEach { (label, loop) ->
+                            MenuRow(label, false) {
+                                wallpaperSubmenuOpen = false
+                                ellipsisMenuOpen = false
+                                val targetUri = currentItem.uri
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        id.mola.galery.data.LiveWallpaper.prepare(context, targetUri, loop)
+                                    }
+                                    if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                }
+                            }
+                        }
+                    } else {
+                        listOf("Home Screen" to false, "Lock Screen" to true).forEach { (label, lock) ->
+                            MenuRow(label, false) {
+                                wallpaperSubmenuOpen = false
+                                ellipsisMenuOpen = false
+                                val targetUri = currentItem.uri
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        id.mola.galery.data.StaticWallpaper.set(context, targetUri, lock)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (addToSubmenuOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { addToSubmenuOpen = false }
+                )
+            }
+            AnimatedVisibility(
+                visible = addToSubmenuOpen,
+                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
+                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 420.dp, end = 16.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(300.dp)
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState())
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
+                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                        .padding(14.dp)
+                ) {
+                    items.map { it.album }.distinct().filter { it.isNotBlank() }.take(6)
+                        .forEach { targetAlbum ->
                             MenuRow(targetAlbum, false) {
                                 addToSubmenuOpen = false
                                 ellipsisMenuOpen = false
@@ -2038,13 +2124,50 @@ fun MediaViewer(
                                 }
                             }
                         }
-                    }
-                    MenuRow("Adjust Info", false, panah = true, icon = {
+                }
+            }
+
+            if (adjustInfoSubmenuOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { adjustInfoSubmenuOpen = false }
+                )
+            }
+            AnimatedVisibility(
+                visible = adjustInfoSubmenuOpen,
+                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
+                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 430.dp, end = 16.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(300.dp)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
+                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                        .padding(14.dp)
+                ) {
+                    MenuRow("Adjust Date & Time", false, icon = {
                         InfoIcon(Color.White, Modifier.size(19.dp))
                     }) {
+                        adjustInfoSubmenuOpen = false
                         ellipsisMenuOpen = false
                         infoOpen = true
                         adjustOpen = true
+                    }
+                    MenuRow("Adjust Location", false, icon = {
+                        MapIcon(Color.White, Modifier.size(19.dp))
+                    }) {
+                        adjustInfoSubmenuOpen = false
+                        ellipsisMenuOpen = false
+                        locationPickerOpen = true
                     }
                 }
             }
@@ -2060,8 +2183,8 @@ fun MediaViewer(
             }
             AnimatedVisibility(
                 visible = ratingPopupOpen,
-                enter = scaleIn(animationSpec = tween(200), initialScale = 0.92f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(160)),
-                exit = scaleOut(animationSpec = tween(150), targetScale = 0.95f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(130)),
+                enter = scaleIn(animationSpec = tween(260, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeIn(tween(220)),
+                exit = scaleOut(animationSpec = tween(190, easing = FastOutSlowInEasing), targetScale = 0.90f, transformOrigin = TransformOrigin(0.92f, 0.03f)) + fadeOut(tween(160)),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
@@ -2383,6 +2506,28 @@ fun MediaViewer(
                         textAlign = TextAlign.Center
                     )
                 }
+            }
+        }
+        val pinnedSaveFrameItem = saveFrameItem
+        if (pinnedSaveFrameItem != null) {
+            key(pinnedSaveFrameItem.uri) {
+                SaveFramePage(
+                    item = pinnedSaveFrameItem,
+                    startMs = saveFrameStartMs,
+                    onCancel = {
+                        saveFrameItem = null
+                        backdropGeneration++
+                    },
+                    onSaved = { count ->
+                        saveFrameItem = null
+                        backdropGeneration++
+                        personNameNotice = if (count == 1) {
+                            "Frame saved as photo"
+                        } else {
+                            "$count frames saved as photos"
+                        }
+                    }
+                )
             }
         }
         val pinnedEditorItem = editorItem

@@ -12,6 +12,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -1078,15 +1080,15 @@ private fun WidgetCropScreen(
             AnimatedVisibility(
                 visible = openMenu != WidgetCropMenu.NONE,
                 enter = scaleIn(
-                    animationSpec = tween(200),
-                    initialScale = 0.96f,
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    initialScale = 0.88f,
                     transformOrigin = TransformOrigin(0.5f, 0f)
-                ) + fadeIn(tween(160)),
+                ) + fadeIn(tween(220)),
                 exit = scaleOut(
-                    animationSpec = tween(150),
-                    targetScale = 0.97f,
+                    animationSpec = tween(190, easing = FastOutSlowInEasing),
+                    targetScale = 0.92f,
                     transformOrigin = TransformOrigin(0.5f, 0f)
-                ) + fadeOut(tween(130)),
+                ) + fadeOut(tween(160)),
                 modifier = Modifier.offset(y = menuOffset)
             ) {
                 when (openMenu) {
@@ -1344,7 +1346,12 @@ private fun WidgetGlassSlider(
             contentAlignment = Alignment.CenterStart
         ) {
             val span = (valueRange.last - valueRange.first).coerceAtLeast(1)
-            val fraction = ((value - valueRange.first).toFloat() / span).coerceIn(0f, 1f)
+            val targetFraction = ((value - valueRange.first).toFloat() / span).coerceIn(0f, 1f)
+            val fraction by animateFloatAsState(
+                targetFraction,
+                animationSpec = tween(70, easing = FastOutSlowInEasing),
+                label = "widgetSliderFraction"
+            )
             val thumbWidth = 34.dp
             val usableWidth = (maxWidth - thumbWidth).coerceAtLeast(1.dp)
             val thumbCenter = thumbWidth / 2 + usableWidth * fraction

@@ -11,13 +11,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -102,7 +106,16 @@ fun Modifier.liquidGlass(
 ): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     var touchPosition by remember { mutableStateOf(Offset.Zero) }
-    val glow by animateFloatAsState(if (pressed) 1f else 0f, label = "glassGlow")
+    val glow by animateFloatAsState(
+        if (pressed) 1f else 0f,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "glassGlow"
+    )
+    val pressScale by animateFloatAsState(
+        if (pressed && useLens) 0.965f else 1f,
+        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        label = "glassPressScale"
+    )
     val base = liquidGlassBase(
         shape,
         light,
@@ -119,6 +132,11 @@ fun Modifier.liquidGlass(
         showShadow
     )
     Modifier
+        .graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+            transformOrigin = TransformOrigin.Center
+        }
         .pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
