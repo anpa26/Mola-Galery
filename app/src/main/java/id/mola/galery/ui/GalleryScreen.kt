@@ -95,6 +95,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -285,6 +286,38 @@ private sealed interface LibraryGridEntry {
     ) : LibraryGridEntry
 }
 
+private data class LayoutMetrics(
+    val headerTop: Dp,
+    val headerContentHeight: Dp,
+    val collectionsHeaderContentHeight: Dp,
+    val gridTop: Dp,
+    val searchGridTop: Dp,
+    val collectionsTop: Dp,
+    val sectionTop: Dp,
+    val bottomContent: Dp
+)
+
+@Composable
+private fun rememberLayoutMetrics(): LayoutMetrics {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val statusTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+    val navigationBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+    val headerTop = if (statusTop > 24.dp) statusTop else 24.dp
+    val headerContentHeight = (54f * density.fontScale).dp.coerceAtLeast(54.dp)
+    val collectionsHeaderContentHeight = (44f * density.fontScale).dp.coerceAtLeast(44.dp)
+    val gridTop = headerTop + 8.dp + headerContentHeight + 13.dp
+    return LayoutMetrics(
+        headerTop = headerTop,
+        headerContentHeight = headerContentHeight,
+        collectionsHeaderContentHeight = collectionsHeaderContentHeight,
+        gridTop = gridTop,
+        searchGridTop = gridTop + 58.dp,
+        collectionsTop = headerTop + 8.dp + collectionsHeaderContentHeight + 13.dp,
+        sectionTop = statusTop + 6.dp + collectionsHeaderContentHeight + 12.dp,
+        bottomContent = navigationBottom + 14.dp + 53.dp + 16.dp
+    )
+}
+
 private val CardColor: Color get() = AppTheme.card
 private val GrayColor: Color get() = AppTheme.secondary
 private val BlueColor = Color(0xFF409CFF)
@@ -294,6 +327,7 @@ private val CyanColor = Color(0xFF4CC3FF)
 @Composable
 fun MolaScreen() {
     val context = LocalContext.current
+    val layoutMetrics = rememberLayoutMetrics()
     val requiredPermissions = remember {
         when {
             Build.VERSION.SDK_INT >= 34 -> arrayOf(
@@ -1911,7 +1945,7 @@ fun MolaScreen() {
                                             }
                                         }
                                     }.fillMaxSize(),
-                                    contentPadding = PaddingValues(top = if (searchMode) 177.dp else 119.dp, bottom = 128.dp),
+                                    contentPadding = PaddingValues(top = if (searchMode) layoutMetrics.searchGridTop else layoutMetrics.gridTop, bottom = layoutMetrics.bottomContent),
                                     horizontalArrangement = Arrangement.spacedBy(1.dp),
                                     verticalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
@@ -2296,7 +2330,7 @@ fun MolaScreen() {
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .padding(start = 16.dp, end = 16.dp, top = 6.dp)
-                        .height(44.dp)
+                        .heightIn(min = 44.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -2311,7 +2345,7 @@ fun MolaScreen() {
                     Column(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .height(44.dp)
+                            .heightIn(min = 44.dp)
                             .widthIn(min = 158.dp, max = 224.dp)
                             .liquidGlass(RoundedCornerShape(50))
                             .padding(horizontal = 18.dp),
@@ -2474,7 +2508,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 119.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = layoutMetrics.gridTop)
                         .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                         .padding(3.dp)
                 ) {
@@ -2498,7 +2532,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
-                        .padding(top = if (searchMode) 189.dp else 131.dp, bottom = 140.dp, end = 3.dp)
+                        .padding(top = (if (searchMode) layoutMetrics.searchGridTop else layoutMetrics.gridTop) + 12.dp, bottom = layoutMetrics.bottomContent + 12.dp, end = 3.dp)
                 )
             }
             if (selectMenuOpen) {
@@ -4315,13 +4349,8 @@ fun ScreenHeader(
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     )
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val statusTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
-    val headerTop = when {
-        statusTop < 12.dp -> 45.dp
-        statusTop < 24.dp -> 24.dp
-        else -> statusTop
-    }
+    val layoutMetrics = rememberLayoutMetrics()
+    val headerTop = layoutMetrics.headerTop
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -4331,12 +4360,12 @@ fun ScreenHeader(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .height(if (subtitle != null) 54.dp else 44.dp)
+                .heightIn(min = if (subtitle != null) layoutMetrics.headerContentHeight else layoutMetrics.collectionsHeaderContentHeight)
                 .padding(top = if (centerTitleWithActions) 3.dp else 0.dp)
         ) {
             if (centerTitleWithActions) {
                 Box(
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.heightIn(min = layoutMetrics.collectionsHeaderContentHeight),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
@@ -4683,12 +4712,11 @@ private fun CollectionSectionPage(
     LaunchedEffect(title, subtitle, rightLabel) {
         onHeaderChange(CollectionSectionHeaderState(title, subtitle, rightLabel, onBack, onRightAction))
     }
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val statusTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+    val layoutMetrics = rememberLayoutMetrics()
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = statusTop + 72.dp, bottom = 128.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = layoutMetrics.sectionTop, bottom = layoutMetrics.bottomContent),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -5092,6 +5120,7 @@ fun CollectionsScreen(
     detailOpen: Boolean = false
 ) {
     val context = LocalContext.current
+    val layoutMetrics = rememberLayoutMetrics()
     val preferences = remember { context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE) }
     val albumList = remember(allItems) {
         allItems.groupBy { it.album }.entries.sortedByDescending { it.value.size }
@@ -5472,7 +5501,7 @@ fun CollectionsScreen(
         } else if (reorderMode) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 124.dp, start = 16.dp, end = 16.dp, bottom = 128.dp),
+                contentPadding = PaddingValues(top = layoutMetrics.collectionsTop, start = 16.dp, end = 16.dp, bottom = layoutMetrics.bottomContent),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
@@ -5524,7 +5553,7 @@ fun CollectionsScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 124.dp, bottom = 128.dp)
+                contentPadding = PaddingValues(top = layoutMetrics.collectionsTop, bottom = layoutMetrics.bottomContent)
             ) {
                 if (indexingPercent != null) {
                     item(key = "indexing", contentType = "indexing") {

@@ -106,18 +106,6 @@ fun Modifier.liquidGlass(
     pressEffect: Boolean = false,
     transition: Float = 1f
 ): Modifier = composed {
-    var pressed by remember { mutableStateOf(false) }
-    var touchPosition by remember { mutableStateOf(Offset.Zero) }
-    val glow by animateFloatAsState(
-        if (pressEffect && pressed) 1f else 0f,
-        animationSpec = tween(180, easing = FastOutSlowInEasing),
-        label = "glassGlow"
-    )
-    val pressScale by animateFloatAsState(
-        if (pressEffect && pressed && useLens) 0.965f else 1f,
-        animationSpec = tween(150, easing = FastOutSlowInEasing),
-        label = "glassPressScale"
-    )
     val base = liquidGlassBase(
         shape,
         light,
@@ -137,6 +125,18 @@ fun Modifier.liquidGlass(
     if (!pressEffect) {
         return@composed base
     }
+    var pressed by remember { mutableStateOf(false) }
+    var touchPosition by remember { mutableStateOf(Offset.Zero) }
+    val glow by animateFloatAsState(
+        if (pressEffect && pressed) 1f else 0f,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "glassGlow"
+    )
+    val pressScale by animateFloatAsState(
+        if (pressEffect && pressed && useLens) 0.965f else 1f,
+        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        label = "glassPressScale"
+    )
     Modifier
         .graphicsLayer {
             scaleX = pressScale

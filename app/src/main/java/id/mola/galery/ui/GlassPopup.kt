@@ -578,12 +578,16 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
             contentAlignment = Alignment.BottomCenter
         ) {
             val popupProgress = rememberFluidPopupProgress(visible)
+                val configuration = LocalConfiguration.current
+                val fontScale = LocalDensity.current.fontScale
+                val compactSheet = configuration.screenHeightDp < 720 || fontScale > 1.15f
                 val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                 Column(
                     modifier = Modifier
                         .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 1f))
+                        .widthIn(max = 560.dp)
                         .fillMaxWidth()
-                        .fillMaxHeight(0.75f)
+                        .fillMaxHeight(0.86f)
                         .liquidGlass(
                             sheetShape,
                             useLens = true,
@@ -597,13 +601,20 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             indication = null
                         ) {}
                         .navigationBarsPadding()
-                        .padding(horizontal = 28.dp, vertical = 24.dp),
+                        .padding(horizontal = 28.dp, vertical = if (compactSheet) 16.dp else 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Spacer(modifier = Modifier.height(28.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                    Spacer(modifier = Modifier.height(if (compactSheet) 8.dp else 28.dp))
                     Box(
                         modifier = Modifier
-                            .size(92.dp)
+                            .size(if (compactSheet) 72.dp else 92.dp)
                             .clip(RoundedCornerShape(24.dp))
                             .background(Color.White),
                         contentAlignment = Alignment.Center
@@ -611,33 +622,34 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         Image(
                             painter = painterResource(id.mola.galery.R.drawable.ic_launcher_foreground),
                             contentDescription = "Mola Galery",
-                            modifier = Modifier.size(92.dp)
+                            modifier = Modifier.size(if (compactSheet) 72.dp else 92.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(if (compactSheet) 16.dp else 24.dp))
                     Text(
                         text = "Privacy for your Media",
                         color = AppTheme.text,
-                        fontSize = 30.sp,
+                        fontSize = if (compactSheet) 27.sp else 30.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (denied) {
-                            "Access is still off. Tap Continue to try again,\nor open Settings to allow\nit there."
+                            "Access is still off. Tap Continue to try again, or open Settings to allow it there."
                         } else {
-                            "Your library stays on this device. Allow all\nphotos and videos, or select only\nthe items you want to show."
+                            "Your library stays on this device. Allow all photos and videos, or select only the items you want to show."
                         },
                         color = if (denied) Color(0xFFFF9F0A) else AppTheme.secondary,
                         fontSize = 16.sp,
                         fontWeight = if (denied) FontWeight.SemiBold else FontWeight.Normal,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 340.dp)
                     )
-                    Spacer(modifier = Modifier.height(28.dp))
+                    Spacer(modifier = Modifier.height(if (compactSheet) 20.dp else 28.dp))
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (compactSheet) 16.dp else 20.dp)
                     ) {
                         PrivacyPoint(
                             title = "Stays on your device",
@@ -655,11 +667,12 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             color = Color(0xFFBF5AF2)
                         ) { LockIcon(it, Modifier.size(22.dp)) }
                     }
-                    Spacer(modifier = Modifier.weight(1f))
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .heightIn(min = 44.dp)
                             .liquidGlass(
                                 RoundedCornerShape(50),
                                 useLens = true,
@@ -677,7 +690,9 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             text = "Continue",
                             color = Color.White,
                             fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         )
                     }
                     if (denied) {
