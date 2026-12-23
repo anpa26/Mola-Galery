@@ -86,9 +86,12 @@ fun LiquidSwitch(
 ) {
     val backdrop = backdropOverride ?: LocalGlassBackdrop.current
     val accentColor = if (AppTheme.dark) Color(0xFF30D158) else Color(0xFF34C759)
-    val trackColor =
-        if (AppTheme.dark) Color(0xFF787880).copy(0.36f)
-        else Color(0xFF787878).copy(0.2f)
+    val trackColor = when {
+        MolaGlass.plain && AppTheme.dark -> Color(0xFF48484A)
+        MolaGlass.plain -> Color(0xFFE5E5EA)
+        AppTheme.dark -> Color(0xFF787880).copy(0.36f)
+        else -> Color(0xFF787878).copy(0.2f)
+    }
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val dragWidth = with(density) { 20f.dp.toPx() }
@@ -220,11 +223,11 @@ internal class DampedDragAnimation(
     val onDragStopped: DampedDragAnimation.() -> Unit,
     val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: Offset) -> Unit
 ) {
-    private val valueAnimationSpec = spring(1f, 1000f, visibilityThreshold)
-    private val velocityAnimationSpec = spring(0.85f, 300f, visibilityThreshold * 10f)
-    private val pressProgressAnimationSpec = spring(1f, 1000f, 0.001f)
-    private val scaleXAnimationSpec = spring(0.85f, 250f, 0.001f)
-    private val scaleYAnimationSpec = spring(0.9f, 250f, 0.001f)
+    private val valueAnimationSpec get() = spring(1f, if (MolaGlass.reduceAnimation) 3000f else 1000f, visibilityThreshold)
+    private val velocityAnimationSpec get() = spring(0.85f, if (MolaGlass.reduceAnimation) 900f else 300f, visibilityThreshold * 10f)
+    private val pressProgressAnimationSpec get() = spring(1f, if (MolaGlass.reduceAnimation) 3000f else 1000f, 0.001f)
+    private val scaleXAnimationSpec get() = spring(0.85f, if (MolaGlass.reduceAnimation) 900f else 250f, 0.001f)
+    private val scaleYAnimationSpec get() = spring(0.9f, if (MolaGlass.reduceAnimation) 900f else 250f, 0.001f)
     private val valueAnimation = Animatable(initialValue, visibilityThreshold)
     private val velocityAnimation = Animatable(0f, 5f)
     private val pressProgressAnimation = Animatable(0f, 0.001f)
@@ -249,9 +252,9 @@ internal class DampedDragAnimation(
     fun press() {
         velocityTracker.resetTracking()
         animationScope.launch {
-            launch { pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec) }
-            launch { scaleXAnimation.animateTo(pressedScale, scaleXAnimationSpec) }
-            launch { scaleYAnimation.animateTo(pressedScale, scaleYAnimationSpec) }
+            launch { pressProgressAnimation.animateTo(if (MolaGlass.reduceAnimation) 0f else 1f, pressProgressAnimationSpec) }
+            launch { scaleXAnimation.animateTo(if (MolaGlass.reduceAnimation) initialScale else pressedScale, scaleXAnimationSpec) }
+            launch { scaleYAnimation.animateTo(if (MolaGlass.reduceAnimation) initialScale else pressedScale, scaleYAnimationSpec) }
         }
     }
 

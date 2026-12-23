@@ -2580,8 +2580,8 @@ fun MolaScreen() {
             }
             AnimatedVisibility(
                 visible = selectMenuOpen,
-                enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(240)),
+                enter = fadeIn(tween(MolaGlass.duration(220))),
+                exit = fadeOut(tween(MolaGlass.duration(240))),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
@@ -2698,8 +2698,8 @@ fun MolaScreen() {
             }
             AnimatedVisibility(
                 visible = filterMenuOpen,
-                enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(240)),
+                enter = fadeIn(tween(MolaGlass.duration(220))),
+                exit = fadeOut(tween(MolaGlass.duration(240))),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
@@ -3095,7 +3095,7 @@ fun MolaScreen() {
                             selectedAlbum == null && !searchMode
                         val searchNavSize by animateDpAsState(
                             targetValue = 53.dp,
-                            animationSpec = tween(280),
+                            animationSpec = tween(MolaGlass.duration(280)),
                             label = "searchNavSize"
                         )
                         AnimatedContent(
@@ -3103,27 +3103,27 @@ fun MolaScreen() {
                             transitionSpec = {
                                 val direction = if (targetState) 1 else -1
                                 (
-                                    fadeIn(tween(220)) +
+                                    fadeIn(tween(MolaGlass.duration(220))) +
                                         scaleIn(
-                                            animationSpec = tween(280),
+                                            animationSpec = tween(MolaGlass.duration(280)),
                                             initialScale = 0.94f,
                                             transformOrigin = TransformOrigin(0f, 0.5f)
                                         ) +
-                                        slideInHorizontally(tween(280)) { width ->
+                                        slideInHorizontally(tween(MolaGlass.duration(280))) { width ->
                                             direction * width / 14
                                         }
                                     ) togetherWith (
-                                    fadeOut(tween(160)) +
+                                    fadeOut(tween(MolaGlass.duration(160))) +
                                         scaleOut(
-                                            animationSpec = tween(220),
+                                            animationSpec = tween(MolaGlass.duration(220)),
                                             targetScale = 0.96f,
                                             transformOrigin = TransformOrigin(0f, 0.5f)
                                         ) +
-                                        slideOutHorizontally(tween(220)) { width ->
+                                        slideOutHorizontally(tween(MolaGlass.duration(220))) { width ->
                                             -direction * width / 18
                                         }
                                     ) using SizeTransform(clip = false) { _, _ ->
-                                    tween(280)
+                                    tween(MolaGlass.duration(280))
                                 }
                             },
                             label = "libraryNavChange",
@@ -6143,8 +6143,8 @@ fun CollectionsOverlay(
     }
     AnimatedVisibility(
         visible = collectionsMenuOpen,
-        enter = fadeIn(tween(220)),
-        exit = fadeOut(tween(240)),
+        enter = fadeIn(tween(MolaGlass.duration(220))),
+        exit = fadeOut(tween(MolaGlass.duration(240))),
         modifier = Modifier
             .align(Alignment.TopEnd)
             .statusBarsPadding()
@@ -6481,12 +6481,12 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
     var pressed by remember { mutableStateOf(false) }
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val thumbScaleX by animateFloatAsState(
-        targetValue = if (pressed) 1.18f else 1f,
+        targetValue = if (pressed && !MolaGlass.reduceAnimation) 1.12f else 1f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "molaGlassSliderScaleX"
     )
     val thumbScaleY by animateFloatAsState(
-        targetValue = if (pressed) 1.08f else 1f,
+        targetValue = if (pressed && !MolaGlass.reduceAnimation) 1.05f else 1f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "molaGlassSliderScaleY"
     )
@@ -6500,7 +6500,7 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
                         pressed = true
-                        val thumbWidth = 44.dp.toPx()
+                        val thumbWidth = 34.dp.toPx()
                         fun update(x: Float) {
                             val travel = (size.width - thumbWidth).coerceAtLeast(1f)
                             currentOnValueChange(((x - thumbWidth / 2f) / travel).coerceIn(0f, 1f))
@@ -6527,14 +6527,14 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(30.dp)
+                .height(18.dp)
                 .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.16f)
                 .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.18f), RoundedCornerShape(50))
         )
         Box(
             modifier = Modifier
-                .width(22.dp + (maxWidth - 44.dp) * fraction)
-                .height(30.dp)
+                .width(17.dp + (maxWidth - 34.dp) * fraction)
+                .height(18.dp)
                 .clip(RoundedCornerShape(50))
                 .background(BlueColor.copy(alpha = 0.38f))
         )
@@ -6542,18 +6542,18 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
             modifier = Modifier
                 .offset(x = maxWidth * 0.5f - 0.5.dp)
                 .width(1.dp)
-                .height(12.dp)
+                .height(8.dp)
                 .background(AppTheme.overlay.copy(alpha = 0.35f))
         )
         Box(
             modifier = Modifier
-                .offset(x = (maxWidth - 44.dp) * fraction)
-                .size(width = 44.dp, height = 36.dp)
+                .offset(x = (maxWidth - 34.dp) * fraction)
+                .size(width = 34.dp, height = 26.dp)
                 .graphicsLayer {
                     scaleX = thumbScaleX
                     scaleY = thumbScaleY
                 }
-                .shadow(8.dp, RoundedCornerShape(50), clip = false)
+                .shadow(5.dp, RoundedCornerShape(50), clip = false)
                 .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.10f, pressEffect = true)
                 .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.28f), RoundedCornerShape(50))
         )
@@ -6709,6 +6709,17 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card).padding(horizontal = 18.dp, vertical = 12.dp)
                 ) {
                     MolaGlassSlider(MolaGlass.quality) { MolaGlass.setQuality(context, it) }
+                    Box(modifier = Modifier.fillMaxWidth().height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(text = "Reduce Animation", color = AppTheme.text, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                        LiquidSwitch(
+                            checked = MolaGlass.reduceAnimation,
+                            onCheckedChange = { MolaGlass.setReduceAnimation(context, it) }
+                        )
+                    }
                 }
                 Text(
                     text = "Move left for lighter glass, or right for richer liquid glass across Mola.",
@@ -7596,8 +7607,8 @@ private fun ShowSelectedSheet(
     }
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(220)),
-        exit = fadeOut(tween(180))
+        enter = fadeIn(tween(MolaGlass.duration(220))),
+        exit = fadeOut(tween(MolaGlass.duration(180)))
     ) {
         Box(
             modifier = Modifier
@@ -7611,8 +7622,8 @@ private fun ShowSelectedSheet(
         ) {
             AnimatedVisibility(
                 visible = visible,
-                enter = slideInVertically(tween(340)) { it } + fadeIn(tween(220)),
-                exit = slideOutVertically(tween(240)) { it } + fadeOut(tween(160))
+                enter = slideInVertically(tween(MolaGlass.duration(340))) { it } + fadeIn(tween(MolaGlass.duration(220))),
+                exit = slideOutVertically(tween(MolaGlass.duration(240))) { it } + fadeOut(tween(MolaGlass.duration(160)))
             ) {
                 val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                 Column(
@@ -7946,8 +7957,8 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
             shown = false
         }
     }
-    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(280), label = "scrollbarAlpha")
-    val thumbWidth by animateDpAsState(if (dragging) 11.dp else 5.dp, tween(160), label = "scrollbarWidth")
+    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(MolaGlass.duration(280)), label = "scrollbarAlpha")
+    val thumbWidth by animateDpAsState(if (dragging) 11.dp else 5.dp, tween(MolaGlass.duration(160)), label = "scrollbarWidth")
     val metrics by remember(gridState, columns) {
         derivedStateOf {
             val info = gridState.layoutInfo

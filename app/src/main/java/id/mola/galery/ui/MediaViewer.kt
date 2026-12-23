@@ -188,6 +188,7 @@ import id.mola.galery.data.saveMediaInfoMetadata
 import android.provider.Settings
 import id.mola.galery.model.MediaItem
 import id.mola.galery.ui.glass.LocalGlassBackdrop
+import id.mola.galery.ui.glass.MolaGlass
 import id.mola.galery.ui.glass.rememberGlassBackdrop
 import id.mola.galery.ui.glass.liquidGlass
 import id.mola.galery.ui.glass.glassSource
@@ -443,7 +444,7 @@ fun MediaViewer(
     }
     val infoProgress by animateFloatAsState(
         targetValue = if (infoOpen) 1f else 0f,
-        animationSpec = tween(300),
+        animationSpec = tween(MolaGlass.duration(300)),
         label = "infoProgress"
     )
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
@@ -1015,7 +1016,7 @@ fun MediaViewer(
                         )
                         Crossfade(
                             targetState = showLocationInPill && !displayPlaceName.isNullOrBlank(),
-                            animationSpec = tween(400),
+                            animationSpec = tween(MolaGlass.duration(400)),
                             label = "datePillLocationTime",
                             modifier = Modifier.fillMaxWidth()
                         ) { locationPhase ->
@@ -1058,8 +1059,8 @@ fun MediaViewer(
                 AnimatedVisibility(
                     visible = infoOpen,
                     modifier = Modifier.weight(1f).padding(top = 48.dp),
-                    enter = slideInVertically(animationSpec = tween(300)) { it } + fadeIn(tween(300)),
-                    exit = slideOutVertically(animationSpec = tween(260)) { it } + fadeOut(tween(260))
+                    enter = slideInVertically(animationSpec = tween(MolaGlass.duration(300))) { it } + fadeIn(tween(MolaGlass.duration(300))),
+                    exit = slideOutVertically(animationSpec = tween(MolaGlass.duration(260))) { it } + fadeOut(tween(MolaGlass.duration(260)))
                 ) {
                     Column(
                         modifier = Modifier
@@ -1900,8 +1901,8 @@ fun MediaViewer(
             }
             AnimatedVisibility(
                 visible = ellipsisMenuOpen,
-                enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(240)),
+                enter = fadeIn(tween(MolaGlass.duration(220))),
+                exit = fadeOut(tween(MolaGlass.duration(240))),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
@@ -2878,7 +2879,7 @@ fun ZoomableImage(
     }
     val sharpAlpha by animateFloatAsState(
         targetValue = if (decoded != null) 1f else 0f,
-        animationSpec = tween(60),
+        animationSpec = tween(MolaGlass.duration(60)),
         label = "viewerSharpAlpha"
     )
     Box(

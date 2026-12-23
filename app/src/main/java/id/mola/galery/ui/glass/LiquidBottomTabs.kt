@@ -126,7 +126,7 @@ fun LiquidBottomTabs(
     val indicatorHeight = height - 8.dp
     val indicatorAlpha by animateFloatAsState(
         targetValue = if (indicatorVisible) 1f else 0f,
-        animationSpec = tween(180),
+        animationSpec = tween(MolaGlass.duration(180)),
         label = "liquidBottomTabsIndicatorAlpha"
     )
     val backdrop = LocalGlassBackdrop.current
@@ -214,7 +214,7 @@ fun LiquidBottomTabs(
             Modifier
                 .then(
                     if (MolaGlass.plain) {
-                        Modifier.background(containerColor, RoundedCornerShape(50))
+                        Modifier.background(AppTheme.card, RoundedCornerShape(50))
                     } else {
                         Modifier.drawBackdrop(
                     backdrop = backdrop,
@@ -297,10 +297,7 @@ fun LiquidBottomTabs(
                 )
                 .then(
                     if (MolaGlass.plain) {
-                        Modifier.background(
-                            if (isLightTheme) Color.Black.copy(0.1f) else Color.White.copy(0.1f),
-                            RoundedCornerShape(50)
-                        )
+                        Modifier.background(AppTheme.card2, RoundedCornerShape(50))
                     } else {
                         Modifier.drawBackdrop(
                     backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
@@ -396,7 +393,7 @@ half4 main(float2 coord) {
 
     val modifier: Modifier =
         Modifier.drawWithContent {
-            val progress = pressProgressAnimation.value
+            val progress = if (MolaGlass.reduceAnimation) 0f else pressProgressAnimation.value
             if (progress > 0f) {
                 if (shader != null) {
                     drawRect(

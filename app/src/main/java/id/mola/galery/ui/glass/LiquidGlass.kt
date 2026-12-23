@@ -63,12 +63,15 @@ fun glassSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 object MolaGlass {
     var quality by mutableFloatStateOf(0.1f)
         private set
+    var reduceAnimation by mutableStateOf(false)
+        private set
     private var loaded = false
 
     fun load(context: Context) {
         if (loaded) return
-        quality = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-            .getFloat("mola_glass_quality", 0.1f).coerceIn(0f, 1f)
+        val preferences = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        quality = preferences.getFloat("mola_glass_quality", 0.1f).coerceIn(0f, 1f)
+        reduceAnimation = preferences.getBoolean("reduce_animation", false)
         loaded = true
     }
 
@@ -77,6 +80,17 @@ object MolaGlass {
         quality = value.coerceIn(0f, 1f)
         context.getSharedPreferences("mola", Context.MODE_PRIVATE)
             .edit().putFloat("mola_glass_quality", quality).apply()
+    }
+
+    fun setReduceAnimation(context: Context, value: Boolean) {
+        loaded = true
+        reduceAnimation = value
+        context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+            .edit().putBoolean("reduce_animation", value).apply()
+    }
+
+    fun duration(normalMillis: Int): Int {
+        return if (reduceAnimation) (normalMillis * 0.35f).toInt().coerceAtLeast(60) else normalMillis
     }
 
     private val offset: Float get() = (quality - 0.5f) * 2f
@@ -171,13 +185,13 @@ fun Modifier.liquidGlass(
     var pressed by remember { mutableStateOf(false) }
     var touchPosition by remember { mutableStateOf(Offset.Zero) }
     val glow by animateFloatAsState(
-        if (pressEffect && pressed && !MolaGlass.plain) 1f else 0f,
-        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        if (pressEffect && pressed && !MolaGlass.plain && !MolaGlass.reduceAnimation) 1f else 0f,
+        animationSpec = tween(MolaGlass.duration(180), easing = FastOutSlowInEasing),
         label = "glassGlow"
     )
     val pressScale by animateFloatAsState(
-        if (pressEffect && pressed && useLens) 0.965f else 1f,
-        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        if (pressEffect && pressed && useLens && !MolaGlass.reduceAnimation) 0.965f else 1f,
+        animationSpec = tween(MolaGlass.duration(150), easing = FastOutSlowInEasing),
         label = "glassPressScale"
     )
     Modifier
@@ -273,7 +287,8 @@ private fun Modifier.liquidGlassBase(
     }
 
     if (MolaGlass.plain) {
-        return background(glassTint, shape)
+        return background(tintColor?.copy(alpha = 1f) ?: AppTheme.card, shape)
+            .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.10f), shape)
     }
     return drawBackdrop(
         backdrop = backdrop,

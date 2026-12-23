@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.mola.galery.data.AppUpdateChecker
+import id.mola.galery.ui.glass.MolaGlass
 import id.mola.galery.ui.glass.liquidGlass
 import java.io.File
 import androidx.compose.animation.core.Animatable
@@ -78,7 +79,7 @@ fun rememberFluidPopupProgress(visible: Boolean): State<Float> {
         progress.animateTo(
             targetValue = if (visible) 1f else 0f,
             animationSpec = tween(
-                durationMillis = if (visible) 340 else 230,
+                durationMillis = MolaGlass.duration(if (visible) 340 else 230),
                 easing = FastOutSlowInEasing
             )
         )
@@ -93,11 +94,18 @@ fun Modifier.fluidGlassPopup(
     return graphicsLayer {
         val morph = progress.value.coerceIn(0f, 1f)
         val settle = morph.pow(0.82f)
-        scaleX = 0.86f + 0.14f * settle
-        scaleY = 0.68f + 0.32f * morph
+        if (MolaGlass.reduceAnimation) {
+            scaleX = 0.97f + 0.03f * settle
+            scaleY = 0.94f + 0.06f * morph
+            translationX = (1f - morph) * (0.5f - origin.pivotFractionX) * 8f
+            translationY = (1f - morph) * (0.5f - origin.pivotFractionY) * 10f
+        } else {
+            scaleX = 0.86f + 0.14f * settle
+            scaleY = 0.68f + 0.32f * morph
+            translationX = (1f - morph) * (0.5f - origin.pivotFractionX) * 28f
+            translationY = (1f - morph) * (0.5f - origin.pivotFractionY) * 36f
+        }
         alpha = (morph * 1.35f).coerceIn(0f, 1f)
-        translationX = (1f - morph) * (0.5f - origin.pivotFractionX) * 28f
-        translationY = (1f - morph) * (0.5f - origin.pivotFractionY) * 36f
         transformOrigin = origin
     }
 }
@@ -166,8 +174,8 @@ fun BoxScope.StackedGlassPopup(
     }
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(220)),
-        exit = fadeOut(tween(240)),
+        enter = fadeIn(tween(MolaGlass.duration(220))),
+        exit = fadeOut(tween(MolaGlass.duration(240))),
         modifier = Modifier
             .align(Alignment.TopStart)
             .offset { IntOffset(popupX, popupY) }
@@ -242,8 +250,8 @@ fun GlassConfirmPopup(confirm: GlassConfirm?, onDismiss: () -> Unit) {
     if (confirm != null) lastConfirm = confirm
     AnimatedVisibility(
         visible = confirm != null,
-        enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(240))
+        enter = fadeIn(tween(MolaGlass.duration(160))),
+        exit = fadeOut(tween(MolaGlass.duration(240)))
     ) {
         val current = lastConfirm ?: return@AnimatedVisibility
         Box(
@@ -318,8 +326,8 @@ fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
     if (visible) BackHandler { onDismiss() }
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(240))
+        enter = fadeIn(tween(MolaGlass.duration(160))),
+        exit = fadeOut(tween(MolaGlass.duration(240)))
     ) {
         Box(
             modifier = Modifier
@@ -454,8 +462,8 @@ fun ExtractedTextPopup(
     if (visible) BackHandler { onDismiss() }
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(240))
+        enter = fadeIn(tween(MolaGlass.duration(160))),
+        exit = fadeOut(tween(MolaGlass.duration(240)))
     ) {
         Box(
             modifier = Modifier
@@ -566,8 +574,8 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
     if (visible) BackHandler { }
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(220)),
-        exit = fadeOut(tween(240))
+        enter = fadeIn(tween(MolaGlass.duration(220))),
+        exit = fadeOut(tween(MolaGlass.duration(240)))
     ) {
         Box(
             modifier = Modifier
@@ -827,8 +835,8 @@ fun WhatsNewPopup(
     if (info != null) lastInfo = info
     AnimatedVisibility(
         visible = info != null,
-        enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(240))
+        enter = fadeIn(tween(MolaGlass.duration(160))),
+        exit = fadeOut(tween(MolaGlass.duration(240)))
     ) {
         val current = lastInfo ?: return@AnimatedVisibility
         Box(
@@ -908,8 +916,8 @@ fun UpdateAvailablePopup(
     if (info != null) lastInfo = info
     AnimatedVisibility(
         visible = info != null,
-        enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(240))
+        enter = fadeIn(tween(MolaGlass.duration(160))),
+        exit = fadeOut(tween(MolaGlass.duration(240)))
     ) {
         val current = lastInfo ?: return@AnimatedVisibility
         Box(
