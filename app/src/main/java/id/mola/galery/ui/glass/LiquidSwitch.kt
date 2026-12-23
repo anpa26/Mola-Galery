@@ -12,6 +12,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.MutatorMutex
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
@@ -132,6 +134,7 @@ fun LiquidSwitch(
         }
     }
     val trackBackdrop = rememberLayerBackdrop()
+    trackBackdrop.captureScale = MolaGlass.captureScale(false)
     Box(modifier.alpha(if (enabled) 1f else 0.4f), contentAlignment = Alignment.CenterStart) {
         Box(
             Modifier
@@ -152,7 +155,9 @@ fun LiquidSwitch(
                 }
                 .semantics { role = Role.Switch }
                 .then(if (enabled) dampedDragAnimation.modifier else Modifier)
-                .drawBackdrop(
+                .then(
+                    if (dampedDragAnimation.pressProgress > 0.001f) {
+                        Modifier.drawBackdrop(
                     backdrop = rememberCombinedBackdrop(
                         backdrop,
                         rememberBackdrop(trackBackdrop) { drawBackdrop ->
@@ -165,21 +170,21 @@ fun LiquidSwitch(
                     shape = { RoundedCornerShape(50) },
                     effects = {
                         val progress = dampedDragAnimation.pressProgress
-                        blur(8f.dp.toPx() * (1f - progress))
-                        if (size.isSpecified) lens(8f.dp.toPx() * progress, 18f.dp.toPx() * progress, chromaticAberration = true)
+                        blur(8f.dp.toPx() * (1f - progress) * MolaGlass.blurScale)
+                        if (size.isSpecified && MolaGlass.lensEnabled) lens(8f.dp.toPx() * progress * MolaGlass.lensScale, 18f.dp.toPx() * progress * MolaGlass.lensScale, chromaticAberration = MolaGlass.chromaticAberration)
                     },
                     highlight = {
                         val progress = dampedDragAnimation.pressProgress
                         Highlight.Ambient.copy(
                             width = Highlight.Ambient.width / 1.5f,
                             blurRadius = Highlight.Ambient.blurRadius / 1.5f,
-                            alpha = progress
+                            alpha = progress * MolaGlass.highlightScale
                         )
                     },
                     shadow = { Shadow(radius = 4f.dp, color = Color.Black.copy(alpha = 0.05f)) },
                     innerShadow = {
                         val progress = dampedDragAnimation.pressProgress
-                        InnerShadow(radius = 4f.dp * progress, alpha = progress)
+                        InnerShadow(radius = 4f.dp * progress, alpha = progress * MolaGlass.highlightScale)
                     },
                     layerBlock = {
                         scaleX = dampedDragAnimation.scaleX
@@ -190,6 +195,13 @@ fun LiquidSwitch(
                     },
                     onDrawSurface = {
                         drawRect(Color.White.copy(alpha = 1f - dampedDragAnimation.pressProgress))
+                    }
+                        )
+                    } else {
+                        Modifier
+                            .shadow(4.dp, RoundedCornerShape(50), clip = false)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White)
                     }
                 )
                 .size(40f.dp, 24f.dp)

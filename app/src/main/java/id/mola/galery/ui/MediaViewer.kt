@@ -113,6 +113,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -309,6 +310,11 @@ fun MediaViewer(
     }
     var backdropGeneration by remember { mutableIntStateOf(0) }
     val glassBackdrop = rememberGlassBackdrop(backdropGeneration)
+    LaunchedEffect(glassBackdrop, pagerState) {
+        snapshotFlow { pagerState.isScrollInProgress to id.mola.galery.ui.glass.MolaGlass.quality }.collect { (scrolling, _) ->
+            glassBackdrop.captureScale = id.mola.galery.ui.glass.MolaGlass.captureScale(scrolling)
+        }
+    }
     var infoOpen by remember { mutableStateOf(false) }
     var ellipsisMenuOpen by remember { mutableStateOf(false) }
     var ratingPopupOpen by remember { mutableStateOf(false) }
@@ -1906,7 +1912,7 @@ fun MediaViewer(
                     modifier = Modifier
                         .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                         .width(300.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f, transition = menuProgress)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
                         .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(14.dp)
                 ) {
@@ -2141,7 +2147,7 @@ fun MediaViewer(
                 Column(
                     modifier = Modifier
                         .width(300.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f, transition = progress)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
                         .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(14.dp)
@@ -2190,7 +2196,7 @@ fun MediaViewer(
                         .width(300.dp)
                         .heightIn(max = 340.dp)
                         .verticalScroll(rememberScrollState())
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f, transition = progress)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
                         .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(14.dp)
@@ -2235,7 +2241,7 @@ fun MediaViewer(
                 Column(
                     modifier = Modifier
                         .width(300.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f, transition = progress)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
                         .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(14.dp)
@@ -2273,7 +2279,7 @@ fun MediaViewer(
                                 RoundedCornerShape(28.dp),
                                 useLens = false,
                                 tintAlpha = 0.52f,
-                                brightness = -0.12f, transition = progress)
+                                brightness = -0.12f)
                             .border(
                                 0.5.dp,
                                 Color.White.copy(alpha = 0.22f),

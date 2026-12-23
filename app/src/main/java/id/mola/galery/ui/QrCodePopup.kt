@@ -239,7 +239,6 @@ fun QrCodePopup(
                     useLens = false,
                     tintAlpha = 0.62f,
                     blurDp = 8f,
-                    transition = popupProgress
                 )
                 .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                 .clickable(

@@ -69,7 +69,7 @@ import id.mola.galery.ui.glass.backdrop.backdrops.rememberLayerBackdrop
 import id.mola.galery.ui.glass.backdrop.drawBackdrop
 import id.mola.galery.ui.glass.backdrop.effects.blur
 import id.mola.galery.ui.glass.backdrop.effects.lens
-import id.mola.galery.ui.glass.backdrop.effects.vibrancy
+import id.mola.galery.ui.glass.backdrop.effects.colorControls
 import id.mola.galery.ui.glass.backdrop.highlight.Highlight
 import id.mola.galery.ui.glass.backdrop.isRuntimeShaderSupported
 import id.mola.galery.ui.glass.backdrop.shadow.InnerShadow
@@ -136,6 +136,7 @@ fun LiquidBottomTabs(
         else Color(0xFF121212).copy(0.18f)
 
     val tabsBackdrop = rememberLayerBackdrop()
+    tabsBackdrop.captureScale = MolaGlass.captureScale(false)
 
     BoxWithConstraints(
         modifier,
@@ -214,9 +215,9 @@ fun LiquidBottomTabs(
                     backdrop = backdrop,
                     shape = { RoundedCornerShape(50) },
                     effects = {
-                        vibrancy()
-                        blur(2f.dp.toPx())
-                        if (size.isSpecified) lens(30f.dp.toPx(), 42f.dp.toPx(), chromaticAberration = true)
+                        colorControls(saturation = 1f + 0.5f * MolaGlass.saturationScale)
+                        blur(2f.dp.toPx() * MolaGlass.blurScale)
+                        if (size.isSpecified && MolaGlass.lensEnabled) lens(30f.dp.toPx() * MolaGlass.lensScale, 42f.dp.toPx() * MolaGlass.lensScale, chromaticAberration = MolaGlass.chromaticAberration)
                     },
                     onDrawSurface = { drawRect(containerColor) }
                 )
@@ -243,17 +244,17 @@ fun LiquidBottomTabs(
                         shape = { RoundedCornerShape(50) },
                         effects = {
                             val progress = dampedDragAnimation.pressProgress
-                            vibrancy()
-                            blur(2f.dp.toPx())
-                            if (size.isSpecified) lens(
-                                30f.dp.toPx() * progress,
-                                42f.dp.toPx() * progress,
-                                chromaticAberration = true
+                            colorControls(saturation = 1f + 0.5f * MolaGlass.saturationScale)
+                            blur(2f.dp.toPx() * MolaGlass.blurScale)
+                            if (size.isSpecified && MolaGlass.lensEnabled) lens(
+                                30f.dp.toPx() * progress * MolaGlass.lensScale,
+                                42f.dp.toPx() * progress * MolaGlass.lensScale,
+                                chromaticAberration = MolaGlass.chromaticAberration
                             )
                         },
                         highlight = {
                             val progress = dampedDragAnimation.pressProgress
-                            Highlight.Default.copy(alpha = progress)
+                            Highlight.Default.copy(alpha = progress * MolaGlass.highlightScale)
                         },
                         onDrawSurface = { drawRect(containerColor) }
                     )
@@ -288,15 +289,15 @@ fun LiquidBottomTabs(
                     shape = { RoundedCornerShape(50) },
                     effects = {
                         val progress = dampedDragAnimation.pressProgress
-                        if (size.isSpecified) lens(
-                            16f.dp.toPx() * progress,
-                            26f.dp.toPx() * progress,
-                            chromaticAberration = true
+                        if (size.isSpecified && MolaGlass.lensEnabled) lens(
+                            16f.dp.toPx() * progress * MolaGlass.lensScale,
+                            26f.dp.toPx() * progress * MolaGlass.lensScale,
+                            chromaticAberration = MolaGlass.chromaticAberration
                         )
                     },
                     highlight = {
                         val progress = dampedDragAnimation.pressProgress
-                        Highlight.Default.copy(alpha = progress)
+                        Highlight.Default.copy(alpha = progress * MolaGlass.highlightScale)
                     },
                     shadow = {
                         val progress = dampedDragAnimation.pressProgress
@@ -306,7 +307,7 @@ fun LiquidBottomTabs(
                         val progress = dampedDragAnimation.pressProgress
                         InnerShadow(
                             radius = 8f.dp * progress,
-                            alpha = progress
+                            alpha = progress * MolaGlass.highlightScale
                         )
                     },
                     layerBlock = {

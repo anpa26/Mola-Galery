@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +72,7 @@ import kotlin.math.roundToInt
 
 
 @Composable
-fun rememberFluidPopupProgress(visible: Boolean): Float {
+fun rememberFluidPopupProgress(visible: Boolean): State<Float> {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(visible) {
         progress.animateTo(
@@ -81,15 +83,15 @@ fun rememberFluidPopupProgress(visible: Boolean): Float {
             )
         )
     }
-    return progress.value
+    return remember(progress) { derivedStateOf { progress.value } }
 }
 
 fun Modifier.fluidGlassPopup(
-    progress: Float,
+    progress: State<Float>,
     origin: TransformOrigin = TransformOrigin(0.5f, 0.5f)
 ): Modifier {
-    val morph = progress.coerceIn(0f, 1f)
     return graphicsLayer {
+        val morph = progress.value.coerceIn(0f, 1f)
         val settle = morph.pow(0.82f)
         scaleX = 0.86f + 0.14f * settle
         scaleY = 0.68f + 0.32f * morph
@@ -176,7 +178,7 @@ fun BoxScope.StackedGlassPopup(
                 .fluidGlassPopup(progress, origin)
                 .onSizeChanged { measuredHeightPx = it.height }
         ) {
-            content(progress)
+            content(1f)
         }
     }
 }
@@ -261,7 +263,7 @@ fun GlassConfirmPopup(confirm: GlassConfirm?, onDismiss: () -> Unit) {
                         .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 0.5f))
                         .widthIn(max = 360.dp)
                         .fillMaxWidth()
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = popupProgress)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -341,7 +343,7 @@ fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
                             useLens = false,
                             tintAlpha = 0.68f,
                             blurDp = 28f,
-                            brightness = -0.14f, transition = popupProgress)
+                            brightness = -0.14f)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -472,7 +474,7 @@ fun ExtractedTextPopup(
                         .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 0.5f))
                         .widthIn(max = 380.dp)
                         .fillMaxWidth()
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = popupProgress)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -587,7 +589,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         .fluidGlassPopup(popupProgress, TransformOrigin(0.5f, 1f))
                         .widthIn(max = 560.dp)
                         .fillMaxWidth()
-                        .fillMaxHeight(0.86f)
+                        .heightIn(max = (configuration.screenHeightDp * 0.86f).dp)
                         .liquidGlass(
                             sheetShape,
                             useLens = true,
@@ -595,23 +597,28 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             blurDp = 4f,
                             lensScale = 0.35f,
                             brightness = -0.08f,
-                            highlightAlpha = 0f, transition = popupProgress)
+                            highlightAlpha = 0f)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {}
                         .navigationBarsPadding()
-                        .padding(horizontal = 28.dp, vertical = if (compactSheet) 16.dp else 24.dp),
+                        .padding(
+                            start = 28.dp,
+                            end = 28.dp,
+                            top = if (compactSheet) 16.dp else 24.dp,
+                            bottom = if (compactSheet) 28.dp else 36.dp
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Column(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1f, fill = false)
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                    Spacer(modifier = Modifier.height(if (compactSheet) 8.dp else 28.dp))
+                    Spacer(modifier = Modifier.height(if (compactSheet) 4.dp else 12.dp))
                     Box(
                         modifier = Modifier
                             .size(if (compactSheet) 72.dp else 92.dp)
@@ -625,7 +632,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                             modifier = Modifier.size(if (compactSheet) 72.dp else 92.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(if (compactSheet) 16.dp else 24.dp))
+                    Spacer(modifier = Modifier.height(if (compactSheet) 14.dp else 18.dp))
                     Text(
                         text = "Privacy for your Media",
                         color = AppTheme.text,
@@ -636,9 +643,9 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (denied) {
-                            "Access is still off. Tap Continue to try again, or open Settings to allow it there."
+                            "Access is still off.\nTap Continue to try again,\nor open Settings to allow it there."
                         } else {
-                            "Your library stays on this device. Allow all photos and videos, or select only the items you want to show."
+                            "Your library stays on this device.\nAllow all photos and videos,\nor select only the items\nyou want to show."
                         },
                         color = if (denied) Color(0xFFFF9F0A) else AppTheme.secondary,
                         fontSize = 16.sp,
@@ -646,7 +653,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.widthIn(max = 340.dp)
                     )
-                    Spacer(modifier = Modifier.height(if (compactSheet) 20.dp else 28.dp))
+                    Spacer(modifier = Modifier.height(if (compactSheet) 18.dp else 22.dp))
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(if (compactSheet) 16.dp else 20.dp)
@@ -668,7 +675,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         ) { LockIcon(it, Modifier.size(22.dp)) }
                     }
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -846,7 +853,7 @@ fun WhatsNewPopup(
                             useLens = false,
                             tintAlpha = 0.68f,
                             blurDp = 28f,
-                            brightness = -0.14f, transition = popupProgress)
+                            brightness = -0.14f)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -929,7 +936,7 @@ fun UpdateAvailablePopup(
                             useLens = false,
                             tintAlpha = 0.68f,
                             blurDp = 28f,
-                            brightness = -0.14f, transition = popupProgress)
+                            brightness = -0.14f)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },

@@ -6,6 +6,7 @@
  */
 package id.mola.galery.ui.glass
 
+import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +16,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,6 +37,7 @@ import id.mola.galery.ui.glass.backdrop.internal.clipOutline
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import id.mola.galery.ui.AppTheme
@@ -57,15 +60,54 @@ val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop> {
 
 fun glassSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
+object MolaGlass {
+    var quality by mutableFloatStateOf(0.5f)
+        private set
+    private var loaded = false
+
+    fun load(context: Context) {
+        if (loaded) return
+        quality = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+            .getFloat("mola_glass_quality", 0.5f).coerceIn(0f, 1f)
+        loaded = true
+    }
+
+    fun setQuality(context: Context, value: Float) {
+        loaded = true
+        quality = value.coerceIn(0f, 1f)
+        context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+            .edit().putFloat("mola_glass_quality", quality).apply()
+    }
+
+    private val offset: Float get() = (quality - 0.5f) * 2f
+    val blurScale: Float get() = if (offset < 0f) 1f + offset * 0.45f else 1f + offset * 0.30f
+    val lensScale: Float get() = if (offset < 0f) 1f + offset * 0.65f else 1f + offset * 0.40f
+    val highlightScale: Float get() = if (offset < 0f) 1f + offset * 0.50f else 1f + offset * 0.15f
+    val saturationScale: Float get() = if (offset < 0f) 1f + offset * 0.55f else 1f + offset * 0.25f
+    val chromaticAberration: Boolean get() = quality > 0.2f
+    val lensEnabled: Boolean get() = quality > 0.02f
+
+    fun captureScale(moving: Boolean): Float {
+        val rest = when {
+            quality <= 0.5f -> 0.25f + quality * 0.5f
+            else -> 0.5f + (quality - 0.5f)
+        }
+        return if (moving) rest * 0.5f else rest
+    }
+}
+
 @Composable
 fun rememberGlassBackdrop(generation: Int = 0): LayerBackdrop {
+    MolaGlass.load(LocalContext.current)
     val drawContentBlock: ContentDrawScope.() -> Unit = remember {
         {
             drawRect(AppTheme.bg, size = Size(size.width * 2f, size.height * 2f))
             drawContent()
         }
     }
-    return androidx.compose.runtime.key(generation) { rememberLayerBackdrop(onDraw = drawContentBlock) }
+    val backdrop = androidx.compose.runtime.key(generation) { rememberLayerBackdrop(onDraw = drawContentBlock) }
+    backdrop.captureScale = MolaGlass.captureScale(false)
+    return backdrop
 }
 
 @Composable
@@ -103,8 +145,7 @@ fun Modifier.liquidGlass(
     highlightAlpha: Float = 1f,
     exportedBackdrop: LayerBackdrop? = null,
     showShadow: Boolean = true,
-    pressEffect: Boolean = false,
-    transition: Float = 1f
+    pressEffect: Boolean = false
 ): Modifier = composed {
     val base = liquidGlassBase(
         shape,
@@ -119,8 +160,7 @@ fun Modifier.liquidGlass(
         tintColor,
         highlightAlpha,
         exportedBackdrop,
-        showShadow,
-        transition
+        showShadow
     )
     if (!pressEffect) {
         return@composed base
@@ -195,13 +235,12 @@ private fun Modifier.liquidGlassBase(
     tintColor: Color? = null,
     highlightAlpha: Float = 1f,
     exportedBackdrop: LayerBackdrop? = null,
-    showShadow: Boolean = true,
-    transition: Float = 1f
+    showShadow: Boolean = true
 ): Modifier {
     val light = light || !AppTheme.dark
     if (!glassSupported()) {
         return background(
-            tintColor?.copy(alpha = (tintAlpha ?: 0.80f) * (0.35f + 0.65f * transition.coerceIn(0f, 1f)))
+            tintColor?.copy(alpha = (tintAlpha ?: 0.80f))
                 ?: if (light) Color.White.copy(alpha = 0.55f) else Color(0xFF121212).copy(alpha = tintAlpha ?: 0.80f),
             shape
         ).then(
@@ -212,24 +251,21 @@ private fun Modifier.liquidGlassBase(
             }
         )
     }
+    MolaGlass.load(LocalContext.current)
     val backdrop = backdropOverride ?: LocalGlassBackdrop.current
     val density = LocalDensity.current
-    val morph = transition.coerceIn(0f, 1f)
     val blurPx = with(density) {
-        (blurDp ?: if (useLens) BLUR_DP else 2.5f).dp.toPx()
-    } * (2.4f - 1.4f * morph)
-    val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP * lensScale).dp.toPx() } *
-        (1f + 0.7f * (1f - morph))
-    val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP * lensScale).dp.toPx() } *
-        (1f + 0.9f * (1f - morph))
-    val tintMorph = 0.35f + 0.65f * morph
+        ((blurDp ?: if (useLens) BLUR_DP else 2.5f) * MolaGlass.blurScale).dp.toPx()
+    }
+    val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP * lensScale * MolaGlass.lensScale).dp.toPx() }
+    val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP * lensScale * MolaGlass.lensScale).dp.toPx() }
     val glassTint = if (tintColor != null) {
-        tintColor.copy(alpha = (tintAlpha ?: 0.55f) * tintMorph)
+        tintColor.copy(alpha = (tintAlpha ?: 0.55f))
     } else if (light) {
-        Color.White.copy(alpha = (tintAlpha ?: if (useLens) 0.18f else 0.50f) * tintMorph)
+        Color.White.copy(alpha = (tintAlpha ?: if (useLens) 0.18f else 0.50f))
     } else {
         Color(0xFF1C1C1E).copy(
-            alpha = (tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.38f) * tintMorph
+            alpha = (tintAlpha ?: if (useLens) GLASS_TINT_ALPHA else 0.38f)
         )
     }
 
@@ -237,23 +273,23 @@ private fun Modifier.liquidGlassBase(
         backdrop = backdrop,
         shape = { shape },
         effects = {
-            colorControls(brightness = brightness, saturation = 1f + saturationBoost * COLOR_VIBRANCY)
+            colorControls(brightness = brightness, saturation = 1f + saturationBoost * COLOR_VIBRANCY * MolaGlass.saturationScale)
             blur(blurPx)
-            if (useLens && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && size.isSpecified) {
+            if (useLens && MolaGlass.lensEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && size.isSpecified) {
                 lens(
                     refractionHeight = min(lensHeightPx, size.minDimension * 0.48f),
                     refractionAmount = min(lensAmountPx, size.minDimension * 0.9f),
                     depthEffect = true,
-                    chromaticAberration = true
+                    chromaticAberration = MolaGlass.chromaticAberration
                 )
             }
         },
-        highlight = if (useLens) {
-            { Highlight(alpha = highlightAlpha * (0.4f + 0.6f * morph)) }
+        highlight = if (useLens && MolaGlass.lensEnabled) {
+            { Highlight(alpha = highlightAlpha * MolaGlass.highlightScale) }
         } else {
             null
         },
-        shadow = if (useLens && showShadow) {
+        shadow = if (useLens && MolaGlass.lensEnabled && showShadow) {
             { Shadow.Default }
         } else {
             null

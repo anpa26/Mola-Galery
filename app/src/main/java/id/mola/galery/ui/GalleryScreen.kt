@@ -115,6 +115,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.runtime.Composable
@@ -251,6 +253,7 @@ import android.provider.Settings
 import java.util.Calendar
 import id.mola.galery.model.MediaItem
 import id.mola.galery.ui.glass.LocalGlassBackdrop
+import id.mola.galery.ui.glass.MolaGlass
 import id.mola.galery.ui.glass.LiquidSwitch
 import id.mola.galery.ui.glass.rememberGlassBackdrop
 import id.mola.galery.ui.glass.liquidGlass
@@ -737,9 +740,9 @@ fun MolaScreen() {
     val glassBackdrop = rememberGlassBackdrop(backdropGeneration)
     LaunchedEffect(glassBackdrop, gridState, collectionsListState) {
         snapshotFlow {
-            gridState.isScrollInProgress || collectionsListState.isScrollInProgress
-        }.collect { scrolling ->
-            glassBackdrop.captureScale = if (scrolling) 0.25f else 0.5f
+            (gridState.isScrollInProgress || collectionsListState.isScrollInProgress) to id.mola.galery.ui.glass.MolaGlass.quality
+        }.collect { (scrolling, _) ->
+            glassBackdrop.captureScale = id.mola.galery.ui.glass.MolaGlass.captureScale(scrolling)
         }
     }
     val refreshScope = rememberCoroutineScope()
@@ -2590,7 +2593,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                         .width(262.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = menuProgress)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .heightIn(max = 520.dp)
                         .verticalScroll(rememberScrollState())
@@ -2708,7 +2711,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                         .width(262.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = menuProgress)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(10.dp)
                 ) {
@@ -2906,7 +2909,7 @@ fun MolaScreen() {
                 Column(
                     modifier = Modifier
                         .width(262.dp)
-                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = progress)
+                        .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
                         .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(10.dp)
                 ) {
@@ -3577,7 +3580,7 @@ fun MolaScreen() {
                                     .width(270.dp)
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false, transition = progress)
+                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             ) {
@@ -3646,7 +3649,7 @@ fun MolaScreen() {
                             Column(
                                 modifier = Modifier
                                     .width(270.dp)
-                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false, transition = progress)
+                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             ) {
@@ -3697,7 +3700,7 @@ fun MolaScreen() {
                                     .width(270.dp)
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false, transition = progress)
+                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             ) {
@@ -3757,7 +3760,7 @@ fun MolaScreen() {
                                         RoundedCornerShape(28.dp),
                                         useLens = false,
                                         tintAlpha = 0.52f,
-                                        brightness = -0.12f, transition = progress)
+                                        brightness = -0.12f)
                                     .border(
                                         0.5.dp,
                                         Color.White.copy(alpha = 0.22f),
@@ -4034,7 +4037,7 @@ fun MolaScreen() {
                                     .width(262.dp)
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = progress)
+                                    .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                                     .padding(10.dp)
@@ -4091,7 +4094,7 @@ fun MolaScreen() {
                                     .width(262.dp)
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = progress)
+                                    .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
                                     .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                                     .padding(10.dp)
@@ -4151,7 +4154,7 @@ fun MolaScreen() {
                                 RoundedCornerShape(28.dp),
                                 useLens = false,
                                 tintAlpha = 0.52f,
-                                brightness = -0.12f, transition = progress)
+                                brightness = -0.12f)
                             .border(
                                 0.5.dp,
                                 Color.White.copy(alpha = 0.22f),
@@ -6153,7 +6156,7 @@ fun CollectionsOverlay(
             modifier = Modifier
                 .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                 .width(240.dp)
-                .liquidGlass(RoundedCornerShape(28.dp), useLens = false, transition = menuProgress)
+                .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
                 .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                 .padding(10.dp)
         ) {
@@ -6322,6 +6325,31 @@ fun CollectionsOverlay(
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(27.dp))
+                    .background(AppTheme.overlay.copy(alpha = 0.08f))
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
+            ) {
+                Text(text = "Mola Glass", color = AppTheme.text, fontSize = 16.sp)
+                Slider(
+                    value = MolaGlass.quality,
+                    onValueChange = { MolaGlass.setQuality(context, it) },
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = AppTheme.text,
+                        activeTrackColor = BlueColor,
+                        inactiveTrackColor = AppTheme.overlay.copy(alpha = 0.25f)
+                    )
+                )
+            }
+            Text(
+                text = "Move left for lighter glass, or right for richer liquid glass across Mola.",
+                color = GrayColor,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+            )
             SettingsRow("View Full HDR", fullHdr, onFullHdrChange, profileSheetBackdrop)
             Text(
                 text = "Automatically adjust the display to show the full dynamic range (HDR) of photos.",
@@ -6585,6 +6613,12 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
             .edit().putString("font_id", importedId).apply()
     }
     val settingsBackdrop = rememberGlassBackdrop()
+    val settingsScrollState = rememberScrollState()
+    LaunchedEffect(settingsBackdrop, settingsScrollState) {
+        snapshotFlow { settingsScrollState.isScrollInProgress to id.mola.galery.ui.glass.MolaGlass.quality }.collect { (scrolling, _) ->
+            settingsBackdrop.captureScale = id.mola.galery.ui.glass.MolaGlass.captureScale(scrolling)
+        }
+    }
     val inlineBackdrop = rememberSolidGlassBackdrop(AppTheme.card)
     Box(
         modifier = Modifier
@@ -6608,7 +6642,7 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                 Text(text = "Settings", color = AppTheme.text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             }
             Column(
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp)
+                modifier = Modifier.fillMaxSize().verticalScroll(settingsScrollState).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp)
             ) {
                 AppearancePicker()
                 Spacer(modifier = Modifier.height(14.dp))
