@@ -33,11 +33,12 @@ fun ThumbImage(
     val context = LocalContext.current
     val bucket = ThumbnailDiskCache.bucketSize(sizePx)
     val key = thumbMemoryKey(item, bucket)
+    val exactBitmap = remember(key) { ThumbMemoryCache.get(item, bucket) }
     var bitmap by remember(key) {
-        mutableStateOf<Bitmap?>(ThumbMemoryCache.getAny(item, bucket))
+        mutableStateOf<Bitmap?>(exactBitmap ?: ThumbMemoryCache.getAny(item, bucket))
     }
     LaunchedEffect(key) {
-        if (synchronousOnly) return@LaunchedEffect
+        if (synchronousOnly || exactBitmap != null) return@LaunchedEffect
         ThumbMemoryCache.get(item, bucket)?.let {
             bitmap = it
             return@LaunchedEffect
@@ -52,9 +53,10 @@ fun ThumbImage(
         }
     }
     val current = bitmap
-    if (current != null && !current.isRecycled) {
+    val imageBitmap = remember(current) { current?.asImageBitmap() }
+    if (current != null && !current.isRecycled && imageBitmap != null) {
         Image(
-            bitmap = current.asImageBitmap(),
+            bitmap = imageBitmap,
             contentDescription = contentDescription,
             contentScale = contentScale,
             colorFilter = colorFilter,

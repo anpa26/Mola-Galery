@@ -358,6 +358,7 @@ private class DrawBackdropNode(
 
     override fun onObservedReadsChanged() {
         invalidateDrawCache()
+        invalidateDraw()
     }
 
     fun invalidateDrawCache() {
@@ -365,7 +366,10 @@ private class DrawBackdropNode(
     }
 
     private fun observeEffects() {
-        observeReads { updateEffects() }
+        observeReads {
+            updateEffects()
+            (backdrop as? LayerBackdrop)?.captureScale
+        }
     }
 
     private fun updateEffects() {

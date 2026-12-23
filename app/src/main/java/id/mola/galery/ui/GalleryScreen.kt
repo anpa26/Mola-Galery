@@ -54,6 +54,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -318,6 +320,24 @@ private fun rememberLayoutMetrics(): LayoutMetrics {
     )
 }
 
+private fun Modifier.hiddenPageLayout(hidden: Boolean): Modifier =
+    if (!hidden) {
+        this
+    } else {
+        layout { measurable, _ ->
+            val placeable = measurable.measure(Constraints.fixed(0, 0))
+            layout(0, 0) { placeable.place(0, 0) }
+        }
+    }
+
+private val monthNames = listOf(
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+)
+private val fullMonthNames = listOf(
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+)
 private val CardColor: Color get() = AppTheme.card
 private val GrayColor: Color get() = AppTheme.secondary
 private val BlueColor = Color(0xFF409CFF)
@@ -715,6 +735,13 @@ fun MolaScreen() {
         else if (wasViewerOpen) { wasViewerOpen = false; backdropGeneration++ }
     }
     val glassBackdrop = rememberGlassBackdrop(backdropGeneration)
+    LaunchedEffect(glassBackdrop, gridState, collectionsListState) {
+        snapshotFlow {
+            gridState.isScrollInProgress || collectionsListState.isScrollInProgress
+        }.collect { scrolling ->
+            glassBackdrop.captureScale = if (scrolling) 0.25f else 0.5f
+        }
+    }
     val refreshScope = rememberCoroutineScope()
     var refreshJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun scheduleRefresh() {
@@ -1577,6 +1604,10 @@ fun MolaScreen() {
     val effectiveGridThumbPx = remember(effectiveGridColumns) {
         gridThumbSize(context.resources.displayMetrics.widthPixels, effectiveGridColumns)
     }
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val cellBadgeScale = remember(screenWidthDp, effectiveGridColumns) {
+        (screenWidthDp.toFloat() / effectiveGridColumns / 133f).coerceIn(0.4f, 1.15f)
+    }
     val libraryScrollSubtitle by remember(
         libraryGridEntries, dateFilter, inCollections, collectionsDetail,
         selectedAlbum, searchMode, specialFilter, showHidden, showTrash, showDuplicates
@@ -1587,22 +1618,18 @@ fun MolaScreen() {
             ) {
                 null
             } else {
-                val visibleMedia = gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                    (libraryGridEntries.getOrNull(info.index) as? LibraryGridEntry.Media)?.item
+                var first: MediaItem? = null
+                var last: MediaItem? = null
+                for (info in gridState.layoutInfo.visibleItemsInfo) {
+                    val item = (libraryGridEntries.getOrNull(info.index) as? LibraryGridEntry.Media)?.item
+                    if (item != null) {
+                        if (first == null) first = item
+                        last = item
+                    }
                 }
-                val first = visibleMedia.firstOrNull()
-                val last = visibleMedia.lastOrNull()
                 if (first == null || last == null) {
                     null
                 } else {
-                    val monthNames = listOf(
-                        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-                    )
-                    val fullMonthNames = listOf(
-                        "January", "February", "March", "April", "May", "June",
-                        "July", "August", "September", "October", "November", "December"
-                    )
                     fun dateParts(item: MediaItem): Triple<Int, Int, Int> {
                         val calendar = Calendar.getInstance()
                         calendar.timeInMillis =
@@ -1677,6 +1704,7 @@ fun MolaScreen() {
             if (visibleIndices.isEmpty()) 0 to -1
             else visibleIndices.first() to visibleIndices.last()
         }.distinctUntilChanged().collectLatest { (first, last) ->
+            delay(90)
             val now = System.currentTimeMillis()
             val deltaItems = kotlin.math.abs(first - previousFirst)
             val deltaMs = now - previousTime
@@ -1822,6 +1850,7 @@ fun MolaScreen() {
                             modifier = Modifier
                                 .fillMaxSize()
                                 .zIndex(if (showCollections) 0f else 1f)
+                                .hiddenPageLayout(showCollections)
                                 .drawWithContent { if (!showCollections) drawContent() }
                                 .then(
                                     if (showCollections) Modifier.pointerInput(Unit) {
@@ -2102,6 +2131,7 @@ fun MolaScreen() {
                                                     MediaCell(
                                                         item = item,
                                                         thumbSize = effectiveGridThumbPx,
+                                                        badgeScale = cellBadgeScale,
                                                         favorite = item.uri in favorites,
                                                         selected = item.uri in selectedUris,
                                                         selectMode = selectMode,
@@ -2152,6 +2182,7 @@ fun MolaScreen() {
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .zIndex(if (showCollections) 1f else 0f)
+                                    .hiddenPageLayout(!showCollections)
                                     .drawWithContent { if (showCollections) drawContent() }
                                     .then(
                                         if (!showCollections) Modifier.pointerInput(Unit) {
@@ -7597,6 +7628,8 @@ private fun ShowSelectedSheet(
                             MediaCell(
                                 item = item,
                                 thumbSize = thumbSize,
+                                badgeScale = ((LocalConfiguration.current.screenWidthDp - 32).toFloat() /
+                                    columns.coerceIn(3, 15) / 133f).coerceIn(0.4f, 1.15f),
                                 favorite = item.uri in favorites,
                                 selected = item.uri in pendingUris,
                                 selectMode = true,
@@ -7658,6 +7691,7 @@ private fun ShowSelectedSheet(
 fun MediaCell(
     item: MediaItem,
     thumbSize: Int = 384,
+    badgeScale: Float = 1f,
     favorite: Boolean = false,
     selected: Boolean,
     selectMode: Boolean,
@@ -7666,7 +7700,7 @@ fun MediaCell(
 ) {
     val cellContext = LocalContext.current
     val cellScope = rememberCoroutineScope()
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .aspectRatio(1f)
             .background(AppTheme.card2)
@@ -7706,7 +7740,6 @@ fun MediaCell(
                 onLongClick = onLongClick
             )
     ) {
-        val badgeScale = (maxWidth.value / 133f).coerceIn(0.4f, 1.15f)
         ThumbImage(
             item = item,
             sizePx = thumbSize,
@@ -7920,10 +7953,12 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(y = travel * current.progress)
+                    .graphicsLayer {
+                        translationY = (travel * current.progress).toPx()
+                        this.alpha = alpha
+                    }
                     .width(thumbWidth)
                     .height(thumbHeight)
-                    .alpha(alpha)
                     .liquidGlass(
                         RoundedCornerShape(50),
                         useLens = true,
@@ -7931,7 +7966,7 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
                         blurDp = 0.5f,
                         lensScale = if (dragging) 0.55f else 0.4f,
                         brightness = 0f,
-                        saturationBoost = 0.15f, pressEffect = true)
+                        saturationBoost = 0.15f)
                     .border(0.5.dp, AppTheme.overlay.copy(alpha = if (dragging) 0.55f else 0.45f), RoundedCornerShape(50))
             )
         }

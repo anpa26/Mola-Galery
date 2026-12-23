@@ -565,6 +565,8 @@ private fun MediaPickerScreen(
                             MediaCell(
                                 item = item,
                                 thumbSize = thumbSize,
+                                badgeScale = (LocalConfiguration.current.screenWidthDp.toFloat() /
+                                    columns / 133f).coerceIn(0.4f, 1.15f),
                                 selected = selected.any { it.uri == item.uri },
                                 selectMode = request.allowMultiple,
                                 onLongClick = { toggle(item) },

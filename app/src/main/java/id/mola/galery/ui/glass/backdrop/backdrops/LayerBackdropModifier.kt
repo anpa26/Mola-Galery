@@ -13,6 +13,8 @@ import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.IntSize
@@ -35,6 +37,7 @@ private class LayerBackdropElement(
             node.backdrop.layerCoordinates = null
             node.backdrop = backdrop
         }
+        node.observeCaptureScale()
         node.invalidateDraw()
     }
 
@@ -59,19 +62,32 @@ private class LayerBackdropElement(
 
 private class LayerBackdropNode(
     var backdrop: LayerBackdrop
-) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
+) : DrawModifierNode, GlobalPositionAwareModifierNode, ObserverModifierNode, Modifier.Node() {
 
     override fun ContentDrawScope.draw() {
         drawContent()
-        val halfSize = IntSize(
-            (size.width / 2f).toInt().coerceAtLeast(1),
-            (size.height / 2f).toInt().coerceAtLeast(1)
+        val captureScale = backdrop.captureScale
+        val captureSize = IntSize(
+            (size.width * captureScale).toInt().coerceAtLeast(1),
+            (size.height * captureScale).toInt().coerceAtLeast(1)
         )
-        recordLayer(requireDensity(), backdrop.graphicsLayer, halfSize) {
-            this@draw.withTransform({ scale(0.5f, 0.5f, Offset.Zero) }) {
+        recordLayer(requireDensity(), backdrop.graphicsLayer, captureSize) {
+            this@draw.withTransform({ scale(captureScale, captureScale, Offset.Zero) }) {
                 backdrop.onDraw(this@draw)
             }
         }
+    }
+
+    override fun onAttach() {
+        observeCaptureScale()
+    }
+
+    fun observeCaptureScale() {
+        observeReads { backdrop.captureScale }
+    }
+
+    override fun onObservedReadsChanged() {
+        invalidateDraw()
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {

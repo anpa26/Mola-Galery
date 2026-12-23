@@ -8,6 +8,7 @@ package id.mola.galery.ui.glass.backdrop.backdrops
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,6 +48,8 @@ class LayerBackdrop internal constructor(
 
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
 
+    var captureScale: Float by mutableFloatStateOf(0.5f)
+
     private var inverseLayerScope: InverseLayerScope? = null
 
     override fun DrawScope.drawBackdrop(
@@ -67,7 +70,7 @@ class LayerBackdrop internal constructor(
                     coordinates.positionInWindow() - layerCoordinates.positionInWindow()
                 }
             translate(-offset.x, -offset.y)
-            scale(2f, 2f, Offset.Zero)
+            scale(1f / captureScale, 1f / captureScale, Offset.Zero)
         }) {
             drawLayer(graphicsLayer)
         }
