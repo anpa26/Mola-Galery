@@ -24,7 +24,9 @@ object ThumbMemoryCache {
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val decodeDispatcher = Dispatchers.IO.limitedParallelism(8)
+    private val decodeDispatcher = Dispatchers.IO.limitedParallelism(
+        (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+    )
     private val allBuckets = listOf(720, 512, 384, 288, 216, 180, 144)
 
     fun get(item: MediaItem, sizePx: Int): Bitmap? {

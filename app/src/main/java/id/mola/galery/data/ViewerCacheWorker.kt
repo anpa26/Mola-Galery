@@ -74,6 +74,7 @@ class ViewerCacheWorker(
                 .setInitialDelay(5, TimeUnit.SECONDS)
                 .setConstraints(
                     Constraints.Builder()
+                        .setRequiresDeviceIdle(true)
                         .setRequiresBatteryNotLow(true)
                         .setRequiresStorageNotLow(true)
                         .build()

@@ -92,6 +92,7 @@ import id.mola.galery.data.specificMediaStoreUris
 import id.mola.galery.ui.glass.LocalGlassBackdrop
 import id.mola.galery.ui.glass.LiquidSwitch
 import id.mola.galery.ui.glass.glassSource
+import id.mola.galery.ui.glass.MolaGlass
 import id.mola.galery.ui.glass.liquidGlass
 import id.mola.galery.ui.glass.rememberGlassBackdrop
 import id.mola.galery.ui.glass.rememberSolidGlassBackdrop
@@ -428,7 +429,7 @@ private fun MolaCodePad(
                                         .size(72.dp)
                                         .clip(CircleShape)
                                         .liquidGlass(CircleShape, light = !darkAppearance, tintAlpha = 0.55f, blurDp = 2f, pressEffect = true, backdropOverride = solidBackdrop)
-                                        .border(0.5.dp, overlayColor.copy(alpha = 0.20f), CircleShape)
+                                        .border(MolaGlass.borderWidth, overlayColor.copy(alpha = 0.20f), CircleShape)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,

@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import id.mola.galery.ui.AppTheme
 import id.mola.galery.ui.glass.backdrop.RuntimeShader
 import id.mola.galery.ui.glass.backdrop.asComposeShader
@@ -210,11 +211,20 @@ fun LiquidBottomTabs(
             )
         }
 
+        if (MolaGlass.plain) {
+            Box(
+                Modifier
+                    .background(AppTheme.card, RoundedCornerShape(50))
+                    .height(height)
+                    .fillMaxWidth()
+            )
+        }
+
         Row(
             Modifier
                 .then(
                     if (MolaGlass.plain) {
-                        Modifier.background(AppTheme.card, RoundedCornerShape(50))
+                        Modifier.zIndex(1f)
                     } else {
                         Modifier.drawBackdrop(
                     backdrop = backdrop,

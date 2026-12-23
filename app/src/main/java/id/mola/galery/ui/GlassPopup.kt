@@ -272,7 +272,7 @@ fun GlassConfirmPopup(confirm: GlassConfirm?, onDismiss: () -> Unit) {
                         .widthIn(max = 360.dp)
                         .fillMaxWidth()
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -352,7 +352,7 @@ fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
                             tintAlpha = 0.68f,
                             blurDp = 28f,
                             brightness = -0.14f)
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -483,7 +483,7 @@ fun ExtractedTextPopup(
                         .widthIn(max = 380.dp)
                         .fillMaxWidth()
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -683,7 +683,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         ) { LockIcon(it, Modifier.size(22.dp)) }
                     }
                     }
-                    Spacer(modifier = Modifier.height(if (compactSheet) 18.dp else 24.dp))
+                    Spacer(modifier = Modifier.height(if (compactSheet) 22.dp else 28.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -694,7 +694,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                                 tintAlpha = 0.72f,
                                 brightness = -0.16f,
                                 tintColor = Color(0xFF0055D4), pressEffect = true)
-                            .border(0.5.dp, Color(0xFF0055D4).copy(alpha = 0.60f), RoundedCornerShape(50))
+                            .border(MolaGlass.borderWidth, Color(0xFF0055D4).copy(alpha = 0.60f), RoundedCornerShape(50))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -862,7 +862,7 @@ fun WhatsNewPopup(
                             tintAlpha = 0.68f,
                             blurDp = 28f,
                             brightness = -0.14f)
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -945,7 +945,7 @@ fun UpdateAvailablePopup(
                             tintAlpha = 0.68f,
                             blurDp = 28f,
                             brightness = -0.14f)
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null

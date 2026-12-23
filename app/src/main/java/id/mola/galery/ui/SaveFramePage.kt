@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import id.mola.galery.model.MediaItem
 import id.mola.galery.ui.glass.LocalGlassBackdrop
 import id.mola.galery.ui.glass.glassSource
+import id.mola.galery.ui.glass.MolaGlass
 import id.mola.galery.ui.glass.liquidGlass
 import id.mola.galery.ui.glass.rememberGlassBackdrop
 import java.text.SimpleDateFormat
@@ -300,7 +301,7 @@ fun SaveFramePage(
                         modifier = Modifier
                             .height(44.dp)
                             .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f, pressEffect = true)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -323,7 +324,7 @@ fun SaveFramePage(
                         modifier = Modifier
                             .height(44.dp)
                             .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f, pressEffect = true)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -448,7 +449,7 @@ fun SaveFramePage(
                         modifier = Modifier
                             .size(48.dp)
                             .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -486,7 +487,7 @@ fun SaveFramePage(
                         modifier = Modifier
                             .height(44.dp)
                             .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f, pressEffect = true)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -679,7 +680,7 @@ private fun FrameScrubber(
                 .size(18.dp)
                 .clip(CircleShape)
                 .background(Color.White)
-                .border(0.5.dp, Color.Black.copy(alpha = 0.25f), CircleShape)
+                .border(MolaGlass.borderWidth, Color.Black.copy(alpha = 0.25f), CircleShape)
         )
     }
 }

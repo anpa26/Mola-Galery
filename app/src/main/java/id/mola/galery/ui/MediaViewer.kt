@@ -991,7 +991,7 @@ fun MediaViewer(
                         modifier = Modifier
                             .size(44.dp)
                             .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onBack() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -1003,7 +1003,7 @@ fun MediaViewer(
                             .width(158.dp)
                             .height(49.dp)
                             .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50)),
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50)),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -1043,7 +1043,7 @@ fun MediaViewer(
                         modifier = Modifier
                             .size(44.dp)
                             .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 chromeVisible = true
                                 ellipsisMenuOpen = !ellipsisMenuOpen
@@ -1254,7 +1254,7 @@ fun MediaViewer(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(0.5.dp)
+                                    .height(MolaGlass.borderWidth)
                                     .background(Color(0xFF545458).copy(alpha = 0.45f))
                             )
                             Row(
@@ -1297,7 +1297,7 @@ fun MediaViewer(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(0.5.dp)
+                                    .height(MolaGlass.borderWidth)
                                     .background(Color(0xFF545458).copy(alpha = 0.45f))
                             )
                             Column(modifier = Modifier.padding(vertical = 13.dp)) {
@@ -1364,7 +1364,7 @@ fun MediaViewer(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(0.5.dp)
+                                    .height(MolaGlass.borderWidth)
                                     .background(Color(0xFF545458).copy(alpha = 0.45f))
                             )
                             Row(
@@ -1623,7 +1623,7 @@ fun MediaViewer(
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                             .height(44.dp)
                             .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f, lensScale = 0.8f)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
                             .padding(start = 6.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1757,7 +1757,7 @@ fun MediaViewer(
                         modifier = Modifier
                             .size(53.dp)
                             .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 val target = currentItem
                                 scope.launch {
@@ -1794,7 +1794,7 @@ fun MediaViewer(
                         modifier = Modifier
                             .height(54.dp)
                             .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.28f, pressEffect = true)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1851,7 +1851,7 @@ fun MediaViewer(
                         modifier = Modifier
                             .size(53.dp)
                             .liquidGlass(CircleShape, tintAlpha = 0.28f, pressEffect = true)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, ) {
                                 val targetUri = currentItem.uri
                                 pendingConfirm = if (inTrash) {
@@ -1914,7 +1914,7 @@ fun MediaViewer(
                         .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                         .width(300.dp)
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
-                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(14.dp)
                 ) {
                     Row(modifier = Modifier.fillMaxWidth()) {
@@ -2149,7 +2149,7 @@ fun MediaViewer(
                     modifier = Modifier
                         .width(300.dp)
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
-                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(14.dp)
                 ) {
@@ -2198,7 +2198,7 @@ fun MediaViewer(
                         .heightIn(max = 340.dp)
                         .verticalScroll(rememberScrollState())
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
-                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(14.dp)
                 ) {
@@ -2243,7 +2243,7 @@ fun MediaViewer(
                     modifier = Modifier
                         .width(300.dp)
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false, tintAlpha = 0.55f, blurDp = 18f)
-                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(14.dp)
                 ) {

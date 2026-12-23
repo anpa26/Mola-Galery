@@ -24,7 +24,7 @@ suspend fun prefetchThumbnails(
     }
     if (pending.isEmpty()) return
     if (alreadyPrefetched.size > 3000) alreadyPrefetched.clear()
-    val gate = Semaphore(8)
+    val gate = Semaphore((Runtime.getRuntime().availableProcessors() / 4).coerceIn(1, 2))
     coroutineScope {
         pending.map { item ->
             async(Dispatchers.IO) {

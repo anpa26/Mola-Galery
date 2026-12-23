@@ -91,7 +91,7 @@ object ViewerImageCache {
     private val diskWriting = ConcurrentHashMap.newKeySet<String>()
     private val tilePrefetched = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var latestTileKey: String? = null
-    private val prefetchGate = Semaphore(2)
+    private val prefetchGate = Semaphore(1)
 
     private class DecoderHolder(val decoder: BitmapRegionDecoder) {
         var recycled = false
@@ -181,7 +181,7 @@ object ViewerImageCache {
         val appContext = context.applicationContext
         val photos = items.filter { !it.video }
             .distinctBy { it.uriString }
-            .take(36)
+            .take(4)
         for (item in photos) {
             val target = targetLongPx(appContext, item)
             if (get(item, target) != null) continue

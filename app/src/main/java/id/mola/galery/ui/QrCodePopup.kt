@@ -61,6 +61,7 @@ import id.mola.galery.data.buildPaymentPayload
 import id.mola.galery.data.parseQrAmountInput
 import id.mola.galery.data.qrCurrencyByCode
 import id.mola.galery.data.renderQrBitmap
+import id.mola.galery.ui.glass.MolaGlass
 import id.mola.galery.ui.glass.liquidGlass
 import java.io.File
 import java.io.FileOutputStream
@@ -240,7 +241,7 @@ fun QrCodePopup(
                     tintAlpha = 0.62f,
                     blurDp = 8f,
                 )
-                .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null

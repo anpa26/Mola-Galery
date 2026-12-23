@@ -61,17 +61,17 @@ val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop> {
 fun glassSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 object MolaGlass {
-    var quality by mutableFloatStateOf(0.1f)
+    var quality by mutableFloatStateOf(0f)
         private set
-    var reduceAnimation by mutableStateOf(false)
+    var reduceAnimation by mutableStateOf(true)
         private set
     private var loaded = false
 
     fun load(context: Context) {
         if (loaded) return
         val preferences = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-        quality = preferences.getFloat("mola_glass_quality", 0.1f).coerceIn(0f, 1f)
-        reduceAnimation = preferences.getBoolean("reduce_animation", false)
+        quality = preferences.getFloat("mola_glass_quality", 0f).coerceIn(0f, 1f)
+        reduceAnimation = preferences.getBoolean("reduce_animation", true)
         loaded = true
     }
 
@@ -95,6 +95,7 @@ object MolaGlass {
 
     private val offset: Float get() = (quality - 0.5f) * 2f
     val plain: Boolean get() = quality <= 0f
+    val borderWidth get() = if (plain) 0.25.dp else 0.5.dp
     val liquidAmount: Float get() = (quality / 0.1f).coerceIn(0f, 1f)
     val blurScale: Float get() = (if (offset < 0f) 1f + offset * 0.45f else 1f + offset * 0.30f) * liquidAmount
     val lensScale: Float get() = (if (offset < 0f) 1f + offset * 0.65f else 1f + offset * 0.40f) * liquidAmount
@@ -255,6 +256,7 @@ private fun Modifier.liquidGlassBase(
     showShadow: Boolean = true
 ): Modifier {
     val light = light || !AppTheme.dark
+    MolaGlass.load(LocalContext.current)
     if (!glassSupported()) {
         return background(
             tintColor?.copy(alpha = (tintAlpha ?: 0.80f))
@@ -262,13 +264,12 @@ private fun Modifier.liquidGlassBase(
             shape
         ).then(
             if (useLens) {
-                Modifier.border(0.5.dp, Color.White.copy(alpha = 0.35f), shape)
+                Modifier.border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.35f), shape)
             } else {
                 Modifier
             }
         )
     }
-    MolaGlass.load(LocalContext.current)
     val backdrop = backdropOverride ?: LocalGlassBackdrop.current
     val density = LocalDensity.current
     val blurPx = with(density) {
@@ -288,7 +289,7 @@ private fun Modifier.liquidGlassBase(
 
     if (MolaGlass.plain) {
         return background(tintColor?.copy(alpha = 1f) ?: AppTheme.card, shape)
-            .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.10f), shape)
+            .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.08f), shape)
     }
     return drawBackdrop(
         backdrop = backdrop,

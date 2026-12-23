@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.derivedStateOf
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Lifecycle
@@ -189,6 +188,7 @@ import id.mola.galery.data.ThumbnailWorker
 import id.mola.galery.data.ViewerCacheWorker
 import id.mola.galery.data.loadMediaRatings
 import id.mola.galery.data.saveMediaRatings
+import id.mola.galery.data.MediaInfoMetadata
 import id.mola.galery.data.loadMediaInfoMetadata
 import id.mola.galery.data.RECENTLY_SHARED_KEY
 import id.mola.galery.data.RECENTLY_VIEWED_KEY
@@ -274,6 +274,17 @@ private data class CollectionsData(
     val wallpaperRanked: List<MediaItem>,
     val memorySelection: Pair<String, List<MediaItem>>,
     val peopleByUri: Map<String, MediaItem> = emptyMap()
+)
+
+private data class CollectionsDerived(
+    val albumList: List<Map.Entry<String, List<MediaItem>>> = emptyList(),
+    val recentlySharedItems: List<MediaItem> = emptyList(),
+    val recentlyViewedItems: List<MediaItem> = emptyList(),
+    val recentDayItems: List<MediaItem> = emptyList(),
+    val photoItems: List<MediaItem> = emptyList(),
+    val videoItems: List<MediaItem> = emptyList(),
+    val screenshotItems: List<MediaItem> = emptyList(),
+    val pinnedCovers: Map<String, MediaItem?> = emptyMap()
 )
 
 private sealed interface LibraryGridEntry {
@@ -414,12 +425,9 @@ fun MolaScreen() {
     val updateScope = rememberCoroutineScope()
     val updateLifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(hasPermission) {
-        if (hasPermission) AppUpdateChecker.check(context)
-    }
-    LaunchedEffect(hasPermission) {
         if (hasPermission) {
-            delay(2000)
-            warmVideoPlayer(context)
+            delay(30000)
+            AppUpdateChecker.check(context)
         }
     }
     DisposableEffect(updateLifecycleOwner, hasPermission) {
@@ -427,7 +435,10 @@ fun MolaScreen() {
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     if (hasPermission) {
-                        updateScope.launch { AppUpdateChecker.check(context) }
+                        updateScope.launch {
+                            delay(30000)
+                            AppUpdateChecker.check(context)
+                        }
                     }
                 }
                 Lifecycle.Event.ON_STOP -> updateDismissed = false
@@ -507,13 +518,28 @@ fun MolaScreen() {
     var showRatingControls by remember {
         mutableStateOf(preferences.getBoolean("show_rating_controls", false))
     }
-    var mediaRatings by remember { mutableStateOf(loadMediaRatings(context)) }
-    var mediaInfoMetadata by remember { mutableStateOf(loadMediaInfoMetadata(context)) }
-    var recentlySharedUris by remember {
-        mutableStateOf(loadRecentMediaUris(context, RECENTLY_SHARED_KEY))
-    }
-    var recentlyViewedUris by remember {
-        mutableStateOf(loadRecentMediaUris(context, RECENTLY_VIEWED_KEY))
+    var mediaRatings by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var mediaInfoMetadata by remember { mutableStateOf<Map<String, MediaInfoMetadata>>(emptyMap()) }
+    var recentlySharedUris by remember { mutableStateOf<List<String>>(emptyList()) }
+    var recentlyViewedUris by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        delay(1500)
+        val loaded = withContext(Dispatchers.IO) {
+            listOf(
+                loadMediaRatings(context),
+                loadMediaInfoMetadata(context),
+                loadRecentMediaUris(context, RECENTLY_SHARED_KEY),
+                loadRecentMediaUris(context, RECENTLY_VIEWED_KEY)
+            )
+        }
+        @Suppress("UNCHECKED_CAST")
+        mediaRatings = loaded[0] as Map<String, Int>
+        @Suppress("UNCHECKED_CAST")
+        mediaInfoMetadata = loaded[1] as Map<String, MediaInfoMetadata>
+        @Suppress("UNCHECKED_CAST")
+        recentlySharedUris = loaded[2] as List<String>
+        @Suppress("UNCHECKED_CAST")
+        recentlyViewedUris = loaded[3] as List<String>
     }
     val shareScope = rememberCoroutineScope()
     fun shareMedia(uris: Collection<Uri>, mimeType: String = "*/*") {
@@ -721,12 +747,8 @@ fun MolaScreen() {
         if (!hasPermission || !fullMediaLoaded || peopleInsightsLoaded) {
             return@LaunchedEffect
         }
-        delay(400)
-        var waited = 0
-        while (gridState.isScrollInProgress && waited < 3000) {
-            delay(250)
-            waited += 250
-        }
+        delay(20000)
+        while (gridState.isScrollInProgress) delay(300)
         if (!peopleInsightsLoaded) {
             applyCachedInsights(ensureCachedInsights().await())
         }
@@ -742,6 +764,13 @@ fun MolaScreen() {
             (gridState.isScrollInProgress || collectionsListState.isScrollInProgress) to id.mola.galery.ui.glass.MolaGlass.quality
         }.collect { (scrolling, _) ->
             glassBackdrop.captureScale = id.mola.galery.ui.glass.MolaGlass.captureScale(scrolling)
+        }
+    }
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) {
+            delay(20000)
+            while (gridState.isScrollInProgress) delay(300)
+            warmVideoPlayer(context)
         }
     }
     val refreshScope = rememberCoroutineScope()
@@ -1040,14 +1069,10 @@ fun MolaScreen() {
                 isLoading = true
                 val first = withContext(Dispatchers.IO) { loadMediaFirst(context) }
                 if (!first.isNullOrEmpty() && allItems.isEmpty()) {
-                    withTimeoutOrNull(700) {
-                        prefetchThumbnails(context, first.take(36), gridThumbPx, mutableSetOf())
-                    }
-                }
-                if (!first.isNullOrEmpty() && allItems.isEmpty()) {
                     allItems = first
                     isLoading = false
                     Log.d("MolaStartup", "first screen count=" + first.size)
+                    delay(250)
                 }
             }
             val previousCount = allItems.size
@@ -1184,7 +1209,7 @@ fun MolaScreen() {
                 IndexingWorker.schedule(context)
                 delay(300)
             } else {
-                delay(8000)
+                delay(20000)
                 while (gridState.isScrollInProgress) delay(300)
                 IndexingWorker.schedule(context)
             }
@@ -1195,7 +1220,7 @@ fun MolaScreen() {
             !locationPermissionGranted &&
             !preferences.getBoolean("media_location_offered", false)
         ) {
-            delay(5000)
+            delay(15000)
             if (pendingConfirm == null) {
                 preferences.edit().putBoolean("media_location_offered", true).apply()
                 pendingConfirm = GlassConfirm(
@@ -1312,6 +1337,8 @@ fun MolaScreen() {
         }
         collectionsData = fastData
         collectionsComputedOnce = true
+        delay(700)
+        while (collectionsListState.isScrollInProgress) delay(300)
         collectionsData = withContext(Dispatchers.Default) {
             val profileGroup = currentInsights.personGroups.firstOrNull { it.profile }
             fastData.copy(
@@ -1373,9 +1400,16 @@ fun MolaScreen() {
             duplicateGroups.flatMap { group -> group.uris.mapNotNull { byUri[it] } }
         }
     }
-    val albumsByName = remember(baseItems) { baseItems.groupBy { it.album } }
+    var albumsByName by remember { mutableStateOf<Map<String, List<MediaItem>>>(emptyMap()) }
+    LaunchedEffect(baseItems, collectionsOpened, searchMode) {
+        if (!collectionsOpened && !searchMode) return@LaunchedEffect
+        val items = baseItems
+        albumsByName = withContext(Dispatchers.Default) { items.groupBy { it.album } }
+    }
     var searchIndex by remember { mutableStateOf<Map<String, SearchIndexEntry>>(emptyMap()) }
-    LaunchedEffect(allItems, trashItems, insights.ocrTexts, insights.placeNames, insights.personGroups, cachedOcrTexts, cachedPlaceNames, mediaInfoMetadata) {
+    LaunchedEffect(allItems, trashItems, insights.ocrTexts, insights.placeNames, insights.personGroups, cachedOcrTexts, cachedPlaceNames, mediaInfoMetadata, searchMode) {
+        delay(if (searchMode) 0 else 20000)
+        while (gridState.isScrollInProgress || collectionsListState.isScrollInProgress) delay(300)
         if (insights.scanning && searchIndex.isNotEmpty()) delay(1200)
         val ocrTexts = if (insights.ocrTexts.isNotEmpty()) insights.ocrTexts else cachedOcrTexts
         val placeNames = if (insights.placeNames.isNotEmpty()) insights.placeNames else cachedPlaceNames
@@ -1401,25 +1435,32 @@ fun MolaScreen() {
         collectionsData, collectionsCardSize, collectionsOpened,
         peopleInsightsLoaded, visiblePersonGroups
     ) {
-        if (!collectionsOpened && !peopleInsightsLoaded) return@LaunchedEffect
+        if (!collectionsOpened) return@LaunchedEffect
         val cardBucket = listOf(384, 512, 720)[collectionsCardSize.coerceIn(0, 2)]
         val peopleCovers = peopleItems.take(1) + petItems.take(1) +
-            visiblePersonGroups.take(24).mapNotNull { group ->
+            visiblePersonGroups.take(8).mapNotNull { group ->
                 group.coverUri?.let { collectionsData.peopleByUri[it] }
                     ?: group.uris.firstNotNullOfOrNull { collectionsData.peopleByUri[it] }
             }
         val covers = if (collectionsOpened) {
             (
-                memoryItems.take(12) + featuredRanked.take(12) + wallpaperRanked.take(12) +
-                    peopleCovers + tripItems.take(12) +
-                    baseItems.take(12) +
+                memoryItems.take(6) + featuredRanked.take(6) + wallpaperRanked.take(6) +
+                    peopleCovers + tripItems.take(6) +
+                    baseItems.take(6) +
                     albumsByName.values.mapNotNull { it.firstOrNull() }
                 ).distinctBy { it.uriString }
         } else {
             peopleCovers.distinctBy { it.uriString }
         }
         if (covers.isNotEmpty()) {
-            prefetchThumbnails(context, covers, cardBucket, mutableSetOf())
+            delay(1200)
+            while (collectionsListState.isScrollInProgress) delay(300)
+            prefetchThumbnails(context, covers.take(8), cardBucket, mutableSetOf())
+            if (covers.size > 8) {
+                delay(2000)
+                while (collectionsListState.isScrollInProgress) delay(300)
+                prefetchThumbnails(context, covers.drop(8).take(16), cardBucket, mutableSetOf())
+            }
         }
     }
     var visibleItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
@@ -1536,20 +1577,27 @@ fun MolaScreen() {
     val libraryDateGrouping = (dateFilter == 2 || dateFilter == 3) &&
         selectedAlbum == null && !searchMode && specialFilter == null &&
         !showHidden && !showTrash && !showDuplicates
-    val libraryGridItems = remember(visibleItems, libraryDateGrouping) {
-        if (!libraryDateGrouping) {
-            visibleItems
+    var libraryGridItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    LaunchedEffect(visibleItems, libraryDateGrouping) {
+        val items = visibleItems
+        libraryGridItems = if (!libraryDateGrouping) {
+            items
         } else {
-            visibleItems.sortedWith(
-                compareByDescending<MediaItem> {
-                    if (it.dateTakenMillis > 0) it.dateTakenMillis else it.timestampSeconds * 1000
-                }.thenByDescending { it.timestampSeconds }
-            )
+            withContext(Dispatchers.Default) {
+                items.sortedWith(
+                    compareByDescending<MediaItem> {
+                        if (it.dateTakenMillis > 0) it.dateTakenMillis else it.timestampSeconds * 1000
+                    }.thenByDescending { it.timestampSeconds }
+                )
+            }
         }
     }
-    val libraryGridEntries = remember(libraryGridItems, libraryDateGrouping, dateFilter) {
+    var libraryGridEntries by remember { mutableStateOf<List<LibraryGridEntry>>(emptyList()) }
+    LaunchedEffect(libraryGridItems, libraryDateGrouping, dateFilter) {
+        val items = libraryGridItems
+        libraryGridEntries = withContext(Dispatchers.Default) {
         if (!libraryDateGrouping) {
-            libraryGridItems.mapIndexed { index, item ->
+            items.mapIndexed { index, item ->
                 LibraryGridEntry.Media(item, index)
             }
         } else {
@@ -1559,7 +1607,7 @@ fun MolaScreen() {
             )
             val calendar = Calendar.getInstance()
             val sections = linkedMapOf<String, MutableList<Pair<Int, MediaItem>>>()
-            libraryGridItems.forEachIndexed { index, item ->
+            items.forEachIndexed { index, item ->
                 calendar.timeInMillis =
                     if (item.dateTakenMillis > 0) item.dateTakenMillis else item.timestampSeconds * 1000
                 val year = calendar.get(Calendar.YEAR)
@@ -1594,9 +1642,14 @@ fun MolaScreen() {
                 }
             }
         }
+        }
     }
-    val libraryGridIndexByUri = remember(libraryGridItems) {
-        libraryGridItems.withIndex().associate { it.value.uriString to it.index }
+    var libraryGridIndexByUri by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    LaunchedEffect(libraryGridItems) {
+        val items = libraryGridItems
+        libraryGridIndexByUri = withContext(Dispatchers.Default) {
+            items.withIndex().associate { it.value.uriString to it.index }
+        }
     }
     val effectiveGridColumns = when {
         libraryDateGrouping && dateFilter == 3 -> 3
@@ -1706,7 +1759,7 @@ fun MolaScreen() {
             if (visibleIndices.isEmpty()) 0 to -1
             else visibleIndices.first() to visibleIndices.last()
         }.distinctUntilChanged().collectLatest { (first, last) ->
-            delay(90)
+            delay(if (first == 0 && !gridState.isScrollInProgress) 0 else 350)
             val now = System.currentTimeMillis()
             val deltaItems = kotlin.math.abs(first - previousFirst)
             val deltaMs = now - previousTime
@@ -1718,8 +1771,8 @@ fun MolaScreen() {
             previousTime = System.currentTimeMillis()
             val scrollingDown = first >= previousFirst
             previousFirst = first
-            val aheadRows = 5
-            val behindRows = 2
+            val aheadRows = 1
+            val behindRows = 0
             val start = if (last < 0) {
                 0
             } else {
@@ -1727,7 +1780,7 @@ fun MolaScreen() {
                     .coerceAtLeast(0)
             }
             var endExclusive = if (last < 0) {
-                minOf(60, libraryGridItems.size)
+                minOf(36, libraryGridItems.size)
             } else {
                 minOf(
                     libraryGridItems.size,
@@ -1735,7 +1788,7 @@ fun MolaScreen() {
                 )
             }
             if (first == 0) {
-                endExclusive = maxOf(endExclusive, minOf(60, libraryGridItems.size))
+                endExclusive = maxOf(endExclusive, minOf(36, libraryGridItems.size))
             }
             if (endExclusive > start) {
                 prefetchThumbnails(
@@ -1748,12 +1801,13 @@ fun MolaScreen() {
         }
     }
 
-    LaunchedEffect(libraryGridItems, libraryGridIndexByUri, effectiveGridColumns, gridHiddenBehindCollections, searchSegment) {
-        if (libraryGridItems.isEmpty() || gridHiddenBehindCollections ||
+    LaunchedEffect(libraryGridItems, libraryGridIndexByUri, effectiveGridColumns, gridHiddenBehindCollections, searchSegment, fullMediaLoaded) {
+        if (!fullMediaLoaded || libraryGridItems.isEmpty() || gridHiddenBehindCollections ||
             (searchMode && searchSegment == 1)
         ) {
             return@LaunchedEffect
         }
+        delay(10000)
         snapshotFlow {
             val visibleIndices = gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
                 (info.key as? String)?.let { libraryGridIndexByUri[it] }
@@ -1761,13 +1815,13 @@ fun MolaScreen() {
             if (visibleIndices.isEmpty()) 0 to -1
             else visibleIndices.first() to visibleIndices.last()
         }.distinctUntilChanged().collectLatest { (first, last) ->
-            delay(350)
+            delay(800)
             while (gridState.isScrollInProgress) delay(120)
             val start = first.coerceIn(0, libraryGridItems.size)
             val endExclusive = if (last < 0) {
-                minOf(36, libraryGridItems.size)
+                minOf(12, libraryGridItems.size)
             } else {
-                minOf(libraryGridItems.size, last + 1 + effectiveGridColumns * 2)
+                minOf(libraryGridItems.size, last + 1 + effectiveGridColumns)
             }
             if (endExclusive > start) {
                 ViewerImageCache.prefetchVisible(
@@ -2593,7 +2647,7 @@ fun MolaScreen() {
                         .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                         .width(262.dp)
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .heightIn(max = 520.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(10.dp)
@@ -2711,7 +2765,7 @@ fun MolaScreen() {
                         .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                         .width(262.dp)
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(10.dp)
                 ) {
                     when (submenuMenu) {
@@ -2909,7 +2963,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .width(262.dp)
                         .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                        .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                        .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                         .padding(10.dp)
                 ) {
                     when (lastSubmenuIndex) {
@@ -3385,7 +3439,7 @@ fun MolaScreen() {
                                 )
                                 .verticalScroll(rememberScrollState())
                                 .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
-                                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                                .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                         ) {
                             if (showTrash) {
                                 ContextMenuRow("Restore", false, { CheckIcon(AppTheme.text, Modifier.size(20.dp)) }) {
@@ -3580,7 +3634,7 @@ fun MolaScreen() {
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
                                     .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
-                                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                                    .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             ) {
                                 if (menuItem.uriString !in insights.peopleUris) {
@@ -3649,7 +3703,7 @@ fun MolaScreen() {
                                 modifier = Modifier
                                     .width(270.dp)
                                     .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
-                                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                                    .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             ) {
                                 if (menuItem.video) {
@@ -3700,7 +3754,7 @@ fun MolaScreen() {
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
                                     .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
-                                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                                    .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             ) {
                                 val currentGroup = insights.personGroups.firstOrNull {
@@ -3896,7 +3950,7 @@ fun MolaScreen() {
                             .widthIn(max = 360.dp)
                             .fillMaxWidth()
                             .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                            .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                            .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             .padding(22.dp)
                     ) {
@@ -4037,7 +4091,7 @@ fun MolaScreen() {
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
                                     .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                                    .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                                     .padding(10.dp)
                             ) {
@@ -4094,7 +4148,7 @@ fun MolaScreen() {
                                     .heightIn(max = 420.dp)
                                     .verticalScroll(rememberScrollState())
                                     .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                                    .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                                     .padding(10.dp)
                             ) {
@@ -4973,7 +5027,7 @@ fun IndexingCard(percent: Float) {
             .fillMaxWidth()
             .clip(shape)
             .background(CardColor.copy(alpha = if (AppTheme.dark) 0.72f else 0.88f))
-            .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.14f), shape)
+            .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.14f), shape)
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4991,7 +5045,7 @@ fun IndexingCard(percent: Float) {
                         .offset(y = 0.dp)
                         .size(16.dp)
                         .clip(CircleShape)
-                        .border(0.5.dp, GrayColor.copy(alpha = 0.6f), CircleShape)
+                        .border(MolaGlass.borderWidth, GrayColor.copy(alpha = 0.6f), CircleShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -5155,17 +5209,41 @@ fun CollectionsScreen(
     val context = LocalContext.current
     val layoutMetrics = rememberLayoutMetrics()
     val preferences = remember { context.getSharedPreferences("mola", android.content.Context.MODE_PRIVATE) }
-    val albumList = remember(allItems) {
-        allItems.groupBy { it.album }.entries.sortedByDescending { it.value.size }
+    var collectionsDerived by remember { mutableStateOf(CollectionsDerived()) }
+    LaunchedEffect(allItems, favorites, tripItems, mediaRatings, recentlySharedUris, recentlyViewedUris) {
+        val items = allItems
+        val favoriteSet = favorites
+        val trips = tripItems
+        val ratings = mediaRatings
+        val sharedUris = recentlySharedUris
+        val viewedUris = recentlyViewedUris
+        collectionsDerived = withContext(Dispatchers.Default) {
+            val byUri = items.associateBy { it.uriString }
+            val recentThreshold = System.currentTimeMillis() / 1000 - 7L * 24 * 3600
+            CollectionsDerived(
+                albumList = items.groupBy { it.album }.entries.sortedByDescending { it.value.size },
+                recentlySharedItems = sharedUris.mapNotNull { byUri[it] },
+                recentlyViewedItems = viewedUris.mapNotNull { byUri[it] },
+                recentDayItems = items.filter { it.timestampSeconds >= recentThreshold },
+                photoItems = items.filter { !it.video },
+                videoItems = items.filter { it.video },
+                screenshotItems = items.filter { it.album.contains("Screenshot", true) },
+                pinnedCovers = mapOf(
+                    "Favorites" to items.filter { it.uri in favoriteSet }.maxByOrNull { it.timestampSeconds },
+                    "Rated" to items.filter { (ratings[it.uriString] ?: 0) > 0 }
+                        .maxWithOrNull(
+                            compareBy<MediaItem> { ratings[it.uriString] ?: 0 }
+                                .thenBy { it.timestampSeconds }
+                        ),
+                    "Recently Saved" to items.maxByOrNull { it.timestampSeconds },
+                    "Map" to trips.maxByOrNull { it.timestampSeconds }
+                )
+            )
+        }
     }
-    val recentlySharedItems = remember(allItems, recentlySharedUris) {
-        val byUri = allItems.associateBy { it.uriString }
-        recentlySharedUris.mapNotNull { byUri[it] }
-    }
-    val recentlyViewedItems = remember(allItems, recentlyViewedUris) {
-        val byUri = allItems.associateBy { it.uriString }
-        recentlyViewedUris.mapNotNull { byUri[it] }
-    }
+    val albumList = collectionsDerived.albumList
+    val recentlySharedItems = collectionsDerived.recentlySharedItems
+    val recentlyViewedItems = collectionsDerived.recentlyViewedItems
     var visiblePinned by remember {
         val saved = preferences.getStringSet(
             "pinned_visible",
@@ -5234,26 +5312,11 @@ fun CollectionsScreen(
         "trips" to "Trips", "media_types" to "Media Types",
         "utilities" to "Utilities", "wallpaper" to "Wallpaper Suggestions"
     )
-    val recentDayItems = remember(allItems) {
-        allItems.filter { it.timestampSeconds >= System.currentTimeMillis() / 1000 - 7L * 24 * 3600 }
-    }
-    val photoItems = remember(allItems) { allItems.filter { !it.video } }
-    val videoItems = remember(allItems) { allItems.filter { it.video } }
-    val screenshotItems = remember(allItems) {
-        allItems.filter { it.album.contains("Screenshot", true) }
-    }
-    val pinnedCovers = remember(allItems, favorites, tripItems, mediaRatings) {
-        mapOf(
-            "Favorites" to allItems.filter { it.uri in favorites }.maxByOrNull { it.timestampSeconds },
-            "Rated" to allItems.filter { (mediaRatings[it.uriString] ?: 0) > 0 }
-                .maxWithOrNull(
-                    compareBy<MediaItem> { mediaRatings[it.uriString] ?: 0 }
-                        .thenBy { it.timestampSeconds }
-                ),
-            "Recently Saved" to allItems.maxByOrNull { it.timestampSeconds },
-            "Map" to tripItems.maxByOrNull { it.timestampSeconds }
-        )
-    }
+    val recentDayItems = collectionsDerived.recentDayItems
+    val photoItems = collectionsDerived.photoItems
+    val videoItems = collectionsDerived.videoItems
+    val screenshotItems = collectionsDerived.screenshotItems
+    val pinnedCovers = collectionsDerived.pinnedCovers
     fun toggleSection(id: String) {
         onOpenSectionsChange(openSections + (id to !(openSections[id] ?: true)))
     }
@@ -6156,7 +6219,7 @@ fun CollectionsOverlay(
                 .fluidGlassPopup(menuProgress, TransformOrigin(0.92f, 0.03f))
                 .width(240.dp)
                 .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                 .padding(10.dp)
         ) {
             Row(
@@ -6206,7 +6269,7 @@ fun CollectionsOverlay(
                     blurDp = 28f,
                     exportedBackdrop = profileSheetBackdrop
                 )
-                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
+                .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
@@ -6263,7 +6326,7 @@ fun CollectionsOverlay(
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(AppTheme.card2)
-                                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), CircleShape),
+                                .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             PencilIcon(AppTheme.text, Modifier.size(14.dp))
@@ -6404,7 +6467,7 @@ fun CollectionsOverlay(
                     .widthIn(max = 360.dp)
                     .fillMaxWidth()
                     .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
-                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                    .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .padding(22.dp)
             ) {
@@ -6479,6 +6542,7 @@ fun CollectionsOverlay(
 @Composable
 fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
     var pressed by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableStateOf<Float?>(null) }
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val thumbScaleX by animateFloatAsState(
         targetValue = if (pressed && !MolaGlass.reduceAnimation) 1.12f else 1f,
@@ -6501,9 +6565,16 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
                         down.consume()
                         pressed = true
                         val thumbWidth = 34.dp.toPx()
+                        var lastApply = 0L
                         fun update(x: Float) {
                             val travel = (size.width - thumbWidth).coerceAtLeast(1f)
-                            currentOnValueChange(((x - thumbWidth / 2f) / travel).coerceIn(0f, 1f))
+                            val next = ((x - thumbWidth / 2f) / travel).coerceIn(0f, 1f)
+                            dragValue = next
+                            val now = System.currentTimeMillis()
+                            if (now - lastApply >= 150L) {
+                                lastApply = now
+                                currentOnValueChange(next)
+                            }
                         }
                         update(down.position.x)
                         var up = false
@@ -6517,22 +6588,26 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
                                 update(change.position.x)
                             }
                         }
+                        dragValue?.let { currentOnValueChange(it) }
+                        dragValue = null
                         pressed = false
                     }
                 }
             },
         contentAlignment = Alignment.CenterStart
     ) {
-        val fraction = value.coerceIn(0f, 1f)
+        val fraction = (dragValue ?: value).coerceIn(0f, 1f)
         Box(
             modifier = Modifier
+                .align(Alignment.CenterStart)
                 .fillMaxWidth()
                 .height(18.dp)
                 .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.16f)
-                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.18f), RoundedCornerShape(50))
+                .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.18f), RoundedCornerShape(50))
         )
         Box(
             modifier = Modifier
+                .align(Alignment.CenterStart)
                 .width(17.dp + (maxWidth - 34.dp) * fraction)
                 .height(18.dp)
                 .clip(RoundedCornerShape(50))
@@ -6540,6 +6615,7 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
         )
         Box(
             modifier = Modifier
+                .align(Alignment.CenterStart)
                 .offset(x = maxWidth * 0.5f - 0.5.dp)
                 .width(1.dp)
                 .height(8.dp)
@@ -6547,6 +6623,7 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
         )
         Box(
             modifier = Modifier
+                .align(Alignment.CenterStart)
                 .offset(x = (maxWidth - 34.dp) * fraction)
                 .size(width = 34.dp, height = 26.dp)
                 .graphicsLayer {
@@ -6555,7 +6632,7 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
                 }
                 .shadow(5.dp, RoundedCornerShape(50), clip = false)
                 .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.10f, pressEffect = true)
-                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.28f), RoundedCornerShape(50))
+                .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.28f), RoundedCornerShape(50))
         )
     }
 }
@@ -6706,12 +6783,27 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(text = "Mola Glass", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
                 Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card).padding(horizontal = 18.dp, vertical = 12.dp)
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card).padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.Top,
+                    horizontalAlignment = Alignment.Start
                 ) {
-                    MolaGlassSlider(MolaGlass.quality) { MolaGlass.setQuality(context, it) }
-                    Box(modifier = Modifier.fillMaxWidth().height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    Box(modifier = Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+                        MolaGlassSlider(MolaGlass.quality) { MolaGlass.setQuality(context, it) }
+                    }
+                }
+                Text(
+                    text = "Move left for lighter glass, or right for richer liquid glass across Mola.",
+                    color = GrayColor,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card).padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.Top,
+                    horizontalAlignment = Alignment.Start
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(text = "Reduce Animation", color = AppTheme.text, fontSize = 17.sp, modifier = Modifier.weight(1f))
@@ -6722,7 +6814,7 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                     }
                 }
                 Text(
-                    text = "Move left for lighter glass, or right for richer liquid glass across Mola.",
+                    text = "Popups and navigation move faster with less animation, so Mola feels lighter.",
                     color = GrayColor,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
@@ -6779,7 +6871,7 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                             }
                         }
                         if (index < fontOptions.lastIndex) {
-                            Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                            Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
                         }
                     }
                 }
@@ -6849,7 +6941,7 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                         lighterIndex = enabled
                         setMolaLighterIndexEnabled(context, enabled)
                     }
-                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     MolaLighterSwitchRow(
                         name = "Mola Lighter Enhance",
                         checked = lighterEnhance
@@ -6857,7 +6949,7 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                         lighterEnhance = enabled
                         setMolaLighterEnhanceEnabled(context, enabled)
                     }
-                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     MolaLighterSwitchRow(
                         name = "Mola Lighter Eraser",
                         checked = lighterEraser
@@ -6865,7 +6957,7 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                         lighterEraser = enabled
                         setMolaLighterEraserEnabled(context, enabled)
                     }
-                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     MolaLighterSwitchRow(
                         name = "Mola Lighter Stabilizer",
                         checked = lighterStabilizer
@@ -6890,19 +6982,19 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                         name = "Mola Indexing Feature",
                         onConfirm = { resetConfirm = it }
                     )
-                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
                         pack = FeatureModel,
                         name = "Mola Enhance Feature",
                         onConfirm = { resetConfirm = it }
                     )
-                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
                         pack = StabilizerModel,
                         name = "Mola Stabilizer Feature",
                         onConfirm = { resetConfirm = it }
                     )
-                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
                         pack = AiEraserModel,
                         name = "Mola Eraser Feature",
@@ -7153,7 +7245,7 @@ fun WallpaperSectionLabel(name: String) {
 
 @Composable
 fun WallpaperDivider() {
-    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(0.5.dp).background(AppTheme.overlay.copy(alpha = 0.12f)))
+    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
 }
 
 @Composable
@@ -7284,7 +7376,7 @@ fun OptionalModelRow(pack: OptionalModelPack, name: String, onConfirm: (GlassCon
                             downloadButtonEnabled -> BlueColor
                             else -> Color(0xFF8E8E93)
                         }, pressEffect = true)
-                    .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.35f), RoundedCornerShape(50))
+                    .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.35f), RoundedCornerShape(50))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -7581,7 +7673,7 @@ fun ContextMenuDivider() {
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 18.dp)
-            .height(0.5.dp)
+            .height(MolaGlass.borderWidth)
             .background(AppTheme.overlay.copy(alpha = 0.14f))
     )
 }
@@ -8083,7 +8175,7 @@ fun GridGlassScrollbar(gridState: LazyGridState, columns: Int, modifier: Modifie
                         lensScale = if (dragging) 0.55f else 0.4f,
                         brightness = 0f,
                         saturationBoost = 0.15f)
-                    .border(0.5.dp, AppTheme.overlay.copy(alpha = if (dragging) 0.55f else 0.45f), RoundedCornerShape(50))
+                    .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = if (dragging) 0.55f else 0.45f), RoundedCornerShape(50))
             )
         }
     }
