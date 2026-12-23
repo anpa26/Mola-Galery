@@ -220,6 +220,17 @@ private fun parseExifNumber(value: String?): Double? {
     }
 }
 
+private fun formatDeviceName(make: String, model: String): String {
+    val cleanMake = make.trim().replace(Regex("\\s+"), " ")
+    val cleanModel = model.trim().replace(Regex("\\s+"), " ")
+    return when {
+        cleanMake.isBlank() -> cleanModel
+        cleanModel.isBlank() -> cleanMake
+        cleanModel.startsWith(cleanMake, ignoreCase = true) -> cleanModel
+        else -> "$cleanMake $cleanModel"
+    }
+}
+
 private fun formatExifDecimal(value: Double, decimals: Int = 1): String {
     val formatted = String.format(Locale.US, "%." + decimals + "f", value)
     return formatted.trimEnd('0').trimEnd('.')
@@ -700,11 +711,7 @@ fun MediaViewer(
                             ?.trim().orEmpty()
                         val lens = exif.getAttribute(ExifInterface.TAG_LENS_MODEL)
                             ?.trim().orEmpty()
-                        device = listOf(make, model)
-                            .filter { it.isNotBlank() }
-                            .distinctBy { it.lowercase(Locale.US) }
-                            .joinToString(" ")
-                            .ifBlank { device }
+                        device = formatDeviceName(make, model).ifBlank { device }
                         camera = lens.ifBlank { camera }
                         val focal = parseExifNumber(
                             exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)
