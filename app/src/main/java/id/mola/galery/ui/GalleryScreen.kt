@@ -6565,16 +6565,9 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
                         down.consume()
                         pressed = true
                         val thumbWidth = 34.dp.toPx()
-                        var lastApply = 0L
                         fun update(x: Float) {
                             val travel = (size.width - thumbWidth).coerceAtLeast(1f)
-                            val next = ((x - thumbWidth / 2f) / travel).coerceIn(0f, 1f)
-                            dragValue = next
-                            val now = System.currentTimeMillis()
-                            if (now - lastApply >= 150L) {
-                                lastApply = now
-                                currentOnValueChange(next)
-                            }
+                            dragValue = ((x - thumbWidth / 2f) / travel).coerceIn(0f, 1f)
                         }
                         update(down.position.x)
                         var up = false
@@ -6602,7 +6595,15 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
                 .align(Alignment.CenterStart)
                 .fillMaxWidth()
                 .height(18.dp)
-                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.16f)
+                .then(
+                    if (pressed) {
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(AppTheme.overlay.copy(alpha = 0.10f))
+                    } else {
+                        Modifier.liquidGlass(RoundedCornerShape(50), tintAlpha = 0.16f)
+                    }
+                )
                 .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.18f), RoundedCornerShape(50))
         )
         Box(
@@ -6630,8 +6631,17 @@ fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
                     scaleX = thumbScaleX
                     scaleY = thumbScaleY
                 }
-                .shadow(5.dp, RoundedCornerShape(50), clip = false)
-                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.10f, pressEffect = true)
+                .then(
+                    if (pressed) {
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (AppTheme.dark) Color(0xFF2C2C2E) else Color.White)
+                    } else {
+                        Modifier
+                            .shadow(5.dp, RoundedCornerShape(50), clip = false)
+                            .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.10f, pressEffect = true)
+                    }
+                )
                 .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.28f), RoundedCornerShape(50))
         )
     }

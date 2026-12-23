@@ -20,7 +20,7 @@
 
 ## What Is Mola Galery?
 
-Mola Galery helps you view, search, organize, edit, and protect the photos and videos on your phone. It has a clean, transparent glass-like style and can use a light or dark theme.
+Mola Galery helps you view, search, organize, edit, and protect the photos and videos on your phone. It has a clean style with clear cards by default, and you can turn up the glass effect if you like it. It can use a light or dark theme, and the layout adapts to different screen sizes and font sizes so buttons stay reachable.
 
 You do not need an account. Your photos and videos are not uploaded to the internet. Everything is processed on your phone. The internet is only used to check for app updates, to download optional AI features if you choose them, and to load map pictures and place search when you open the location map.
 
@@ -150,11 +150,13 @@ In Duplicates, Damaged Files, and Low Quality Media, you can remove items from t
 Hold your profile picture at the top of Collections to open the hidden settings page. A normal tap still opens your profile.
 
 - **Appearance** — choose Light, Dark, or follow your phone's System setting. The photo viewer and editor always stay dark so pictures stand out.
+- **Mola Glass** — a slider in its own card below Appearance that controls how strong the glass look is across the whole app. It starts at 0% for new users, where surfaces are clear solid cards that are easy to read and light on weaker phones. Move it right for a richer glass look, or left for a lighter one. While you drag the slider it stays plain and smooth, and the glass look is applied when you let go. Your choice is saved.
+- **Reduce Animation** — a switch in its own card below the Mola Glass slider. It is on for new users. Popups and navigation move faster with less animation, so Mola feels lighter. Turn it off if you prefer the fuller motion. Your choice is saved.
 - **Font** — pick the lettering used across the whole app, from the built-in choices, or import your own font file with the + button. Imported fonts can be deleted again at any time.
 - **People & Pets** — reset the face groups stored on your phone and scan again. Your photos and videos are not deleted.
 - **Mola Feature Configuration** — four **Mola Lighter** switches in one card: Index, Enhance, Eraser, and Stabilizer. Mola Lighter tools use built-in processing, so they work without downloading feature models. They apply from now on; downloaded models and existing results stay.
 - **Optional Model** — download only the smart features you want, and delete them again to free up space. Downloads can be paused and resumed, and deleting removes only the size you selected:
-  - **Mola Indexing Feature** (about 34 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded, unless Mola Lighter Index is on.
+  - **Mola Indexing Feature** (about 34 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded, unless Mola Lighter Index is on. Each recognition step is remembered separately, so if one step is improved in an update, only that step runs again instead of recognizing your whole library from the start.
   - **Mola Enhance Feature** — Light (about 1 MB), Balanced (about 2 MB), or Smart (about 4 MB) for clearer, bigger photos. Bigger sizes are smarter but heavier.
   - **Mola Stabilizer Feature** — Light (about 3 MB), Balanced (about 8 MB), or Smart (about 16 MB) for steadier videos.
   - **Mola Eraser Feature** — Light (about 30 MB), Balanced (about 106 MB), Smart (about 170 MB), or Ultra (about 185 MB) for removing objects from photos.
@@ -166,6 +168,17 @@ Hold your profile picture at the top of Collections to open the hidden settings 
   - **Intruder Photo** — quietly takes a photo when the wrong code is entered, after 1, 2, or 3 wrong tries, using the front camera or front and back cameras. These photos stay private inside Mola and can only be opened here with your code plus face unlock, fingerprint, or your screen lock. You can view and delete them one by one.
   - **Share Without Location** — when you share from Mola, a copy is sent with photo GPS and video location removed. Other photo metadata stays, and your original file does not change.
   - **Share Without Metadata** — when you share from Mola, a clean copy is sent without EXIF, location, camera, date, and other file metadata. Your original file does not change. If both share options are on, this stronger option is used.
+
+## Fast on Large Libraries and Weaker Phones
+
+Mola is made to stay light even with many thousands of photos:
+
+- Only the photos on screen and a small margin around them are drawn. Thumbnails are prepared ahead only a little, so scrolling and opening the app do not compete with heavy background work.
+- Opening the app shows the first screen right away. Heavier jobs such as recognizing media, preparing search, checking for updates, and caching full-screen photos wait until the app has settled or your phone is idle.
+- Switching to Collections shows the page first, then fills in covers and counts, instead of making you wait for everything to be calculated.
+- The default Mola Glass 0% and Reduce Animation on settings keep the interface clear and light. You can turn the glass and animation up in hidden settings if your phone handles it easily.
+
+Very fast scrolling on a weaker phone can make some thumbnails appear a moment late. That is the trade-off for keeping the app responsive.
 
 ## Privacy and Safety
 
@@ -185,8 +198,8 @@ Hold your profile picture at the top of Collections to open the hidden settings 
 ## Getting Started
 
 1. Open Mola Galery.
-2. Read the privacy explanation that appears.
-3. Allow access to photos and videos so Mola can show them. You can also choose only certain photos if you do not want to give access to everything.
+2. Read the **Privacy for your Media** sheet that appears. It explains that your photos stay on your phone. The sheet fits your screen, scrolls if the text is large, and keeps the buttons visible at the bottom.
+3. Tap **Continue** and allow access to photos and videos so Mola can show them. You can also choose only certain photos if you do not want to give access to everything. If you decline, tap **Continue** to try again or **Open Settings** to allow access in your phone settings.
 4. Tap a photo or video to open it.
 5. Use Collections to see albums and photo groups, or Search to find a photo quickly.
 6. Tap your profile picture in Collections for everyday switches, or hold it for hidden settings and optional downloads.
