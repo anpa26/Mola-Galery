@@ -145,7 +145,7 @@ object ViewerImageCache {
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun key(item: MediaItem, targetLongPx: Int): String =
-        "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|$targetLongPx"
+        "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|${item.widthPx}x${item.heightPx}|$targetLongPx"
 
     fun targetLongPx(context: Context, item: MediaItem): Int {
         val metrics = context.resources.displayMetrics
@@ -195,7 +195,7 @@ object ViewerImageCache {
 
     fun prefetchTiles(context: Context, item: MediaItem, bitmap: Bitmap, boxWidth: Int, boxHeight: Int) {
         if (item.video || boxWidth <= 0 || boxHeight <= 0 || bitmap.isRecycled) return
-        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|$boxWidth,$boxHeight"
+        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|${item.widthPx}x${item.heightPx}|$boxWidth,$boxHeight"
         if (!tilePrefetched.add(key)) return
         if (tilePrefetched.size > 32) tilePrefetched.clear().also { tilePrefetched.add(key) }
         val appContext = context.applicationContext
@@ -439,7 +439,7 @@ object ViewerImageCache {
         onProgress: ((ViewerTiles) -> Unit)? = null
     ): ViewerTiles? {
         val sample = sampleSize.coerceIn(1, 8)
-        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|${item.widthPx}x${item.heightPx}|" +
             "${visibleRect.left},${visibleRect.top},${visibleRect.right},${visibleRect.bottom}|$sample|" +
             (colorSpace?.name ?: "")
         if (priority == PRIORITY_CURRENT) latestTileKey = key
@@ -471,7 +471,7 @@ object ViewerImageCache {
     }
 
     private fun orientation(context: Context, item: MediaItem): Int {
-        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}"
+        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|${item.widthPx}x${item.heightPx}"
         orientationCache[key]?.let { return it }
         val orientation = runCatching {
             context.contentResolver.openInputStream(item.uri)?.use { stream ->
@@ -498,7 +498,7 @@ object ViewerImageCache {
         }.getOrNull()
 
     private fun decoderPool(context: Context, item: MediaItem): DecoderPool? {
-        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}"
+        val key = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|${item.widthPx}x${item.heightPx}"
         synchronized(decoderPools) {
             decoderPools[key]?.let { return it }
         }
@@ -604,7 +604,7 @@ object ViewerImageCache {
                         (coreRect.right + overlap).coerceAtMost(orientedWidth),
                         (coreRect.bottom + overlap).coerceAtMost(orientedHeight)
                     )
-                    val tileKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|" +
+                    val tileKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}|${item.widthPx}x${item.heightPx}|" +
                         "${rect.left},${rect.top},${rect.right},${rect.bottom}|$sample|${colorSpace?.name ?: ""}"
                     val cached = tileCache.get(tileKey)?.takeIf { !it.isRecycled }
                     val bitmap = cached ?: pool.gate.withPermit {

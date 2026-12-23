@@ -205,6 +205,7 @@ import id.mola.galery.data.hideMedia
 import id.mola.galery.data.unhideMedia
 import id.mola.galery.data.isMolaHideName
 import id.mola.galery.data.displayMolaName
+import id.mola.galery.data.distinctMolaPlainItems
 import id.mola.galery.data.loadCachedInsights
 import id.mola.galery.data.hasIndexedMediaItems
 import id.mola.galery.data.loadSearchIndex
@@ -1051,7 +1052,7 @@ fun MolaScreen() {
                 MolaVault.materializeItems(context, "trash")
             }
             if (vaultLoaded != vaultTrashItems) vaultTrashItems = vaultLoaded
-            val merged = ((loaded ?: emptyList()) + vaultLoaded)
+            val merged = distinctMolaPlainItems(vaultLoaded + (loaded ?: emptyList()), includeNormal = true)
                 .sortedByDescending { it.timestampSeconds }
             if (merged != trashItems) trashItems = merged
         }
@@ -1091,21 +1092,6 @@ fun MolaScreen() {
     val hiddenKeys = remember(hiddenUris, allItems) {
         hiddenUris.map { it.toString() }.toSet() +
             allItems.filter { isMolaHideName(it.name) }.map { it.uriString }.toSet()
-    }
-    var hideMigrationAttempted by remember { mutableStateOf<Set<Uri>>(emptySet()) }
-    LaunchedEffect(allItems, hiddenUris) {
-        val legacy = allItems.filter {
-            it.uri in hiddenUris && !isMolaHideName(it.name) && it.uri !in hideMigrationAttempted
-        }
-        if (legacy.isNotEmpty()) {
-            hideMigrationAttempted = hideMigrationAttempted + legacy.map { it.uri }
-            val migrated = withContext(Dispatchers.IO) {
-                legacy.filter { hideMedia(context, it, allowEncryption = false) }.map { it.uri }
-            }
-            if (migrated.isNotEmpty()) {
-                reloadToken++
-            }
-        }
     }
     val nonHiddenItems = remember(allItems, hiddenKeys) {
         allItems.filter { it.uriString !in hiddenKeys }
@@ -1392,8 +1378,10 @@ fun MolaScreen() {
         val wallpaperUris = wallpaperRanked.map { it.uriString }.toSet()
         val tripUris = tripItems.map { it.uriString }.toSet()
         if (showHidden && !showTrash) {
-            return@withContext (allItems.filter { it.uriString in hiddenKeys } + vaultHiddenItems)
-                .sortedByDescending { it.timestampSeconds }
+            return@withContext distinctMolaPlainItems(
+                vaultHiddenItems + allItems.filter { it.uriString in hiddenKeys },
+                includeNormal = true
+            ).sortedByDescending { it.timestampSeconds }
         }
         val sourceItems = if (showTrash) trashItems else allItems
         val searching = searchMode && debouncedSearchQuery.isNotBlank()

@@ -3,6 +3,8 @@ package id.mola.galery.data
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -36,14 +38,88 @@ fun displayMolaName(name: String): String {
     return result
 }
 
+fun molaPlainIdentity(item: MediaItem, includeNormal: Boolean = false): String? {
+    if (item.sizeBytes <= 0L) return null
+    if (!includeNormal && !isMolaHideName(item.name) &&
+        !isMolaTrashName(item.name) && item.vaultId == null
+    ) {
+        return null
+    }
+    return listOf(
+        displayMolaName(item.name).lowercase(),
+        item.sizeBytes.toString(),
+        item.dateTakenMillis.toString(),
+        item.widthPx.toString(),
+        item.heightPx.toString(),
+        item.video.toString()
+    ).joinToString("|")
+}
+
+fun distinctMolaPlainItems(
+    items: List<MediaItem>,
+    includeNormal: Boolean = false
+): List<MediaItem> {
+    val seenUris = mutableSetOf<String>()
+    val seenIdentities = mutableSetOf<String>()
+    return items.filter { item ->
+        if (!seenUris.add(item.uriString)) return@filter false
+        val identity = molaPlainIdentity(item, includeNormal) ?: return@filter true
+        seenIdentities.add(identity)
+    }
+}
+
+private fun cleanupProvenEmptyMolaRow(context: Context, item: MediaItem) {
+    if (!isMolaHideName(item.name) && !isMolaTrashName(item.name)) return
+    if (readableMediaLength(context, item.uri) != 0L) return
+    val pending = runCatching {
+        context.contentResolver.query(
+            item.uri,
+            arrayOf(MediaStore.MediaColumns.IS_PENDING),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) != 0 else false
+        } ?: false
+    }.getOrDefault(false)
+    if (pending) return
+    runCatching {
+        context.contentResolver.delete(item.uri, null, null) > 0
+    }.getOrDefault(false)
+    removeRescuePreferenceUris(context, listOf(item.uri))
+}
+
 fun loadMedia(context: Context): List<MediaItem>? {
     val images = loadFromCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false) ?: return null
     val videos = loadFromCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true) ?: return null
-    val listed = (images + videos).filterNot { it.trashed || isMolaTrashName(it.name) }
+    val trashAnchors = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getStringSet("mola_trash", emptySet())
+        .orEmpty()
+        .map { canonicalHiddenUri(it).toString() }
+        .toSet()
+    val hiddenAnchors = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getStringSet("hidden", emptySet())
+        .orEmpty()
+        .map { canonicalHiddenUri(it).toString() }
+        .toSet()
+    val listed = (images + videos)
+        .filterNot {
+            it.trashed || isMolaTrashName(it.name) || it.uriString in trashAnchors
+        }
+        .mapNotNull { item ->
+            if (isMolaHideName(item.name) || item.uriString in hiddenAnchors) {
+                val validated = validatedRescueItem(context, item)
+                if (validated == null) cleanupProvenEmptyMolaRow(context, item)
+                validated
+            } else {
+                item
+            }
+        }
     val listedUris = listed.map { it.uriString }.toSet()
     val rescued = rescuePlainItems(context, "hidden")
         .filterNot { it.trashed || isMolaTrashName(it.name) || it.uriString in listedUris }
-    return (listed + rescued).sortedByDescending { it.timestampSeconds }
+    return distinctMolaPlainItems(listed + rescued)
+        .sortedByDescending { it.timestampSeconds }
 }
 
 fun specificMediaStoreUris(uris: List<Uri>): List<Uri> = uris.mapNotNull { uri ->
@@ -70,11 +146,18 @@ fun loadMediaFirst(context: Context, limit: Int = 60): List<MediaItem>? {
 fun loadTrash(context: Context): List<MediaItem>? {
     val images = loadFromCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false) ?: return null
     val videos = loadFromCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true) ?: return null
-    val listed = (images + videos).filter { it.trashed || isMolaTrashName(it.name) }
+    val listed = (images + videos)
+        .filter { it.trashed || isMolaTrashName(it.name) }
+        .mapNotNull { item ->
+            val validated = validatedRescueItem(context, item)
+            if (validated == null) cleanupProvenEmptyMolaRow(context, item)
+            validated
+        }
     val listedUris = listed.map { it.uriString }.toSet()
     val rescued = rescuePlainItems(context, "trash")
         .filterNot { it.uriString in listedUris }
-    return (listed + rescued).sortedByDescending { it.timestampSeconds }
+    return distinctMolaPlainItems(listed + rescued, includeNormal = true)
+        .sortedByDescending { it.timestampSeconds }
 }
 
 fun loadMediaItemByUri(context: Context, uri: Uri): MediaItem? {
@@ -264,11 +347,46 @@ fun readableMediaLength(context: Context, uri: Uri): Long? {
     return if (firstByte < 0) 0L else 1L
 }
 
+private fun decodedImageBounds(context: Context, uri: Uri): Pair<Int, Int>? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching {
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+    }
+    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        return bounds.outWidth to bounds.outHeight
+    }
+    return runCatching {
+        var width = 0
+        var height = 0
+        val bitmap = ImageDecoder.decodeBitmap(
+            ImageDecoder.createSource(context.contentResolver, uri)
+        ) { decoder, info, _ ->
+            width = info.size.width
+            height = info.size.height
+            decoder.setTargetSize(1, 1)
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        bitmap.recycle()
+        if (width > 0 && height > 0) width to height else null
+    }.getOrNull()
+}
+
 private fun validatedRescueItem(context: Context, item: MediaItem): MediaItem? {
-    val length = readableMediaLength(context, item.uri)
-    if (length == 0L) return null
-    if (length == null) return item.takeIf { it.sizeBytes > 0L }
-    return if (item.sizeBytes > 0L && length == 1L) item else item.copy(sizeBytes = length)
+    val length = readableMediaLength(context, item.uri) ?: return null
+    if (length <= 0L) return null
+    val sizeBytes = if (length > 1L) length else item.sizeBytes
+    if (sizeBytes <= 0L) return null
+    if (item.video) {
+        return item.copy(sizeBytes = sizeBytes)
+    }
+    val bounds = decodedImageBounds(context, item.uri) ?: return null
+    return item.copy(
+        sizeBytes = sizeBytes,
+        widthPx = bounds.first,
+        heightPx = bounds.second
+    )
 }
 
 private fun anchoredRescueItem(context: Context, kind: String, uri: Uri): MediaItem? {
@@ -276,13 +394,33 @@ private fun anchoredRescueItem(context: Context, kind: String, uri: Uri): MediaI
     if (length <= 0L) return null
     val video = uri.pathSegments.contains("video")
     val prefix = if (kind == "hidden") MOLA_HIDE_PREFIX else MOLA_TRASH_PREFIX
+    val mimeType = runCatching { context.contentResolver.getType(uri) }
+        .getOrNull()
+        .orEmpty()
+        .lowercase()
+    val extension = when (mimeType) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/heic" -> "heic"
+        "image/heif" -> "heif"
+        "image/gif" -> "gif"
+        "image/avif" -> "avif"
+        "image/bmp", "image/x-ms-bmp" -> "bmp"
+        "video/quicktime" -> "mov"
+        "video/x-matroska" -> "mkv"
+        "video/webm" -> "webm"
+        else -> if (video) "mp4" else "jpg"
+    }
+    val bounds = if (video) null else decodedImageBounds(context, uri) ?: return null
     return MediaItem(
         uri = uri,
-        name = prefix + if (video) "Recovered.mp4" else "Recovered.jpg",
+        name = prefix + "Recovered." + extension,
         timestampSeconds = 0L,
         video = video,
         durationMs = 0L,
         album = "More",
+        widthPx = bounds?.first ?: 0,
+        heightPx = bounds?.second ?: 0,
         sizeBytes = length
     )
 }
@@ -384,9 +522,12 @@ fun rescuePlainItems(context: Context, kind: String): List<MediaItem> {
         removeRescuePreferenceUris(context, emptyAnchors)
     }
     val fromFiles = rescueItemsFromFiles(context, kind)
-        .mapNotNull { validatedRescueItem(context, it) }
-    return (fromPreference + fromFiles)
-        .distinctBy { it.uriString }
+        .mapNotNull { item ->
+            val validated = validatedRescueItem(context, item)
+            if (validated == null) cleanupProvenEmptyMolaRow(context, item)
+            validated
+        }
+    return distinctMolaPlainItems(fromPreference + fromFiles, includeNormal = true)
 }
 
 fun saveRescuePreferenceUri(context: Context, kind: String, uri: Uri): Boolean {
@@ -683,8 +824,23 @@ fun plainHiddenAndTrashItems(context: Context): List<Pair<MediaItem, String>>? {
         .filter { it.uriString !in trashUris }
         .filter { isMolaHideName(it.name) || it.uriString in hiddenUris }
         .map { it to "hidden" }
+    val seenUris = mutableSetOf<String>()
+    val seenIdentities = mutableSetOf<String>()
     return (trash.map { it to "trash" } + hidden)
-        .distinctBy { it.first.uriString }
+        .filter { it.first.sizeBytes > 0L }
+        .filter { entry ->
+            if (!seenUris.add(entry.first.uriString)) return@filter false
+            val identity = molaPlainIdentity(entry.first)
+                ?: listOf(
+                    displayMolaName(entry.first.name).lowercase(),
+                    entry.first.sizeBytes.toString(),
+                    entry.first.dateTakenMillis.toString(),
+                    entry.first.widthPx.toString(),
+                    entry.first.heightPx.toString(),
+                    entry.first.video.toString()
+                ).joinToString("|")
+            seenIdentities.add(identity)
+        }
 }
 
 fun removeHiddenPreferenceUris(context: Context, uris: List<Uri>) {

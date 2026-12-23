@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
@@ -47,7 +48,7 @@ object ThumbnailDiskCache {
                 }
                 target.listFiles()?.forEach { file ->
                     if (file.isFile && file.name.endsWith(".jpg") &&
-                        !file.name.endsWith("_v2.jpg")
+                        !file.name.endsWith("_v3.jpg")
                     ) {
                         runCatching { file.delete() }
                     }
@@ -73,14 +74,34 @@ object ThumbnailDiskCache {
         return File(context.filesDir, "thumbs")
     }
 
-    fun fileFor(context: Context, uri: Uri, size: Int, modifiedSeconds: Long, sizeBytes: Long): File {
+    fun fileFor(
+        context: Context,
+        uri: Uri,
+        size: Int,
+        modifiedSeconds: Long,
+        sizeBytes: Long,
+        sourceWidth: Int = 0,
+        sourceHeight: Int = 0
+    ): File {
         val collection = if (uri.path.orEmpty().contains("/video/")) "v" else "i"
         val id = uri.lastPathSegment ?: uri.toString().hashCode().toString()
-        return File(dir(context), collection + id + "_" + size + "_" + modifiedSeconds + "_" + sizeBytes + "_v2.jpg")
+        return File(
+            dir(context),
+            collection + id + "_" + size + "_" + modifiedSeconds + "_" + sizeBytes +
+                "_" + sourceWidth + "x" + sourceHeight + "_v3.jpg"
+        )
     }
 
     fun exists(context: Context, item: MediaItem, size: Int): Boolean =
-        fileFor(context, item.uri, size, item.modifiedSeconds, item.sizeBytes).exists()
+        fileFor(
+            context,
+            item.uri,
+            size,
+            item.modifiedSeconds,
+            item.sizeBytes,
+            item.widthPx,
+            item.heightPx
+        ).exists()
 
     fun load(
         context: Context,
@@ -91,7 +112,15 @@ object ThumbnailDiskCache {
         sourceWidth: Int = 0,
         sourceHeight: Int = 0
     ): Bitmap? {
-        val file = fileFor(context, uri, size, modifiedSeconds, sizeBytes)
+        val file = fileFor(
+            context,
+            uri,
+            size,
+            modifiedSeconds,
+            sizeBytes,
+            sourceWidth,
+            sourceHeight
+        )
         fun decodeCached(): Bitmap? {
             if (!file.exists()) return null
             val cached = runCatching {
@@ -127,7 +156,15 @@ object ThumbnailDiskCache {
     }
 
     fun generateForItem(context: Context, item: MediaItem, size: Int): Boolean {
-        val file = fileFor(context, item.uri, size, item.modifiedSeconds, item.sizeBytes)
+        val file = fileFor(
+            context,
+            item.uri,
+            size,
+            item.modifiedSeconds,
+            item.sizeBytes,
+            item.widthPx,
+            item.heightPx
+        )
         if (file.exists()) return true
         synchronized(lockFor(file)) {
             if (file.exists()) return true
@@ -250,7 +287,9 @@ object ThumbnailDiskCache {
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         runCatching { resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return decodeWithImageDecoder(context, uri, targetPx)
+        }
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= targetPx) {
             sample *= 2
@@ -268,7 +307,7 @@ object ThumbnailDiskCache {
                 resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOptions) }
             }.getOrNull()
         }
-        if (decoded == null) return null
+        if (decoded == null) return decodeWithImageDecoder(context, uri, targetPx)
         val longEdge = maxOf(decoded.width, decoded.height)
         if (longEdge <= targetPx) return decoded
         val scale = targetPx.toFloat() / longEdge
@@ -279,6 +318,27 @@ object ThumbnailDiskCache {
             true
         ).also { if (it != decoded) decoded.recycle() }
     }
+
+    private fun decodeWithImageDecoder(
+        context: Context,
+        uri: Uri,
+        targetPx: Int
+    ): Bitmap? = runCatching {
+        ImageDecoder.decodeBitmap(
+            ImageDecoder.createSource(context.contentResolver, uri)
+        ) { decoder, info, _ ->
+            val longSide = maxOf(info.size.width, info.size.height)
+            if (longSide > targetPx) {
+                val ratio = targetPx.toFloat() / longSide
+                decoder.setTargetSize(
+                    (info.size.width * ratio).toInt().coerceAtLeast(1),
+                    (info.size.height * ratio).toInt().coerceAtLeast(1)
+                )
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.isMutableRequired = false
+        }
+    }.getOrNull()
 }
 
 fun thumbUri(item: MediaItem): Uri =
@@ -288,7 +348,8 @@ fun thumbUri(item: MediaItem): Uri =
     ).build()
 
 fun thumbMemoryKey(item: MediaItem, size: Int): String =
-    item.uriString + "_" + size + "_" + item.modifiedSeconds + "_" + item.sizeBytes
+    item.uriString + "_" + size + "_" + item.modifiedSeconds + "_" + item.sizeBytes +
+        "_" + item.widthPx + "x" + item.heightPx
 
 fun thumbRequest(context: Context, item: MediaItem, sizePx: Int): ImageRequest {
     val bucket = ThumbnailDiskCache.bucketSize(sizePx)
