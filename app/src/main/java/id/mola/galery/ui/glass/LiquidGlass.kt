@@ -61,14 +61,14 @@ val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop> {
 fun glassSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 object MolaGlass {
-    var quality by mutableFloatStateOf(0.5f)
+    var quality by mutableFloatStateOf(0.1f)
         private set
     private var loaded = false
 
     fun load(context: Context) {
         if (loaded) return
         quality = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-            .getFloat("mola_glass_quality", 0.5f).coerceIn(0f, 1f)
+            .getFloat("mola_glass_quality", 0.1f).coerceIn(0f, 1f)
         loaded = true
     }
 
@@ -80,18 +80,21 @@ object MolaGlass {
     }
 
     private val offset: Float get() = (quality - 0.5f) * 2f
-    val blurScale: Float get() = if (offset < 0f) 1f + offset * 0.45f else 1f + offset * 0.30f
-    val lensScale: Float get() = if (offset < 0f) 1f + offset * 0.65f else 1f + offset * 0.40f
-    val highlightScale: Float get() = if (offset < 0f) 1f + offset * 0.50f else 1f + offset * 0.15f
-    val saturationScale: Float get() = if (offset < 0f) 1f + offset * 0.55f else 1f + offset * 0.25f
+    val plain: Boolean get() = quality <= 0f
+    val liquidAmount: Float get() = (quality / 0.1f).coerceIn(0f, 1f)
+    val blurScale: Float get() = (if (offset < 0f) 1f + offset * 0.45f else 1f + offset * 0.30f) * liquidAmount
+    val lensScale: Float get() = (if (offset < 0f) 1f + offset * 0.65f else 1f + offset * 0.40f) * liquidAmount
+    val highlightScale: Float get() = (if (offset < 0f) 1f + offset * 0.50f else 1f + offset * 0.15f) * liquidAmount
+    val saturationScale: Float get() = (if (offset < 0f) 1f + offset * 0.55f else 1f + offset * 0.25f) * liquidAmount
     val chromaticAberration: Boolean get() = quality > 0.2f
-    val lensEnabled: Boolean get() = quality > 0.02f
+    val lensEnabled: Boolean get() = quality > 0f
 
     fun captureScale(moving: Boolean): Float {
+        if (plain) return 0f
         val rest = when {
             quality <= 0.5f -> 0.25f + quality * 0.5f
             else -> 0.5f + (quality - 0.5f)
-        }
+        } * (0.35f + 0.65f * liquidAmount)
         return if (moving) rest * 0.5f else rest
     }
 }
@@ -119,7 +122,7 @@ fun rememberSolidGlassBackdrop(color: Color): Backdrop {
 }
 
 fun Modifier.glassSource(backdrop: LayerBackdrop): Modifier {
-    return if (glassSupported()) layerBackdrop(backdrop) else this
+    return if (glassSupported() && !MolaGlass.plain) layerBackdrop(backdrop) else this
 }
 
 
@@ -168,7 +171,7 @@ fun Modifier.liquidGlass(
     var pressed by remember { mutableStateOf(false) }
     var touchPosition by remember { mutableStateOf(Offset.Zero) }
     val glow by animateFloatAsState(
-        if (pressEffect && pressed) 1f else 0f,
+        if (pressEffect && pressed && !MolaGlass.plain) 1f else 0f,
         animationSpec = tween(180, easing = FastOutSlowInEasing),
         label = "glassGlow"
     )
@@ -269,11 +272,14 @@ private fun Modifier.liquidGlassBase(
         )
     }
 
+    if (MolaGlass.plain) {
+        return background(glassTint, shape)
+    }
     return drawBackdrop(
         backdrop = backdrop,
         shape = { shape },
         effects = {
-            colorControls(brightness = brightness, saturation = 1f + saturationBoost * COLOR_VIBRANCY * MolaGlass.saturationScale)
+            colorControls(brightness = brightness * MolaGlass.liquidAmount, saturation = 1f + saturationBoost * COLOR_VIBRANCY * MolaGlass.saturationScale)
             blur(blurPx)
             if (useLens && MolaGlass.lensEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && size.isSpecified) {
                 lens(

@@ -67,6 +67,7 @@ private class LayerBackdropNode(
     override fun ContentDrawScope.draw() {
         drawContent()
         val captureScale = backdrop.captureScale
+        if (captureScale <= 0f) return
         val captureSize = IntSize(
             (size.width * captureScale).toInt().coerceAtLeast(1),
             (size.height * captureScale).toInt().coerceAtLeast(1)

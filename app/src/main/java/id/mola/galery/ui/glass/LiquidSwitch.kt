@@ -138,7 +138,7 @@ fun LiquidSwitch(
     Box(modifier.alpha(if (enabled) 1f else 0.4f), contentAlignment = Alignment.CenterStart) {
         Box(
             Modifier
-                .layerBackdrop(trackBackdrop)
+                .then(if (MolaGlass.plain) Modifier else Modifier.layerBackdrop(trackBackdrop))
                 .clip(RoundedCornerShape(50))
                 .drawBehind {
                     drawRect(lerp(trackColor, accentColor, dampedDragAnimation.value))
@@ -156,7 +156,7 @@ fun LiquidSwitch(
                 .semantics { role = Role.Switch }
                 .then(if (enabled) dampedDragAnimation.modifier else Modifier)
                 .then(
-                    if (dampedDragAnimation.pressProgress > 0.001f) {
+                    if (dampedDragAnimation.pressProgress > 0.001f && !MolaGlass.plain) {
                         Modifier.drawBackdrop(
                     backdrop = rememberCombinedBackdrop(
                         backdrop,

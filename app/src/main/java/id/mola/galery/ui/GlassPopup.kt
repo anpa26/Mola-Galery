@@ -675,7 +675,7 @@ fun PermissionSheet(visible: Boolean, denied: Boolean, onContinue: () -> Unit) {
                         ) { LockIcon(it, Modifier.size(22.dp)) }
                     }
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(if (compactSheet) 18.dp else 24.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

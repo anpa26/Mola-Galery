@@ -14,6 +14,7 @@ import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -211,7 +212,11 @@ fun LiquidBottomTabs(
 
         Row(
             Modifier
-                .drawBackdrop(
+                .then(
+                    if (MolaGlass.plain) {
+                        Modifier.background(containerColor, RoundedCornerShape(50))
+                    } else {
+                        Modifier.drawBackdrop(
                     backdrop = backdrop,
                     shape = { RoundedCornerShape(50) },
                     effects = {
@@ -220,8 +225,10 @@ fun LiquidBottomTabs(
                         if (size.isSpecified && MolaGlass.lensEnabled) lens(30f.dp.toPx() * MolaGlass.lensScale, 42f.dp.toPx() * MolaGlass.lensScale, chromaticAberration = MolaGlass.chromaticAberration)
                     },
                     onDrawSurface = { drawRect(containerColor) }
+                        )
+                    }
                 )
-                .then(interactiveHighlight.modifier)
+                .then(if (MolaGlass.plain) Modifier else interactiveHighlight.modifier)
                 .height(height)
                 .fillMaxWidth()
                 .padding(horizontal = contentHorizontalPadding, vertical = 4f.dp),
@@ -229,7 +236,7 @@ fun LiquidBottomTabs(
             content = content
         )
 
-        CompositionLocalProvider(
+        if (!MolaGlass.plain) CompositionLocalProvider(
             LocalLiquidBottomTabScale provides {
                 lerp(1f, 1.2f, dampedDragAnimation.pressProgress)
             }
@@ -272,6 +279,10 @@ fun LiquidBottomTabs(
                 .padding(horizontal = contentHorizontalPadding)
                 .alpha(indicatorAlpha)
                 .graphicsLayer {
+                    if (MolaGlass.plain) {
+                        scaleX = dampedDragAnimation.scaleX
+                        scaleY = dampedDragAnimation.scaleY
+                    }
                     translationX =
                         if (isLtr) dampedDragAnimation.value * tabWidth
                         else size.width - (dampedDragAnimation.value + 1f) * tabWidth
@@ -284,7 +295,14 @@ fun LiquidBottomTabs(
                     if (indicatorVisible) dampedDragAnimation.modifier
                     else Modifier
                 )
-                .drawBackdrop(
+                .then(
+                    if (MolaGlass.plain) {
+                        Modifier.background(
+                            if (isLightTheme) Color.Black.copy(0.1f) else Color.White.copy(0.1f),
+                            RoundedCornerShape(50)
+                        )
+                    } else {
+                        Modifier.drawBackdrop(
                     backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
                     shape = { RoundedCornerShape(50) },
                     effects = {
@@ -328,6 +346,8 @@ fun LiquidBottomTabs(
                             alpha = 1f - progress
                         )
                         drawRect(Color.Black.copy(alpha = 0.03f * progress))
+                    }
+                        )
                     }
                 )
                 .height(indicatorHeight)

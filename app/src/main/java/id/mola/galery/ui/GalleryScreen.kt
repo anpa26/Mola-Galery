@@ -77,6 +77,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -115,8 +116,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.runtime.Composable
@@ -6325,31 +6324,6 @@ fun CollectionsOverlay(
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(27.dp))
-                    .background(AppTheme.overlay.copy(alpha = 0.08f))
-                    .padding(horizontal = 18.dp, vertical = 12.dp)
-            ) {
-                Text(text = "Mola Glass", color = AppTheme.text, fontSize = 16.sp)
-                Slider(
-                    value = MolaGlass.quality,
-                    onValueChange = { MolaGlass.setQuality(context, it) },
-                    valueRange = 0f..1f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = AppTheme.text,
-                        activeTrackColor = BlueColor,
-                        inactiveTrackColor = AppTheme.overlay.copy(alpha = 0.25f)
-                    )
-                )
-            }
-            Text(
-                text = "Move left for lighter glass, or right for richer liquid glass across Mola.",
-                color = GrayColor,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
-            )
             SettingsRow("View Full HDR", fullHdr, onFullHdrChange, profileSheetBackdrop)
             Text(
                 text = "Automatically adjust the display to show the full dynamic range (HDR) of photos.",
@@ -6503,6 +6477,90 @@ fun CollectionsOverlay(
 }
 
 @Composable
+fun MolaGlassSlider(value: Float, onValueChange: (Float) -> Unit) {
+    var pressed by remember { mutableStateOf(false) }
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val thumbScaleX by animateFloatAsState(
+        targetValue = if (pressed) 1.18f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        label = "molaGlassSliderScaleX"
+    )
+    val thumbScaleY by animateFloatAsState(
+        targetValue = if (pressed) 1.08f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        label = "molaGlassSliderScaleY"
+    )
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        pressed = true
+                        val thumbWidth = 44.dp.toPx()
+                        fun update(x: Float) {
+                            val travel = (size.width - thumbWidth).coerceAtLeast(1f)
+                            currentOnValueChange(((x - thumbWidth / 2f) / travel).coerceIn(0f, 1f))
+                        }
+                        update(down.position.x)
+                        var up = false
+                        while (!up) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed) {
+                                up = true
+                            } else {
+                                change.consume()
+                                update(change.position.x)
+                            }
+                        }
+                        pressed = false
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val fraction = value.coerceIn(0f, 1f)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.16f)
+                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.18f), RoundedCornerShape(50))
+        )
+        Box(
+            modifier = Modifier
+                .width(22.dp + (maxWidth - 44.dp) * fraction)
+                .height(30.dp)
+                .clip(RoundedCornerShape(50))
+                .background(BlueColor.copy(alpha = 0.38f))
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = maxWidth * 0.5f - 0.5.dp)
+                .width(1.dp)
+                .height(12.dp)
+                .background(AppTheme.overlay.copy(alpha = 0.35f))
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = (maxWidth - 44.dp) * fraction)
+                .size(width = 44.dp, height = 36.dp)
+                .graphicsLayer {
+                    scaleX = thumbScaleX
+                    scaleY = thumbScaleY
+                }
+                .shadow(8.dp, RoundedCornerShape(50), clip = false)
+                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.10f, pressEffect = true)
+                .border(0.5.dp, AppTheme.overlay.copy(alpha = 0.28f), RoundedCornerShape(50))
+        )
+    }
+}
+
+@Composable
 fun AppearancePicker() {
     val context = LocalContext.current
     Text(text = "Appearance", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
@@ -6645,6 +6703,19 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                 modifier = Modifier.fillMaxSize().verticalScroll(settingsScrollState).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp)
             ) {
                 AppearancePicker()
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(text = "Mola Glass", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card).padding(horizontal = 18.dp, vertical = 12.dp)
+                ) {
+                    MolaGlassSlider(MolaGlass.quality) { MolaGlass.setQuality(context, it) }
+                }
+                Text(
+                    text = "Move left for lighter glass, or right for richer liquid glass across Mola.",
+                    color = GrayColor,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                )
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(text = "Font", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
                 Column(
