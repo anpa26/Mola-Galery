@@ -2522,13 +2522,21 @@ fun MolaScreen() {
                     graySubtitle = searchMode,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .liquidGlass(RoundedCornerShape(0.dp), useLens = false)
+                        .liquidGlass(
+                            RoundedCornerShape(0.dp),
+                            useLens = false,
+                            tintAlpha = 0.08f,
+                            blurDp = 1.2f,
+                            brightness = 0f,
+                            saturationBoost = 0.15f,
+                            showShadow = false
+                        )
                 ) {
                     if (!emptyHeader) {
                         Row(
                             modifier = Modifier
                                 .height(44.dp)
-                                .liquidGlass(RoundedCornerShape(50), pressEffect = true)
+                                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.14f, blurDp = 1.5f, brightness = 0f, saturationBoost = 0.15f, showShadow = false, pressEffect = true)
                                 .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -2566,7 +2574,7 @@ fun MolaScreen() {
                         Box(
                             modifier = Modifier
                                 .height(44.dp)
-                                .liquidGlass(RoundedCornerShape(50), pressEffect = true)
+                                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.14f, blurDp = 1.5f, brightness = 0f, saturationBoost = 0.15f, showShadow = false, pressEffect = true)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     if (selectMode) {
                                             selectMode = false
@@ -4422,10 +4430,20 @@ fun ScreenHeader(
     modifier: Modifier = Modifier,
     tumindak: @Composable () -> Unit
 ) {
+    val headerTextShadow = if (MolaGlass.plain) {
+        null
+    } else {
+        Shadow(
+            color = if (AppTheme.dark) Color.Black.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.55f),
+            offset = Offset(0f, 1f),
+            blurRadius = 3f
+        )
+    }
     val titleStyle = TextStyle(
         fontSize = 30.sp,
         lineHeight = 36.sp,
         fontWeight = FontWeight.Bold,
+        shadow = headerTextShadow,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     )
@@ -4433,6 +4451,7 @@ fun ScreenHeader(
         fontSize = if (graySubtitle) 12.sp else 15.sp,
         lineHeight = if (graySubtitle) 15.sp else 18.sp,
         fontWeight = if (graySubtitle) FontWeight.Normal else FontWeight.SemiBold,
+        shadow = headerTextShadow,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     )
@@ -6167,12 +6186,20 @@ fun CollectionsOverlay(
             centerTitleWithActions = true,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .liquidGlass(RoundedCornerShape(0.dp), useLens = false)
+                .liquidGlass(
+                    RoundedCornerShape(0.dp),
+                    useLens = false,
+                    tintAlpha = 0.08f,
+                    blurDp = 1.2f,
+                    brightness = 0f,
+                    saturationBoost = 0.15f,
+                    showShadow = false
+                )
         ) {
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .liquidGlass(CircleShape, pressEffect = true)
+                        .liquidGlass(CircleShape, tintAlpha = 0.14f, blurDp = 1.5f, brightness = 0f, saturationBoost = 0.15f, showShadow = false, pressEffect = true)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onCollectionsMenuChange(!collectionsMenuOpen) },
                     contentAlignment = Alignment.Center
                 ) {
@@ -6181,7 +6208,7 @@ fun CollectionsOverlay(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .liquidGlass(CircleShape, pressEffect = true)
+                        .liquidGlass(CircleShape, tintAlpha = 0.14f, blurDp = 1.5f, brightness = 0f, saturationBoost = 0.15f, showShadow = false, pressEffect = true)
                         .combinedClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
