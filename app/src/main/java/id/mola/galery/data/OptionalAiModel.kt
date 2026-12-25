@@ -62,7 +62,7 @@ data class OptionalModelState(
 
 object ModelCdn {
     const val EXPORTED_BASE_URL =
-        "https://github.com/anpa26/Mola-Galery/releases/download/models-v2/"
+        "https://github.com/Mola-Open-Source/Mola-Galery/releases/download/models-v2/"
 }
 
 private const val MOLA_LIGHTER_INDEX_KEY = "mola_lighter_index"

@@ -41,7 +41,7 @@ object AppUpdateChecker {
     }
 
     private const val RELEASES_URL =
-        "https://api.github.com/repos/anpa26/Mola-Galery/releases?per_page=30"
+        "https://api.github.com/repos/Mola-Open-Source/Mola-Galery/releases?per_page=30"
     private const val CACHE_SUBDIR = "updates"
     private const val LAST_SEEN_VERSION_KEY = "last_seen_version"
     private const val CACHE_ETAG_KEY = "update_cache_etag"
