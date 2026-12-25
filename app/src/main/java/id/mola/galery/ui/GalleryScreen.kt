@@ -7624,7 +7624,7 @@ fun DateNavPill(dateFilter: Int, onSelect: (Int) -> Unit) {
                 Text(
                     text = label,
                     color = if (active) CyanColor else AppTheme.text,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
