@@ -326,7 +326,7 @@ private fun rememberLayoutMetrics(): LayoutMetrics {
         headerContentHeight = headerContentHeight,
         collectionsHeaderContentHeight = collectionsHeaderContentHeight,
         gridTop = gridTop,
-        searchGridTop = gridTop + 58.dp,
+        searchGridTop = gridTop + 64.dp,
         collectionsTop = headerTop + 8.dp + collectionsHeaderContentHeight + 13.dp,
         sectionTop = statusTop + 6.dp + collectionsHeaderContentHeight + 12.dp,
         bottomContent = navigationBottom + 14.dp + 53.dp + 16.dp
@@ -2595,7 +2595,7 @@ fun MolaScreen() {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = layoutMetrics.gridTop)
+                        .padding(start = 16.dp, end = 16.dp, top = layoutMetrics.gridTop + 8.dp)
                         .liquidGlass(RoundedCornerShape(50), pressEffect = true)
                         .padding(3.dp)
                 ) {

@@ -1785,7 +1785,7 @@ fun PhotoEditor(
                                     color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
                                 )
                                 Spacer(modifier = Modifier.weight(1f))
-                                listOf("Undo", "Redo", "Clear").forEach { label ->
+                                listOf("Clear").forEach { label ->
                                     val enabled = enhanceProgress == null && when (label) {
                                         "Undo" -> eraserStrokes.isNotEmpty()
                                         "Redo" -> eraserRedo.isNotEmpty()
@@ -1950,16 +1950,41 @@ fun PhotoEditor(
                     }
                 }
                 EditorMenuDivider()
-                EditorMenuRow("Undo", history.isNotEmpty()) {
-                    if (history.isNotEmpty()) {
+                val eraserActive = !item.video && tab == 4 && aiMode == 1
+                EditorMenuRow(
+                    "Undo",
+                    if (eraserActive) {
+                        enhanceProgress == null && eraserStrokes.isNotEmpty()
+                    } else {
+                        history.isNotEmpty()
+                    }
+                ) {
+                    if (eraserActive) {
+                        if (enhanceProgress == null && eraserStrokes.isNotEmpty()) {
+                            eraserRedo = eraserRedo + eraserStrokes.last()
+                            eraserStrokes = eraserStrokes.dropLast(1)
+                        }
+                    } else if (history.isNotEmpty()) {
                         future = future + draft
                         draft = history.last()
                         history = history.dropLast(1)
                     }
                     moreOpen = false
                 }
-                EditorMenuRow("Redo", future.isNotEmpty()) {
-                    if (future.isNotEmpty()) {
+                EditorMenuRow(
+                    "Redo",
+                    if (eraserActive) {
+                        enhanceProgress == null && eraserRedo.isNotEmpty()
+                    } else {
+                        future.isNotEmpty()
+                    }
+                ) {
+                    if (eraserActive) {
+                        if (enhanceProgress == null && eraserRedo.isNotEmpty()) {
+                            eraserStrokes = eraserStrokes + eraserRedo.last()
+                            eraserRedo = eraserRedo.dropLast(1)
+                        }
+                    } else if (future.isNotEmpty()) {
                         history = history + draft
                         draft = future.last()
                         future = future.dropLast(1)
